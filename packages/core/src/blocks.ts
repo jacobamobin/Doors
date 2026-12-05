@@ -1,5 +1,5 @@
 import { computeDoor, type DoorRow, type PathStep, type SharedHistory } from './graph';
-import type { Channel } from './draft';
+import type { Channel, CompanyTier } from './draft';
 import type { PassOut } from './streetpass';
 import type { CityEvent } from './citydb';
 import type { Graph, NodeRef, Person } from './types';
@@ -22,7 +22,7 @@ export type Block =
   | { type: 'flyTo'; ref: NodeRef }
   | { type: 'confirm'; action: 'add_event' | 'research'; label: string; payload: Record<string, unknown> }
   // StreetPass: people the user crossed paths with (each with where, when and how long), and optionally a short follow-up to one of them.
-  | { type: 'passes'; title: string; passes: PassOut[]; followUp?: { toId: string; channel: Channel; subject: string | null; body: string } | null };
+  | { type: 'passes'; title: string; passes: PassOut[]; followUp?: { toId: string; tier: CompanyTier; channel: Channel; subject: string | null; body: string } | null };
 
 export interface EventPost {
   url: string; embedUrl: string | null; platform: 'instagram' | 'x' | 'tiktok' | 'linkedin' | 'youtube'; author: string | null; personId: string | null; caption: string | null; postedAt: string | null; kind: 'reel' | 'post' | 'video';

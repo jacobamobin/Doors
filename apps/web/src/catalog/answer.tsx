@@ -11,6 +11,7 @@ import { MessagePreview } from './MessagePreview';
 import { doorMode } from './local';
 import { ConfirmCard } from './ConfirmCard';
 import { CityBlock, PostsBlock } from './city';
+import { PassesBlock } from './StreetPassBlock';
 
 /** Every node an answer mentions, in order, without repeats. */
 function refsOf(blocks: Block[]): NodeRef[] {
@@ -80,6 +81,7 @@ function BlockView({ block, query, cap }: { block: Block; query: string; cap: nu
     case 'flyTo': return null;
     case 'posts': return <PostsBlock block={block} />;
     case 'cityEvents': return <CityBlock block={block} />;
+    case 'passes': return <PassesBlock block={block} cap={cap} />;
     // not in the typed contract yet: the data side may send it first
     default: return (block as { type: string }).type === 'list' ? <ListBlock block={block} /> : null;
   }

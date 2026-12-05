@@ -1,7 +1,7 @@
 // StreetPass questions in chat, answered in code: "Who did I meet today / at <event> / this week?", "Who did I cross paths with?",
 // and "Draft a follow-up to <name>". These are the only answers that see sample (demo) passes; everywhere else only real passes count.
 import { torontoDate } from './cityq';
-import { callName, pickChannel } from './draft';
+import { callName, pickChannel, type CompanyTier } from './draft';
 import { passWeekday, passDay, minutesLabel, passIsTie } from './passrule';
 import { sql } from './sql';
 import { withAllPasses, type PassOut } from './streetpass';
@@ -22,11 +22,17 @@ export function whenLabel(iso: string, now = Date.now()): string {
   return now - Date.parse(iso) < 6 * 86400_000 ? `on ${passWeekday(iso)}` : `on ${passDay(iso)}`;
 }
 
+/**
+ * The draft tier for a follow-up, reusing draft.ts tiers: a pass you talked at is an 'acquaintance' (a real shared moment, kept light);
+ * a brief pass is 'outside' (no claimed relationship: it may say you were both there, never that you met).
+ */
+export const passTier = (p: Pick<PassOut, 'minutes' | 'count'>): CompanyTier => (passIsTie(p) ? 'acquaintance' : 'outside');
+
 /** The short follow-up for one pass. It names only the real encounter, and says "meet" only for a conversation-length pass. */
 export function followUpText(p: Pick<PassOut, 'eventName' | 'placeName' | 'firstAt' | 'minutes' | 'count' | 'strength'>, toFirst: string, now = Date.now()): string {
   const where = p.eventName ?? p.placeName ?? 'the event';
   const when = whenLabel(p.firstAt, now);
-  if (!passIsTie(p)) return `Hi ${toFirst}, I think we crossed paths at ${where} ${when}. Would be good to say a proper hello. Want to connect?`;
+  if (passTier(p) === 'outside') return `Hi ${toFirst}, I think we crossed paths at ${where} ${when}. Would be good to say a proper hello. Want to connect?`;
   if (p.strength === 'hung out') return `Hi ${toFirst}, it was great hanging out at ${where} ${when}. Want to stay in touch?`;
   return `Hi ${toFirst}, good to meet you at ${where} ${when}. Want to stay in touch?`;
 }
@@ -69,7 +75,7 @@ export async function streetPassAnswer(g0: Graph, text: string, step: (s: Step) 
     return {
       blocks: [
         { type: 'text', text: `A short follow-up to ${to}, based only on your pass at ${where} ${whenLabel(best.firstAt, now)}${best.demo ? ' (sample data, so check it before sending)' : ''}.` },
-        { type: 'passes', title: 'Your pass', passes: [best], followUp: { toId: best.personId, channel, subject: channel === 'gmail' ? `From ${where}` : null, body: followUpText(best, to, now) } },
+        { type: 'passes', title: 'Your pass', passes: [best], followUp: { toId: best.personId, tier: passTier(best), channel, subject: channel === 'gmail' ? `From ${where}` : null, body: followUpText(best, to, now) } },
       ],
       followUps: ['Who did I meet today?', 'Who did I cross paths with this week?'],
     };
