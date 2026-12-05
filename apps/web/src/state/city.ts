@@ -26,6 +26,8 @@ export interface CityEvent {
   tags: string[];
   postCount: number;
   mine: boolean;
+  /** the event's cover image, when the listing has one */
+  coverUrl?: string | null;
 }
 
 export type Platform = 'instagram' | 'x' | 'tiktok' | 'linkedin' | 'youtube';
@@ -77,6 +79,9 @@ export interface CityState {
   open: CityEvent | null;
   hovered: string | null;
   posts: Record<string, { status: Status; posts: Post[] }>;
+  /** event urls added to the map from a city card this session (normalised, see urlKey) */
+  added: Record<string, true>;
+  markAdded(url: string): void;
   setOn(on: boolean): void;
   setCalendar(on: boolean): void;
   load(force?: boolean): Promise<void>;
@@ -126,6 +131,10 @@ export const useCity = create<CityState>((set, get) => ({
   open: null,
   hovered: null,
   posts: {},
+  added: {},
+  markAdded(url) {
+    set((s) => ({ added: { ...s.added, [urlKey(url)]: true } }));
+  },
   setOn(on) {
     set({ on, ...(on ? {} : { open: null }) });
     // without the layer the scrubber stops at now again
@@ -179,6 +188,11 @@ export const useCity = create<CityState>((set, get) => ({
 }));
 
 export const city = () => useCity.getState();
+
+/** A url compared loosely: no scheme, no www, no query or trailing slash, lu.ma read as luma.com. */
+export function urlKey(u: string): string {
+  return u.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/^lu\.ma\//, 'luma.com/').replace(/[?#].*$/, '').replace(/\/+$/, '');
+}
 
 /** When the time cursor is moved, which city events stand: the same rule as rooms (started by then). */
 export function cityVisibleAt(e: CityEvent, cursor: number | null, now = Date.now()): boolean {

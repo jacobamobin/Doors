@@ -1,7 +1,7 @@
 'use client';
 /** The city calendar: a month grid, filter chips and a search, over an agenda for the chosen day or
  *  week. The same events as the map layer; picking one flies the map there and opens its card. */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useCity, type CityEvent } from '@/state/city';
 import { world } from '@/world/instance';
 
@@ -62,8 +62,15 @@ export function Calendar() {
   }, [month]);
 
   const agenda = useMemo(() => {
-    // a search lists every match, whatever the day
-    if (found) return events;
+    // a search lists every match, whatever the day: what is coming up first (soonest first), then
+    // what has passed (most recent first)
+    if (found) {
+      const now = Date.now();
+      const end = (e: CityEvent) => (e.endsAt ? Date.parse(e.endsAt) : Date.parse(e.startsAt) + DAY);
+      const up = events.filter((e) => end(e) >= now).sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt));
+      const past = events.filter((e) => end(e) < now).sort((a, b) => Date.parse(b.startsAt) - Date.parse(a.startsAt));
+      return [...up, ...past];
+    }
     const from = sel.week ? startOfWeek(sel.day) : sel.day;
     const to = from.getTime() + (sel.week ? 7 : 1) * DAY;
     return events.filter((e) => { const t = Date.parse(e.startsAt); return t >= from.getTime() && t < to; });
@@ -128,14 +135,21 @@ export function Calendar() {
         {status === 'ready' && agenda.length === 0 && (
           <div className="cal-empty">{found ? `Nothing matches “${q.trim()}”.` : all.length ? `No events ${sel.week ? 'this week' : 'that day'}${filters.size ? ' with these filters' : ''}.` : 'No city events yet.'}</div>
         )}
-        {status === 'ready' && agenda.map((e) => {
+        {status === 'ready' && agenda.map((e, i) => {
           const s = new Date(e.startsAt);
-          const past = Date.parse(e.endsAt ?? e.startsAt) < Date.now();
+          const past = (e.endsAt ? Date.parse(e.endsAt) : Date.parse(e.startsAt) + DAY) < Date.now();
+          const prevPast = i > 0 && (agenda[i - 1].endsAt ? Date.parse(agenda[i - 1].endsAt!) : Date.parse(agenda[i - 1].startsAt) + DAY) < Date.now();
+          // the year only when it is not this one
+          const otherYear = s.getFullYear() !== new Date().getFullYear();
+          const midnight = s.getHours() === 0 && s.getMinutes() === 0;
           return (
-            <button key={e.id} className={`ag ${past ? 'past' : ''} ${openId === e.id ? 'on' : ''} ${e.mine ? 'mine' : ''}`} onClick={() => pick(e)}>
-              <span className="ag-t"><b>{found ? s.toLocaleDateString('en-CA', { month: 'short', day: 'numeric' }) : sel.week ? s.toLocaleDateString('en-CA', { weekday: 'short', day: 'numeric' }) : ''}</b>{s.toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit' })}</span>
-              <span className="ag-bd"><b>{e.name}</b><small>{e.placeName ?? 'Venue to be announced'}{e.attendeeCount != null ? ` · ${e.attendeeCount} going` : ''}{e.postCount > 0 ? ` · ${e.postCount} posts` : ''}</small></span>
-            </button>
+            <Fragment key={e.id}>
+              {found && past && !prevPast && <div className="ag-div" role="separator">Past</div>}
+              <button className={`ag ${past ? 'past' : ''} ${openId === e.id ? 'on' : ''} ${e.mine ? 'mine' : ''}`} onClick={() => pick(e)}>
+                <span className="ag-t"><b>{found ? s.toLocaleDateString('en-CA', { month: 'short', day: 'numeric' }) : sel.week ? s.toLocaleDateString('en-CA', { weekday: 'short', day: 'numeric' }) : ''}</b>{found && otherYear ? s.getFullYear() : midnight ? 'All day' : s.toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit' })}</span>
+                <span className="ag-bd"><b>{e.name}</b><small>{e.placeName ?? 'Venue to be announced'}{e.attendeeCount != null ? ` · ${e.attendeeCount} going` : ''}{e.postCount > 0 ? ` · ${e.postCount} posts` : ''}</small></span>
+              </button>
+            </Fragment>
           );
         })}
       </div>

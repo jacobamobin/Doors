@@ -7,7 +7,8 @@ import { world } from '@/world/instance';
 import { Avatar, SourceLink } from './Avatar';
 import { grabbable } from './drag';
 import { More } from '@/catalog/cards';
-import { PostsSection } from './Posts';
+import { CoverHero, PostsSection } from './Posts';
+import { AttendeesSection } from './Attendees';
 
 /** rows per group before "+N more"; tighter when several groups share the card */
 const capFor = (groups: number) => (groups > 1 ? 4 : 6);
@@ -95,11 +96,13 @@ export function ConnectionCard() {
       const e = g.events[n.id];
       return (
         <div>
+          <CoverHero src={e.coverUrl} />
           <div className="kicker">{e.kind === 'hackathon' ? 'Hackathon' : e.kind === 'meetup' ? 'Meetup' : 'Event'} · {fmt(e.startsAt)}</div>
           <div className="title">{e.name}</div>
           <div className="sub">{e.placeId && g.places[e.placeId] ? g.places[e.placeId].name : ''}</div>
           <div style={{ marginTop: 8 }}><SourceLink url={e.url} /></div>
-          <PostsSection eventId={n.id} count={(e as { postCount?: number }).postCount ?? 0} />
+          <AttendeesSection eventId={n.id} attendeeCount={(e as { attendeeCount?: number | null }).attendeeCount ?? null} />
+          <PostsSection eventId={n.id} count={(e as { postCount?: number }).postCount ?? 0} cover={e.coverUrl ?? null} />
         </div>
       );
     }
