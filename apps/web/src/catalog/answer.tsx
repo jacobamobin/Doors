@@ -10,6 +10,7 @@ import { DoorAnswer } from './DoorAnswer';
 import { MessagePreview } from './MessagePreview';
 import { doorMode } from './local';
 import { ConfirmCard } from './ConfirmCard';
+import { CityBlock, PostsBlock } from './city';
 
 /** Every node an answer mentions, in order, without repeats. */
 function refsOf(blocks: Block[]): NodeRef[] {
@@ -55,7 +56,13 @@ function BlockView({ block, query }: { block: Block; query: string }) {
     }
     case 'confirm': return <ConfirmCard action={block.action} label={block.label} payload={block.payload} />;
     case 'flyTo': return null;
-    default: return null;
+    default: {
+      // blocks newer than the typed contract: what people are posting, and the city's events
+      const b = block as unknown as { type: string };
+      if (b.type === 'posts') return <PostsBlock block={b} />;
+      if (b.type === 'events') return <CityBlock block={b} />;
+      return null;
+    }
   }
 }
 

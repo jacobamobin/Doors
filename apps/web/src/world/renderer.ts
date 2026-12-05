@@ -22,6 +22,8 @@ import { STAN_HQ, toLatLng, distanceM, type LatLng } from './projection';
 import { clearRenderer, setRenderer, startLoop } from './loop';
 import { clearWorld, setWorld, type WorldApi } from './instance';
 import { NetworkLayout } from './network';
+import { CityLayer } from './city';
+import { useCity, type CityEvent } from '@/state/city';
 
 const EXTENT = 1600;
 const PERSON_Y = 18;
@@ -140,6 +142,24 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   const particles = new Particles();
   scene.add(particles.sprite);
   const arcs = new Arcs(dom.svg, host);
+
+  /* ---------- the city layer (opt-in): every Toronto tech event as a quiet bead ---------- */
+  const cityLayer = new CityLayer(scene, dom.labels);
+  cityLayer.onOpen = (e) => { useCity.getState().openEvent(e); api.flyToCity(e.id); };
+  let cityDirty = true;
+  function syncCity() {
+    cityDirty = false;
+    const c = useCity.getState(), s = rooms();
+    // events already standing as your rooms keep their own pillar
+    const skip = new Set<string>();
+    if (s.graph) for (const e of Object.values(s.graph.events)) if (e.url) skip.add(e.url);
+    cityLayer.setEvents(c.events, origin, wet, skip);
+    cityLayer.setTime(s.timeCursor);
+  }
+  const unsubCity = useCity.subscribe((c, prev) => {
+    if (c.events !== prev.events) cityDirty = true;
+    if (c.hovered !== prev.hovered) cityLayer.hovered = c.hovered;
+  });
 
   /* ---------- markers ---------- */
   const markers = new Map<string, Marker>();
@@ -629,6 +649,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   /* ---------- store wiring ---------- */
   const unsub = useRooms.subscribe((s: RoomsState, prev: RoomsState) => {
     if (s.graph !== prev.graph || s.revealVersion !== prev.revealVersion || s.selected !== prev.selected || s.timeCursor !== prev.timeCursor || s.highlight !== prev.highlight) layoutDirty = true;
+    if (s.graph !== prev.graph || s.timeCursor !== prev.timeCursor || s.origin !== prev.origin) cityDirty = true;
     if (s.origin && s.origin !== prev.origin) {
       origin = s.origin;
       if (distanceM(origin, areaFor ?? STAN_HQ) > 150) loadCity(origin);
@@ -684,7 +705,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   function insets(right = 0) {
     const ph = rooms().phase;
     const building = ph === 'building';
-    const left = building ? 330 : rooms().selected ? 360 : 32;
+    const cs = useCity.getState();
+    const left = building ? 330 : cs.calendar ? (cs.open ? 750 : 410) : rooms().selected || cs.open ? 360 : 32;
     return { l: left, t: 150, r: Math.max(building ? 350 : 32, right), b: 200 };
   }
 
@@ -892,11 +914,16 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   }
 
   /* ---------- pointer ---------- */
-  let down: { x: number; y: number; hit: NodeRef | null; id: number } | null = null;
+  let down: { x: number; y: number; hit: NodeRef | null; id: number; city: CityEvent | null } | null = null;
+  const cityAt = (cx: number, cy: number) => {
+    const r = host.getBoundingClientRect();
+    return cityLayer.pick(cx - r.left, cy - r.top);
+  };
   const onDown = (e: PointerEvent) => {
     if (e.button !== 0) return;
     const hit = pick(e.clientX, e.clientY);
-    down = { x: e.clientX, y: e.clientY, hit, id: e.pointerId };
+    const cc = hit ? null : cityAt(e.clientX, e.clientY);
+    down = { x: e.clientX, y: e.clientY, hit, id: e.pointerId, city: cc?.shown[0] ?? null };
     if (hit) {
       e.stopPropagation(); // the map controls never see a grab
       e.preventDefault();
@@ -914,17 +941,22 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     }
     if (e.buttons) return;
     const hit = pick(e.clientX, e.clientY);
-    host.style.cursor = hit ? 'grab' : '';
+    const cc = hit ? null : cityAt(e.clientX, e.clientY);
+    host.style.cursor = hit ? 'grab' : cc ? 'pointer' : '';
     rooms().hover(hit);
+    useCity.getState().hover(cc?.key ?? null);
   };
   const onUp = (e: PointerEvent) => {
     if (!down || e.pointerId !== down.id) return;
     const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
     const hit = down.hit;
+    const cityHit = down.city;
     down = null;
     if (moved > 4) return;
     const s = rooms();
     if (s.phase === 'enter' || s.phase === 'candidates') return;
+    if (!hit && cityHit) { cityLayer.onOpen(cityHit); return; }
+    if (!hit && useCity.getState().open) useCity.getState().openEvent(null);
     if (hit) {
       s.select(sameRef(hit, s.selected) ? null : hit);
       if (hit.kind !== 'person' && !sameRef(hit, s.selected)) api.flyTo(hit);
@@ -935,7 +967,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   host.addEventListener('pointerdown', onDown, { capture: true });
   host.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', onUp);
-  const onLeave = () => rooms().hover(null);
+  const onLeave = () => { rooms().hover(null); useCity.getState().hover(null); };
   host.addEventListener('pointerleave', onLeave);
 
   // drag a person onto a person: show the path between them
@@ -963,7 +995,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
 
   /** The screen rects of the UI panels, so no label hides under one (refreshed a few times a second). */
   let chromeAt = 0, chromeCache: [number, number, number, number][] = [];
-  const CHROME = '.topbar, .side, .herenow, .answers > .card, .conn-card:not(.off), .askwrap .ask, .askwrap .sugg, .askwrap .hits, .corner .mode';
+  const CHROME = '.topbar, .side, .herenow, .answers > .card, .conn-card:not(.off), .askwrap .ask, .askwrap .sugg, .askwrap .hits, .corner .mode, .city-card:not(.off), .cal:not(.off)';
   function chromeRects() {
     const t = performance.now();
     if (t - chromeAt < 250) return chromeCache;
@@ -1051,6 +1083,9 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     { const ph = rooms().phase; rig.drift = ph === 'enter' || ph === 'candidates' ? 0.035 : ph === 'building' ? 0.012 : ph === 'ready' && !rooms().selected && !rooms().highlight && rooms().view === 'map' ? 0.008 : 0; }
     { const ph = rooms().phase; const want = ph === 'building' ? 1 : ph === 'candidates' ? 0.55 : 0; scan.value += (want - scan.value) * Math.min(1, dt * 1.5); }
     cityFade.value += ((rooms().view === 'network' ? 1 : 0) - cityFade.value) * Math.min(1, dt * 3);
+    if (cityDirty) syncCity();
+    cityLayer.setOn(useCity.getState().on && rooms().view === 'map' && (rooms().phase === 'ready' || rooms().phase === 'building'));
+    cityLayer.tick(dt);
     rig.update(dt);
     if (rig.flying) arcs.hideTip();
   });
@@ -1157,6 +1192,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         c.m.label.style.opacity = String(Math.min(1, c.m.alpha));
       } else { c.m.label.style.opacity = '0'; c.m.lr = null; }
     }
+    cityLayer.draw(project, (d) => H / (fov() * Math.max(1, d)), chrome, placed, camera.position);
     if (tagFor) {
       const p = sprites.get(tagFor);
       if (p && p.onScreen) tag.style.transform = `translate3d(${p.sx.toFixed(1)}px, ${(p.sy + (PORTRAIT_PX * (1 + p.lift * 0.35)) / 2 + 8).toFixed(1)}px, 0)`;
@@ -1172,7 +1208,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       startLoop();
       setWorld(api);
       const w = window as unknown as { __rooms?: Record<string, unknown> };
-      w.__rooms = { ...(w.__rooms ?? {}), world: api, backend, store: useRooms, camera: rig };
+      w.__rooms = { ...(w.__rooms ?? {}), world: api, backend, store: useRooms, camera: rig, cityLayer };
     },
     flyTo(n) {
       // a node and what it connects to, framed with you: never a blind close-up
@@ -1182,6 +1218,13 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       frameNodes(refs, 0, 5);
     },
     flyHome,
+    flyToCity(id, rightPx = rooms().answers.length ? 432 : 0) {
+      const c = cityLayer.clusterOf(id);
+      if (!c) return;
+      // the venue with you, from the home heading: never a blind close-up
+      const p = new THREE.Vector3(c.spot.x, 0, c.spot.z);
+      fit([new THREE.Vector3(0, PERSON_Y, 0), p, p.clone().setY(LABEL_Y + 20)], insets(rightPx), { heading: HOME_HEADING, tilt: 0.84, k: 5, minD: 1500, maxD: 4600 });
+    },
     pulse(nodes) {
       for (const n of nodes.slice(0, 24)) {
         if (n.kind === 'person') {
@@ -1223,7 +1266,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       dragging = n;
     },
     dispose() {
-      unsub(); unTick(); ro.disconnect();
+      unsub(); unsubCity(); unTick(); ro.disconnect();
+      cityLayer.dispose();
       host.removeEventListener('pointerdown', onDown, { capture: true });
       host.removeEventListener('pointermove', onMove);
       host.removeEventListener('pointerleave', onLeave);
