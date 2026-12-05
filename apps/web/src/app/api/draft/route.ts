@@ -63,7 +63,13 @@ async function companyDraft(b: Body, g: Awaited<ReturnType<typeof loadGraph>>, m
   catch { facts = { meTo: { projects: [], events: [] }, toAbout: { projects: [], events: [] }, meAbout: { projects: [], events: [] } }; }
   const tier: CompanyTier = hop ? 'oneHop' : direct!.k === 'known' ? (facts.meTo.projects.length ? 'teammate' : 'acquaintance') : 'outside';
   const stated = (hop ?? direct!.r).evidence.at(-1)?.text ?? '';
-  const fact = tier === 'outside' && stated ? (kind === 'niche' ? `I saw that you built ${stated}` : `I saw on your public profile that you are ${/^[aeiou]/i.test(stated) ? 'an' : 'a'} ${stated}`) : null;
+  const said = stated.replace(/^Headline:\s*/i, '');
+  const fact = tier === 'outside' && stated
+    ? kind === 'niche' ? `I saw that you built ${stated}`
+      : /^Works at\b/i.test(stated) ? `I saw on your public profile that you work at ${co.name}`
+      : /^Headline:/i.test(stated) ? `I saw that your public headline reads "${said}"`
+      : `I saw on your public profile that you are ${/^[aeiou]/i.test(stated) ? 'an' : 'a'} ${stated}`
+    : null;
   const evidence = (hop ?? direct!.r).evidence.map((e) => e.text).slice(0, 5);
   try {
     const d = await draftMessage({ me, to, about, target: { kind, id: companyId }, targetName: co.name, evidence, channel: b.channel ?? pickChannel(to, 'hired'), facts, company: { tier, fact } });
