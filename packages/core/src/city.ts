@@ -42,6 +42,23 @@ export const km = (a: { lat: number; lng: number }, b: { lat: number; lng: numbe
 export const TORONTO = { lat: 43.6532, lng: -79.3832 };
 export const WATERLOO = { lat: 43.4643, lng: -80.5204 };
 export const inScope = (lat: number, lng: number) => km(TORONTO, { lat, lng }) <= 60 || km(WATERLOO, { lat, lng }) <= 25;
+/** Toronto is the city. Beyond about 45 km only hackathons stay (Waterloo region included); meetups there are not Toronto events. */
+export const TORONTO_RADIUS_KM = 45;
+export const keepArea = (lat: number, lng: number, hackathon: boolean) => km(TORONTO, { lat, lng }) <= TORONTO_RADIUS_KM || (hackathon && inScope(lat, lng));
+/** Where an event is, for lists: null for Toronto and its suburbs, else the nearest named area. */
+export function areaOf(lat: number | null, lng: number | null): string | null {
+  if (lat == null || lng == null) return null;
+  const p = { lat, lng };
+  if (km(TORONTO, p) <= TORONTO_RADIUS_KM) return null;
+  if (km(WATERLOO, p) <= 25) return 'Waterloo region';
+  if (km({ lat: 43.2557, lng: -79.8711 }, p) <= 15) return 'Hamilton';
+  return 'outside Toronto';
+}
+/** Reliable hackathon test: a Devpost listing, or a title with hack/hackathon/hacks/-a-thon. Meetups called a hack night or hacknight are not hackathons. */
+export const isHackathon = (name: string, source?: string | null) =>
+  source === 'devpost' || (/hack|buildathon|\b\w+-?a-?thon\b/i.test(name) && !/hack[\s-]?nights?\b|hack[\s-]?(lab|space|house|club)\b/i.test(name));
+/** Titles that say the row is not a real event page. */
+export const isJunkTitle = (name: string) => /do not use|don'?t use|\(old\b|old devpost|cancel+ed|\btest event\b|\(test\)|\[test\]|^test\b|^internal/i.test(name);
 
 const TECH = /\b(ai|a\.i\.|artificial intelligence|ml|machine learning|llms?|gpt|agents?|agentic|hack(?:athon|athons|er|ers|s|ing)?|tech|technology|software|developers?|dev|devops|engineers?|engineering|coding|code|programming|python|rust|javascript|typescript|react|data|analytics|cloud|aws|gcp|azure|kubernetes|cyber(?:security)?|security|infosec|blockchain|crypto|web3|startups?|founders?|vc|venture|saas|product|ux|ui|robot(?:ics)?|quantum|gpu|open ?source|api|fintech|biotech|deeptech|demo day|pitch|buildathon|build club|gdg|cs|computer science|vibe|cursor|claude|openai|gemini|grok|xai|nvidia|vllm|hardware|iot|embedded|vr|game dev|no-?code|makers?|techto|spacexsi|praktikai|devpost|tinkerers?|founder)\b/i;
 const NON = /\b(yoga|pilates|run club|running|marathon|walk|wine|beer|brunch|dinner|cooking|baking|pottery|painting|knit|crochet|book club|poetry|dance|salsa|dj|concert|comedy|karaoke|trivia|singles|speed dating|dating|dogs?|puppy|tie-?dye|meditation|wellness|fitness|hike|ski|skating|bike|cycling|mindful|therapy|church|prayer|kids|toddler|baby|holiday party|christmas|market|craft|padel|pickleball|tennis|soccer|basketball|volleyball|yoga|sound bath|tarot|astrology)\b/i;
@@ -50,10 +67,9 @@ const STRONG = /\b(ai|a\.i\.|artificial intelligence|ml|machine learning|llms?|g
 const NON_STRICT = /\b(spa|skin|skincare|beauty|facial|massage|salon|nails?|hair|makeup|wellness|fitness|gym|workout|yoga|pilates|run club|running|food|foodie|restaurant|tasting|cocktail|nightlife|party|club night|dj|dating|singles|speed dating|mixer|wine|beer|brunch|dinner|dance|concert|comedy|karaoke|meditation|sound bath|tarot|astrology|market|craft|pottery|painting|fashion|thrift|skate|hike|padel|pickleball)\b/i;
 const NON_HARD = /\b(spa|skin|skincare|beauty|facial|massage|salon|nails?|hair|makeup|wellness|fitness|gym|workout|yoga|pilates|dating|singles|speed dating|tarot|astrology|meditation|sound bath|fashion|jewellery|jewelry|pottery|painting)\b/i;
 const OTHER_CITY = /\b(delhi|ncr|mumbai|bangalore|bengaluru|hyderabad|pune|chennai|london|paris|berlin|new york|nyc|san francisco|sf bay|los angeles|seattle|boston|austin|chicago|miami|vancouver|montreal|montr[eé]al|calgary|edmonton|ottawa|singapore|dubai|sydney|melbourne|tokyo|lagos|nairobi|karachi|lahore|dhaka)\b/i;
-const GTA = /\b(toronto|waterloo|kitchener|cambridge|guelph|mississauga|brampton|markham|vaughan|richmond hill|oakville|burlington|hamilton|scarborough|etobicoke|north york|ajax|pickering|oshawa|whitby|newmarket|aurora|ontario|gta|mcmaster|uoft|uofthacks|makeuoft|university of toronto|u of t|tmu|ryerson|york university|uwaterloo|laurier|sheridan|seneca|humber|centennial|george brown|ocad|conestoga|ontario tech|queens quay|bay st|king st|yonge|spadina|niagara st|peel|hack the 6ix|hackthe6ix|metropolitan|elle ?hacks)\b/i;
 
-/** True when the title or place names another city, or (for lists without coordinates) the place text is not in the GTA / Waterloo region. */
-export const wrongCity = (name: string, placeText: string | null, needGta = false) => OTHER_CITY.test(name) || (needGta && !GTA.test(placeText ?? '') && !GTA.test(name));
+/** True when the title or place names another city, or the place text names another city (unless it also says Toronto or Ontario). */
+export const wrongCity = (name: string, placeText: string | null, _needGta = false) => OTHER_CITY.test(name) || (!!placeText && OTHER_CITY.test(placeText) && !/toronto|ontario|,\s*on\b/i.test(placeText));
 
 /** Strict tech test: wellness, beauty, fitness, food, nightlife and dating are out unless the title has a clear tech term. */
 export function classifyTech(l: Pick<LumaListing, 'name' | 'calendarName' | 'calendarDesc'>): 'tech' | 'no' | 'unclear' {
@@ -67,7 +83,7 @@ export function tagsFor(l: Pick<LumaListing, 'name' | 'calendarName'>): string[]
   const t = `${l.name} ${l.calendarName ?? ''}`;
   const tags: string[] = [];
   const add = (tag: string, re: RegExp) => { if (re.test(t)) tags.push(tag); };
-  add('hackathon', /hack|buildathon/i); add('ai', /\b(ai|ml|llm|gpt|agents?|agentic|machine learning|claude|openai|grok|xai|vllm)\b/i); add('startup', /startup|founder|venture|vc\b|demo day|pitch/i);
+  if (isHackathon(l.name)) tags.push('hackathon'); add('ai', /\b(ai|ml|llm|gpt|agents?|agentic|machine learning|claude|openai|grok|xai|vllm)\b/i); add('startup', /startup|founder|venture|vc\b|demo day|pitch/i);
   add('web3', /crypto|web3|blockchain/i); add('security', /security|cyber|infosec/i); add('design', /\bux\b|\bui\b|design/i); add('robotics', /robot|hardware|iot|embedded/i);
   add('data', /\bdata\b|analytics/i); add('student', /university|uoft|tmu|waterloo|campus|gdg|csec|cscu|club/i); add('meetup', /meetup|night|social|mixer/i);
   return tags;

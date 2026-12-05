@@ -1,16 +1,25 @@
 import { z } from 'zod';
 import { sql } from './sql';
 import { extract } from './llm';
-import { normalizePostUrl } from './posts';
+import { normalizePostUrl, dedupePosts } from './posts';
 import type { EventPost } from './blocks';
 import { upsertPlace, upsertPerson, addEdge } from './db';
-import type { CityHost, LumaListing } from './city';
+import { areaOf, isHackathon, type CityHost, type LumaListing } from './city';
+import { isAllDay } from './cityq';
 
 export interface CityEvent {
   /** Cover image from the Luma listing, when it gave one. */
   coverUrl?: string | null;
   id: string; name: string; startsAt: string | null; endsAt: string | null; lat: number | null; lng: number | null; placeName: string | null; url: string;
   source: 'luma' | 'devpost'; hosts: { name: string; url: string | null }[]; attendeeCount: number | null; tags: string[]; postCount: number; mine: boolean;
+  /** The listing gave only a date. Show "all day", never 12:00 a.m. */
+  allDay?: boolean;
+  /** Null for Toronto and its suburbs, else "Waterloo region", "Hamilton" or "outside Toronto". Lists show it when it is set. */
+  area?: string | null;
+  /** True for a real hackathon (Devpost listing, or hack/hackathon/hacks in the title). */
+  hackathon?: boolean;
+  /** Set when `mine`: "You're registered" (upcoming), "On now · you're registered", or "You were there" only once it has ended. */
+  mineLabel?: string | null;
 }
 
 /** Stores one public listing as a plain event row marked city = true. No session is touched and no job is queued. */
@@ -53,11 +62,11 @@ export async function linkPublicPeople(eventId: string, l: Pick<LumaListing, 'na
   for (const g of l.featuredGuests) await one(g, 'attended', 'Attended');
 }
 
-type Row = { id: string; name: string; starts_at: Date | null; ends_at: Date | null; lat: number | null; lng: number | null; place_name: string | null; url: string; source: string | null; hosts: { name: string; url: string | null }[]; attendee_count: number | null; tags: string[]; post_count: number; cover_url: string | null };
+type Row = { id: string; name: string; starts_at: Date | null; ends_at: Date | null; lat: number | null; lng: number | null; place_name: string | null; url: string; kind: string; source: string | null; hosts: { name: string; url: string | null }[]; attendee_count: number | null; tags: string[]; post_count: number; cover_url: string | null };
 let cache: { at: number; rows: Row[] } | null = null;
 let loading: Promise<Row[]> | null = null;
 async function allCity(): Promise<Row[]> {
-  const load = () => (loading ??= sql()<Row[]>`select id, name, starts_at, ends_at, lat, lng, place_name, url, source, hosts, attendee_count, tags, post_count, cover_url from events
+  const load = () => (loading ??= sql()<Row[]>`select id, name, starts_at, ends_at, lat, lng, place_name, url, kind, source, hosts, attendee_count, tags, post_count, cover_url from events
     where city and not city_hidden and merged_into is null and starts_at is not null order by starts_at`
     .then((rows) => { cache = { at: Date.now(), rows }; return rows; }).finally(() => { loading = null; }));
   if (!cache) return load();
@@ -72,18 +81,28 @@ export async function listCityEvents(o: { from?: string; to?: string; q?: string
   const q = (o.q ?? '').trim().slice(0, 80).toLowerCase();
   const rows = (await allCity()).filter((r) => {
     const t = new Date(r.starts_at!).getTime();
-    return t >= from && t <= to && (!q || r.name.toLowerCase().includes(q) || (r.place_name ?? '').toLowerCase().includes(q) || (r.hosts ?? []).some((h) => h.name.toLowerCase().includes(q)));
+    // An event that is on right now still counts as coming up: it is listed until it ends (all-day and hackathon listings without an end run a day / two days).
+    const st = new Date(r.starts_at!).toISOString(), en = r.ends_at ? new Date(r.ends_at).toISOString() : null;
+    const end = en ? Date.parse(en) : t + (isAllDay(st, en) ? 24 : r.kind === 'hackathon' ? 48 : 4) * 3600_000;
+    return t <= to && (t >= from || end >= from) && (!q || r.name.toLowerCase().includes(q) || (r.place_name ?? '').toLowerCase().includes(q) || (r.hosts ?? []).some((h) => h.name.toLowerCase().includes(q)));
   }).slice(0, 1500);
   let mine = new Set<string>();
   if (o.sessionId) {
     const m = await sql()<{ id: string }[]>`select coalesce(e.merged_into, e.id) as id from session_items i join events e on e.id = i.node_id where i.session_id = ${o.sessionId} and i.kind = 'event'`;
     mine = new Set(m.map((x) => x.id));
   }
-  return rows.map((r) => ({
+  const now = Date.now();
+  return rows.map((r) => {
+    const st = new Date(r.starts_at!).toISOString(), en = r.ends_at ? new Date(r.ends_at).toISOString() : null;
+    const allDay = isAllDay(st, en);
+    const end = en ? Date.parse(en) : Date.parse(st) + (allDay ? 24 : r.kind === 'hackathon' ? 48 : 4) * 3600_000;
+    const isMine = mine.has(r.id);
+    return {
+    ...(allDay ? { allDay: true } : {}), area: areaOf(r.lat, r.lng), hackathon: isHackathon(r.name, r.source), mineLabel: isMine ? (now > end ? 'You were there' : now >= Date.parse(st) ? "On now · you're registered" : "You're registered") : null,
     id: r.id, name: r.name, startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null, endsAt: r.ends_at ? new Date(r.ends_at).toISOString() : null,
     lat: r.lat, lng: r.lng, placeName: r.place_name, url: r.url, source: (r.source === 'devpost' ? 'devpost' : 'luma') as 'luma' | 'devpost',
-    hosts: r.hosts ?? [], attendeeCount: r.attendee_count, tags: r.tags ?? [], postCount: r.post_count ?? 0, coverUrl: r.cover_url ?? null, mine: mine.has(r.id),
-  }));
+    hosts: r.hosts ?? [], attendeeCount: r.attendee_count, tags: r.tags ?? [], postCount: r.post_count ?? 0, coverUrl: r.cover_url ?? null, mine: isMine,
+  }; });
 }
 
 /** Qwen's yes/no on whether each numbered event line is technology-related. Only used for events the cheap rule could not decide. */
@@ -97,8 +116,8 @@ export async function listPosts(eventId: string, limit = 30): Promise<EventPost[
   const rows = await sql()<{ url: string; platform: string; author_handle: string | null; author_name: string | null; caption: string | null; posted_at: Date | null; kind: string; person_id: string | null }[]>`
     select url, platform, author_handle, author_name, caption, posted_at, kind, person_id from event_posts
     where not hidden and event_id in (select id from events where id = coalesce((select merged_into from events where id = ${eventId}), ${eventId}::uuid) or merged_into = coalesce((select merged_into from events where id = ${eventId}), ${eventId}::uuid))
-    order by posted_at desc nulls last, created_at desc limit ${Math.min(limit, 30)}`;
-  return rows.map((r) => ({
+    order by posted_at desc nulls last, created_at desc limit ${Math.min(limit, 30) * 3}`;
+  return dedupePosts(rows.map((r) => ({ ...r, author: r.author_handle ?? r.author_name }))).keep.slice(0, Math.min(limit, 30)).map((r) => ({
     url: r.url, embedUrl: normalizePostUrl(r.url)?.embedUrl ?? null, platform: r.platform as EventPost['platform'], author: r.author_name ?? r.author_handle,
     personId: r.person_id, caption: r.caption, postedAt: r.posted_at ? new Date(r.posted_at).toISOString() : null, kind: r.kind as EventPost['kind'],
   }));
@@ -138,5 +157,5 @@ export async function listAttendees(eventId: string, o: { limit?: number; offset
   const q = (o.q ?? '').trim().toLowerCase();
   const all = [...best.values()].filter((a) => !q || a.name.toLowerCase().includes(q)).sort((a, b) => rank[a.role] - rank[b.role] || a.name.localeCompare(b.name));
   const off = Math.max(0, o.offset ?? 0), lim = Math.min(Math.max(o.limit ?? 50, 1), 200);
-  return { total: all.length, registeredCount: ev.attendee_count ?? null, attendees: all.slice(off, off + lim) };
+  return { total: all.length, registeredCount: ev.attendee_count == null && best.size === 0 ? null : Math.max(Number(ev.attendee_count ?? 0), best.size), attendees: all.slice(off, off + lim) };
 }

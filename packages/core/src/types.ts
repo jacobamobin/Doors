@@ -34,6 +34,8 @@ export interface Event {
   lat: number | null;
   lng: number | null;
   placeId: string | null;
+  /** The listing gave only a date, no time of day. Show "all day", never 12:00 a.m. */
+  allDay?: boolean;
   /** Public posts found about this event (event_posts). */
   postCount?: number;
   /** Cover image from the Luma listing, when there is one. */

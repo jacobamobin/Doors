@@ -1,3 +1,4 @@
+import { isAllDay } from './cityq';
 import { sql } from './sql';
 import { mergePerson, strongKeys, tidyName } from './identity';
 import { visible } from './graph';
@@ -20,6 +21,7 @@ export const personOf = (r: R): Person => ({
 export const eventOf = (r: R): Event => ({
   id: r.id, name: r.name, kind: r.kind, url: r.url, startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null,
   endsAt: r.ends_at ? new Date(r.ends_at).toISOString() : null, lat: r.lat, lng: r.lng, placeId: r.place_id,
+  ...(r.starts_at && isAllDay(new Date(r.starts_at).toISOString(), r.ends_at ? new Date(r.ends_at).toISOString() : null) ? { allDay: true } : {}),
   ...(r.post_count ? { postCount: Number(r.post_count) } : {}),
   ...(r.cover_url ? { coverUrl: String(r.cover_url) } : {}),
 });
@@ -38,6 +40,21 @@ export const edgeOf = (r: R): Edge => ({
   id: r.id, src: { kind: r.src_kind, id: r.src_id }, dst: { kind: r.dst_kind, id: r.dst_id }, kind: r.kind,
   evidence: r.evidence, sourceUrl: r.source_url, confidence: r.confidence, confirmed: r.confirmed,
 });
+
+/**
+ * Evidence text that is true today. An event that has not ended is not "attended": the owner's Luma registration reads "You're registered"
+ * (or "On now · you're registered" while it runs), other people's public guest entries read "Registered for X". Past events and here-now edges are left as stored.
+ */
+export function liveEvidence(e: Edge, ev: Event | undefined, meId: string, now = Date.now()): Edge {
+  if (e.kind !== 'attended' || e.dst.kind !== 'event' || !ev?.startsAt || e.evidence === HERE_NOW) return e;
+  const start = Date.parse(ev.startsAt);
+  const end = ev.endsAt ? Date.parse(ev.endsAt) : start + (ev.allDay ? 24 : ev.kind === 'hackathon' ? 48 : 4) * 3600_000;
+  if (now > end) return e;
+  const on = now >= start;
+  if (e.src.id === meId && (e.evidence.startsWith(LUMA_GOING) || e.evidence === 'You added this event' || /^Attended /.test(e.evidence))) return { ...e, evidence: on ? "On now · you're registered" : "You're registered" };
+  if (/^Attended /.test(e.evidence)) return { ...e, evidence: `Registered for ${ev.name}` };
+  return e;
+}
 
 const isUnique = (e: unknown) => (e as { code?: string })?.code === '23505';
 
@@ -261,6 +278,7 @@ async function loadGraphNow(sessionId: string): Promise<Graph> {
     places: Object.fromEntries(places.map((r) => [r.id, placeOf(r)])),
     edges: [...seen.values()],
   };
+  g.edges = g.edges.map((e) => liveEvidence(e, g.events[e.dst.id], g.meId));
   return visible(g);
 }
 

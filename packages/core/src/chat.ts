@@ -115,10 +115,13 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   if (cq) {
     step({ tool: 'city_events', label: 'Looking through Toronto tech events', nodes: [] });
     let events = await listCityEvents({ from: cq.from.toISOString(), to: cq.to.toISOString(), sessionId: a.sessionId });
-    if (cq.hackathonsOnly) events = events.filter((e) => e.tags.includes('hackathon') || e.source === 'devpost');
-    const shown = events.slice(0, 12);
+    if (cq.hackathonsOnly) events = events.filter((e) => e.hackathon);
+    // Hackathon questions show the next eight by date, with the area when it is not Toronto.
+    const shown = events.slice(0, cq.hackathonsOnly ? 8 : 12);
+    const when = (e: (typeof events)[number]) => torontoDateTime(e.startsAt, e.endsAt) ?? 'date to be confirmed';
+    const lines = cq.hackathonsOnly ? shown.map((e) => `${e.name}${e.area ? ` (${e.area})` : ''}, ${when(e)}`) : [];
     const answer: Answer = shown.length
-      ? { blocks: [{ type: 'text', text: `${events.length} tech ${cq.hackathonsOnly ? 'hackathon' : 'event'}${events.length === 1 ? '' : 's'} in Toronto ${cq.label}${events.length > shown.length ? `, showing the first ${shown.length}` : ''}.` }, { type: 'cityEvents', title: `${cq.hackathonsOnly ? 'Hackathons' : 'Tech events'} ${cq.label}`, events: shown }], followUps: ['Who is going to HackAI Toronto?', 'What hackathons are coming up?', 'Who should I meet next?'] }
+      ? { blocks: [{ type: 'text', text: cq.hackathonsOnly ? `The next ${shown.length} hackathon${shown.length === 1 ? '' : 's'}${events.length > shown.length ? ` (of ${events.length})` : ''}: ${lines.join('; ')}.` : `${events.length} tech event${events.length === 1 ? '' : 's'} in Toronto ${cq.label}${events.length > shown.length ? `, showing the first ${shown.length}` : ''}.` }, { type: 'cityEvents', title: `${cq.hackathonsOnly ? 'Hackathons' : 'Tech events'} ${cq.label}`, events: shown }], followUps: ['Who is going to HackAI Toronto?', 'What hackathons are coming up?', 'Who should I meet next?'] }
       : { blocks: [{ type: 'text', text: `I don't have any Toronto tech ${cq.hackathonsOnly ? 'hackathons' : 'events'} listed ${cq.label}.` }], followUps: ['What hackathons are coming up?', "What's on in Toronto this week?"] };
     emit('answer', answer); emit('done', {}); return;
   }
@@ -284,10 +287,10 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
         const st = Date.parse(e.startsAt ?? ''); if (!(st <= now)) return false;
         return now <= (e.endsAt ? Date.parse(e.endsAt) : st + (e.kind === 'hackathon' ? 48 : 4) * 3600_000);
       };
-      const inGraphHits = Object.values(g.events).filter((e) => hit(e.name)).map((e) => ({ id: e.id, name: e.name, startsAt: e.startsAt, startsLocal: torontoDateTime(e.startsAt), endsAt: e.endsAt, onNow: onNow(e), inGraph: true, place: g.places[e.placeId ?? '']?.name ?? null }));
+      const inGraphHits = Object.values(g.events).filter((e) => hit(e.name)).map((e) => ({ id: e.id, name: e.name, startsAt: e.startsAt, startsLocal: torontoDateTime(e.startsAt, e.endsAt), endsAt: e.endsAt, onNow: onNow(e), inGraph: true, place: g.places[e.placeId ?? '']?.name ?? null }));
       if (inGraphHits.length) return { out: inGraphHits, label: `Looking for ${a.query}`, nodes: inGraphHits.map((e) => ({ kind: 'event' as const, id: e.id })) };
       const rows = await sql()`select name, url, starts_at, ends_at, kind from events where merged_into is null and name ilike ${'%' + words.join('%') + '%'} order by starts_at desc nulls last limit 3`;
-      const out = rows.map((r) => ({ name: r.name, url: r.url, startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null, startsLocal: torontoDateTime(r.starts_at ? new Date(r.starts_at).toISOString() : null), onNow: onNow({ startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null, endsAt: r.ends_at ? new Date(r.ends_at).toISOString() : null, kind: r.kind }), inGraph: false, hint: 'Not in this graph yet: finish with a confirm block {type:"confirm",action:"add_event",label,payload:{url}}.' }));
+      const out = rows.map((r) => ({ name: r.name, url: r.url, startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null, startsLocal: torontoDateTime(r.starts_at ? new Date(r.starts_at).toISOString() : null, r.ends_at ? new Date(r.ends_at).toISOString() : null), onNow: onNow({ startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null, endsAt: r.ends_at ? new Date(r.ends_at).toISOString() : null, kind: r.kind }), inGraph: false, hint: 'Not in this graph yet: finish with a confirm block {type:"confirm",action:"add_event",label,payload:{url}}.' }));
       return { out: out.length ? out : { none: true }, label: `Looking for ${a.query}`, nodes: [] };
     }
     case 'people_at': {
@@ -304,7 +307,7 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
       const pd = await projectsOf(pool);
       const fromPast = pool.map((id) => ({ id, name: P(id)?.name, headline: P(id)?.headline, projects: pd[id]?.projects ?? [], hackathonsEntered: pd[id]?.hackathons ?? 0, sharedEventsWithMe: sharedHistory(g, g.meId, id).events.length }))
         .filter((r) => r.name && r.projects.length).sort((x, y) => y.sharedEventsWithMe - x.sharedEventsWithMe || y.hackathonsEntered - x.hackathonsEntered).slice(0, 10);
-      return { out: { event: ev.name, startsAt: ev.startsAt, startsLocal: torontoDateTime(ev.startsAt), total: rows.size, people: list, fromYourPastHackathons: fromPast, note: 'The people in `people` are confirmed at THIS event (registered with a project, hosts or judges): always list them first and ahead of anyone from fromYourPastHackathons, and give each a reason from its fields (shared past hackathons, the project, a shared teammate). Hosts (role host) are not teammates; label them as hosts. If few people have projects, give group 1 (confirmed here, ranked) then a second people block titled "From your past hackathons: likely worth a message" using fromYourPastHackathons with one-line project reasons.' }, label: `Checking who is at ${ev.name}`, nodes: [{ kind: 'event', id: ev.id }, ...list.slice(0, 8).map((p) => person(p.id))] };
+      return { out: { event: ev.name, startsAt: ev.startsAt, startsLocal: torontoDateTime(ev.startsAt, ev.endsAt), total: rows.size, people: list, fromYourPastHackathons: fromPast, note: 'The people in `people` are confirmed at THIS event (registered with a project, hosts or judges): always list them first and ahead of anyone from fromYourPastHackathons, and give each a reason from its fields (shared past hackathons, the project, a shared teammate). Hosts (role host) are not teammates; label them as hosts. If few people have projects, give group 1 (confirmed here, ranked) then a second people block titled "From your past hackathons: likely worth a message" using fromYourPastHackathons with one-line project reasons.' }, label: `Checking who is at ${ev.name}`, nodes: [{ kind: 'event', id: ev.id }, ...list.slice(0, 8).map((p) => person(p.id))] };
     }
     case 'path_between': {
       const steps = pathBetween(g, a.fromId, a.toId);
@@ -320,7 +323,7 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
     case 'upcoming_events': {
       const now = Date.now();
       const evs = Object.values(g.events).filter((e) => Date.parse(e.endsAt ?? e.startsAt ?? '') >= now - 12 * 3600_000).sort((x, y) => (x.startsAt ?? '').localeCompare(y.startsAt ?? ''));
-      const out = evs.map((e) => ({ id: e.id, name: e.name, startsAt: e.startsAt, startsLocal: torontoDateTime(e.startsAt), place: g.places[e.placeId ?? '']?.name ?? null, people: peopleAt(g, e.id, known).slice(0, 8).map((id) => ({ id, name: P(id)?.name })) }));
+      const out = evs.map((e) => ({ id: e.id, name: e.name, startsAt: e.startsAt, startsLocal: torontoDateTime(e.startsAt, e.endsAt), place: g.places[e.placeId ?? '']?.name ?? null, people: peopleAt(g, e.id, known).slice(0, 8).map((id) => ({ id, name: P(id)?.name })) }));
       return { out, label: 'Checking your upcoming events', nodes: evs.map((e) => ({ kind: 'event' as const, id: e.id })) };
     }
     case 'search_sources': {

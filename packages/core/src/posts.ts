@@ -54,3 +54,26 @@ export function handleFromHit(p: NormalPost, title: string, snippet: string): st
   const m = t.match(/\(@([A-Za-z0-9._]{2,30})\)/) ?? t.match(/@([A-Za-z0-9._]{2,30})\b/);
   return m ? m[1].toLowerCase() : null;
 }
+
+/** One key per post: Instagram's shortcode (a reel and a /p/ link to the same code are one post), else the normalised URL. */
+export function postKey(raw: string): string {
+  const n = normalizePostUrl(raw);
+  if (!n) return raw.trim().toLowerCase();
+  const code = n.platform === 'instagram' ? /\/(?:reel|p)\/([^/]+)/.exec(n.url)?.[1] : null;
+  return code ? `ig:${code}` : n.url.toLowerCase();
+}
+/** Same author and the same words (case, spacing and links ignored) is one post. Short captions are not compared. */
+export function captionKey(author: string | null | undefined, caption: string | null | undefined): string | null {
+  const c = (caption ?? '').toLowerCase().replace(/https?:\/\/\S+/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().slice(0, 240);
+  return c.length >= 20 ? `${(author ?? '').toLowerCase()}|${c}` : null;
+}
+/** Keeps the first of each duplicate (by post key, then by author and caption). Rows come in the order to prefer. */
+export function dedupePosts<T extends { url: string; author?: string | null; caption?: string | null }>(rows: T[]): { keep: T[]; drop: T[] } {
+  const seenK = new Set<string>(), seenC = new Set<string>(), keep: T[] = [], drop: T[] = [];
+  for (const r of rows) {
+    const k = postKey(r.url), c = captionKey(r.author, r.caption);
+    if (seenK.has(k) || (c && seenC.has(c))) { drop.push(r); continue; }
+    seenK.add(k); if (c) seenC.add(c); keep.push(r);
+  }
+  return { keep, drop };
+}
