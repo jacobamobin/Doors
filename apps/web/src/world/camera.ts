@@ -42,6 +42,8 @@ export class CameraRig {
     c.zoomSpeed = 0.9;
     c.rotateSpeed = 0.5;
     c.addEventListener('start', () => { this.flight = null; this.tween = null; this.touchedAt = performance.now(); });
+    // the user's own move, logged where it ends (its inertia is still to come, so where it heads is not known)
+    c.addEventListener('end', () => this.onWrite?.('user', this.current()));
     this.set({ target: new THREE.Vector3(0, 0, 0), distance: 3400, tilt: 0.5, heading: 0 });
   }
 
@@ -54,12 +56,24 @@ export class CameraRig {
     );
   }
 
+  /**
+   * Every write to the camera that is not the user's hand: `set`, `fly`, `glide`, `stop`, and a
+   * per-frame clamp of the controls that moved it, with the shot it writes (a move's destination).
+   */
+  onWrite?: (kind: 'set' | 'fly' | 'glide' | 'stop' | 'clamp' | 'user', shot: Shot) => void;
+  private clampLogAt = 0;
+
   /** last time the user moved the camera (ms) */
   touchedAt = 0;
   /** radians per second of slow orbit when nothing else moves the camera; 0 for none */
   drift = 0;
 
   set(s: Shot) {
+    this.apply(s);
+    this.onWrite?.('set', s);
+  }
+
+  private apply(s: Shot) {
     this.controls.target.copy(s.target);
     CameraRig.position(s, this.camera.position);
     this.camera.lookAt(s.target);
@@ -81,6 +95,7 @@ export class CameraRig {
     while (heading - cur.heading < -Math.PI) heading += Math.PI * 2;
     this.tween = null;
     this.flight = { to: { target: to.target ?? cur.target, distance: to.distance ?? cur.distance, tilt: to.tilt ?? cur.tilt, heading }, k };
+    this.onWrite?.('fly', this.flight.to);
   }
 
   /** Move to a shot over `dur` seconds (eased in and out), then hold perfectly still. */
@@ -92,12 +107,15 @@ export class CameraRig {
     this.flight = null;
     this.vT.set(0, 0, 0); this.vP.set(0, 0, 0);
     this.tween = { from, to: { target: to.target.clone(), distance: to.distance, tilt: to.tilt, heading }, t: 0, dur };
+    this.onWrite?.('glide', this.tween.to);
   }
 
   /** Drop any move in progress (and its velocity): the camera stands where it is. */
   stop() {
+    const was = this.flying;
     this.flight = null; this.tween = null;
     this.vT.set(0, 0, 0); this.vP.set(0, 0, 0);
+    if (was) this.onWrite?.('stop', this.current());
   }
 
   /** Where the camera is headed: the end of the current move, else where it stands. */
@@ -131,7 +149,7 @@ export class CameraRig {
       };
       this.controls.autoRotate = false;
       this.controls.enableDamping = false; // no inertia left over once it lands
-      this.set(s);
+      this.apply(s);
       this.controls.enableDamping = true;
       if (k >= 1) this.tween = null;
     } else if (this.flight) {
@@ -167,7 +185,13 @@ export class CameraRig {
       this.controls.autoRotate = this.drift !== 0 && idle;
       // MapControls: autoRotateSpeed 1 is one turn per 60 s
       this.controls.autoRotateSpeed = (this.drift * 60) / (Math.PI * 2);
+      const before = this.onWrite && !this.controls.autoRotate && performance.now() - this.touchedAt > 1500 ? this.current() : null;
       this.controls.update(dt);
+      // the controls' limits (tilt and distance bounds) moving a camera nobody is moving: log it
+      if (before && performance.now() - this.clampLogAt > 500) {
+        const now = this.current();
+        if (Math.abs(now.tilt - before.tilt) > 0.005 || Math.abs(now.distance - before.distance) > before.distance * 0.01) { this.clampLogAt = performance.now(); this.onWrite?.('clamp', now); }
+      }
     }
     // idle detection for explore-by-panning
     const moved = this.camera.position.distanceToSquared(this.lastPos) > 0.01 || this.controls.target.distanceToSquared(this.lastTarget) > 0.01;

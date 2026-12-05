@@ -24,7 +24,7 @@ import { clearWorld, setWorld, type WorldApi } from './instance';
 import { NetworkLayout } from './network';
 import { CityLayer } from './city';
 import { GtaMap } from './gta';
-import { inLayer, useCity, type CityEvent } from '@/state/city';
+import { inLayer, urlKey, useCity, type CityEvent } from '@/state/city';
 
 const EXTENT = 1600;
 const PERSON_Y = 18;
@@ -161,7 +161,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   const cityLayer = new CityLayer(scene, dom.labels);
   /** the GTA under the city view: lake, freeways, town names */
   const gta = new GtaMap(scene, dom.labels, EXTENT * 0.95);
-  cityLayer.onOpen = (e) => { useCity.getState().openEvent(e); api.flyToCity(e.id); };
+  cityLayer.onOpen = (e) => { useCity.getState().openEvent(e); api.flyToCity(e.id, undefined, e); };
   cityLayer.onHover = (k) => useCity.getState().hover(k);
   let cityDirty = true;
   /** the city view is on (see setView) */
@@ -299,6 +299,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   }
   function frameNetwork() {
     netFitAt = performance.now();
+    camNote('frame network');
     const pts = netPoints();
     // group hulls reach ~40 px past their faces and carry a label above: clear the top bar, pills and ask bar
     fit(pts, NET_INS, { heading: HOME_HEADING, tilt: 0.42, k: 4, minD: 600, maxD: 6800 });
@@ -670,9 +671,14 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   const unsub = useRooms.subscribe((s: RoomsState, prev: RoomsState) => {
     // the city view keeps the whole GTA in the free area as an answer's column comes and goes
     // (an answer that frames its own nodes wins: refitting the city over it left a route card beside the whole GTA)
-    if (cityView && !netOn && !!s.answers.length !== !!prev.answers.length) {
-      const closing = !s.answers.length;
-      clock.after(0.05, () => { if (cityView && !netOn && (closing ? !rooms().answers.length : performance.now() - answerFramedAt > 600)) frameCity(closing ? 'answer closed' : 'answer opened'); });
+    // closing the last answer goes back to the view from before it opened (in the city view)
+    if (!!s.answers.length !== !!prev.answers.length) {
+      if (s.answers.length) {
+        answerOpen = true;
+        beforeAnswer = cityView && !netOn ? rig.destination() : null;
+        // from the whole-GTA frame, make room for the answer's column (unless the answer frames itself)
+        if (beforeAnswer && beforeAnswer.distance > 150000) clock.after(0.05, () => { if (cityView && !netOn && rooms().answers.length && performance.now() - answerFramedAt > 600) frameCity('answer opened: room for its column'); });
+      } else clock.after(0.05, () => { if (!rooms().answers.length) { if (cityView && !netOn) answerClosed(); else { answerOpen = false; beforeAnswer = null; } } });
     }
     if (s.graph !== prev.graph || s.revealVersion !== prev.revealVersion || s.selected !== prev.selected || s.timeCursor !== prev.timeCursor || s.highlight !== prev.highlight) layoutDirty = true;
     if (s.graph !== prev.graph || s.timeCursor !== prev.timeCursor || s.origin !== prev.origin) cityDirty = true;
@@ -695,6 +701,19 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     // (checked in the tick: rooms move as they make room for each other, not only when one appears)
   });
   let lastFrameAt = -10;
+  /** an answer is open, and the city view's shot from just before it opened (null outside the city view) */
+  let answerOpen = false;
+  let beforeAnswer: ReturnType<typeof rig.current> | null = null;
+  /** The last answer closed in the city view: back to the shot from before it, else the whole GTA. Once. */
+  function answerClosed() {
+    if (!answerOpen) return;
+    answerOpen = false;
+    const back = beforeAnswer;
+    beforeAnswer = null;
+    if (!back) return frameCity('answer closed: whole GTA (it opened outside the city view)');
+    camNote('answer closed: back to the view before it');
+    rig.glide(back, 1.4);
+  }
   /** when an answer last framed its nodes (the city view leaves that frame alone) */
   let answerFramedAt = -Infinity;
   let readyWall = Infinity;
@@ -703,8 +722,10 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   function onPhase(phase: RoomsState['phase'], prev: RoomsState['phase']) {
     if (phase === 'candidates' && prev === 'enter') {
       rippleStart = clock.now;
+      camNote('phase: candidates');
       rig.fly({ target: new THREE.Vector3(0, 0, 0), distance: 2300, tilt: 0.78, heading: 0.35 }, 2.2);
     }
+    if (phase === 'building') camNote('phase: building');
     if (phase === 'building') rig.fly({ target: new THREE.Vector3(0, 0, -60), distance: 1900, tilt: 0.86, heading: 0.3 }, 2.5);
     if (phase === 'ready') {
       flyHome();
@@ -815,6 +836,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   function frameNodes(nodes: NodeRef[], rightPx: number, k: number, fromMe = true) {
     if (layoutDirty) relayout(); // a fresh highlight moves faces: frame where they are going
     if (cityView && !netOn) return frameOnLand(nodes, rightPx, fromMe);
+    camNote('frame nodes');
     const me = new THREE.Vector3(0, PERSON_Y, 0);
     // a route between two other people is drawn link to link, not from you: frame just that chain
     const pts: THREE.Vector3[] = fromMe ? [me] : [];
@@ -875,6 +897,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   function framePeople(nodes: NodeRef[], rightPx: number) {
     if (layoutDirty) relayout();
     if (cityView && !netOn) return frameOnLand(nodes, rightPx, false);
+    camNote('frame people');
     const pts: THREE.Vector3[] = [];
     for (const n of nodes) {
       const sp = n.kind === 'person' ? sprites.get(n.id) : null;
@@ -934,6 +957,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (on) frameCity();
     else if (!netOn) {
       // back to exactly where the camera stood before (or headed, if it was still landing)
+      camNote('city view off');
       if (homeShot && !rooms().selected && !rooms().answers.length) rig.glide(homeShot, 1.4);
       else flyHome();
       homeShot = null;
@@ -962,12 +986,26 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   rig.onIdle(() => { if (cityView) useCity.getState().setViewport(viewBBox()); });
 
   /** The last camera moves of the city view with why (window.__rooms.camLog): what moved it, when. */
-  const camLog: { at: number; why: string; target: [number, number]; distance: number; tilt: number }[] = [];
+  /**
+   * Every camera write (window.__rooms.camLog, the last 60): why, how (set, fly, glide, stop, a
+   * per-frame clamp, the user's own move), where it was and where it is going (`to`: the shot
+   * written, a move's destination, never the camera's position at the time).
+   */
+  type CamRow = { at: number; why: string; kind: string; from: [number, number, number]; to: [number, number]; distance: number; tilt: number };
+  const camLog: CamRow[] = [];
+  let camWhy = '';
+  /** the reason for the camera writes made in this task (a fit may write twice) */
   function camNote(why: string) {
-    const c = rig.current();
-    camLog.push({ at: Math.round(performance.now()), why, target: [Math.round(c.target.x), Math.round(c.target.z)], distance: Math.round(c.distance), tilt: +c.tilt.toFixed(2) });
-    if (camLog.length > 40) camLog.shift();
+    if (!camWhy) queueMicrotask(() => { camWhy = ''; });
+    camWhy = why;
   }
+  rig.onWrite = (kind, shot) => {
+    if (!Number.isFinite(shot.distance)) return;
+    const c = camera.position, t = rig.controls.target;
+    camLog.push({ at: Math.round(performance.now()), why: kind === 'user' ? 'user' : kind === 'clamp' ? 'controls limit' : camWhy || 'unlabelled', kind,
+      from: [Math.round(t.x), Math.round(t.z), Math.round(c.distanceTo(t))], to: [Math.round(shot.target.x), Math.round(shot.target.z)], distance: Math.round(shot.distance), tilt: +shot.tilt.toFixed(2) });
+    if (camLog.length > 60) camLog.shift();
+  };
   function frameCity(why = 'frame city') {
     camNote(why);
     if (layoutDirty) relayout();
@@ -993,6 +1031,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     const p = camera.position, t = rig.controls.target;
     if (![p.x, p.y, p.z, t.x, t.y, t.z].every(Number.isFinite)) {
       console.warn('city view: camera lost, framing the city again');
+      camNote('heal: camera NaN');
       rig.stop();
       rig.set({ target: new THREE.Vector3(0, 0, 0), distance: 200000, tilt: 0.16, heading: 0 });
       blankFor = 0;
@@ -1011,7 +1050,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   }
 
   function flyHome(dimmedToo = false, right = 0) {
-    if (cityView) return frameCity('home');
+    if (cityView) return answerOpen && !rooms().answers.length ? answerClosed() : frameCity('home');
+    camNote('home');
     if (layoutDirty) relayout(); // a just-cleared highlight must not leave everything dimmed out of the frame
     // with an answer still open, home is the whole world (dimmed rooms included) beside its column
     fit(homePoints(dimmedToo ? 0.2 : 0.5), insets(right), { heading: HOME_HEADING, tilt: 0.86, k: 3.2, minD: 700 });
@@ -1455,17 +1495,27 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       frameNodes(refs, 0, 5);
     },
     flyHome,
-    flyToCity(id, rightPx = rooms().answers.length ? 432 : 0) {
-      const c = cityLayer.clusterOf(id);
-      if (!c) return;
+    flyToCity(id, rightPx = rooms().answers.length ? 432 : 0, ev) {
+      // where the venue stands: its city bead, else (one of your own events is a room, not a bead)
+      // that room's pillar, else the listing's own coordinates
+      let at: { x: number; z: number } | null = cityLayer.clusterOf(id)?.spot ?? null;
+      if (!at && ev?.url) {
+        const g = rooms().graph, k = urlKey(ev.url);
+        const room = g && Object.values(g.events).find((x) => !!x.url && urlKey(x.url) === k);
+        const m = room ? markers.get(room.id) : undefined;
+        if (m) at = m.spot;
+      }
+      if (!at && ev && ev.lat != null && ev.lng != null) at = toLocal(origin, { lat: ev.lat, lng: ev.lng });
+      if (!at) { camLog.push({ at: Math.round(performance.now()), why: `fly to venue: ${id} has no position`, kind: 'none', from: [0, 0, 0], to: [0, 0], distance: 0, tilt: 0 }); return; }
       if (cityView && !netOn) {
         // the venue itself, centred in the free area, close enough to read its streets
         camNote('fly to venue');
-        fitCity([new THREE.Vector3(c.spot.x, 0, c.spot.z)], insets(rightPx), { minD: 3000, maxD: 8000 });
+        fitCity([new THREE.Vector3(at.x, 0, at.z)], insets(rightPx), { minD: 3000, maxD: 8000 });
         return;
       }
+      camNote('fly to venue');
       // the venue with you, from the home heading: never a blind close-up
-      const p = new THREE.Vector3(c.spot.x, 0, c.spot.z);
+      const p = new THREE.Vector3(at.x, 0, at.z);
       fit([new THREE.Vector3(0, PERSON_Y, 0), p, p.clone().setY(LABEL_Y + 20)], insets(rightPx), { heading: HOME_HEADING, tilt: 0.84, k: 5, minD: 1500, maxD: 4600 });
     },
     pulse(nodes) {
@@ -1527,6 +1577,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     },
   };
   // establishing shot: the city waits, high and still, behind the entry screen
+  camNote('establishing shot');
   rig.set({ target: new THREE.Vector3(0, 0, 0), distance: 3100, tilt: 0.62, heading: 0.5 });
   return api;
 }

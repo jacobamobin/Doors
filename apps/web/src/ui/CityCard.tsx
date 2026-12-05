@@ -107,7 +107,7 @@ export function CityCard() {
     <>
       <div className="sect">Also at this venue · {others.length}</div>
       {others.slice(-6).reverse().map((o) => (
-        <button key={o.id} className="cc-other" onClick={() => { openEvent(o); world()?.flyToCity(o.id); }}>
+        <button key={o.id} className="cc-other" onClick={() => { openEvent(o); world()?.flyToCity(o.id, undefined, o); }}>
           <b>{o.name}</b><small>{new Date(o.startsAt).toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric' })}</small>
         </button>
       ))}
