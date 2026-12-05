@@ -24,14 +24,26 @@ export function placeLatLng(origin: LatLng, p: LatLng): Spot {
 export function eventSpots(origin: LatLng, g: Graph): Map<string, Spot> {
   const out = new Map<string, Spot>();
   const byVenue = new Map<string, Event[]>();
+  const homeless: Event[] = [];
+  const where = new Map<string, LatLng>();
   for (const e of Object.values(g.events)) {
-    if (e.lat == null || e.lng == null) continue;
-    const key = `${e.lat.toFixed(4)},${e.lng.toFixed(4)}`;
+    const pl = e.placeId ? g.places[e.placeId] : null;
+    const ll = e.lat != null && e.lng != null ? { lat: e.lat, lng: e.lng } : pl ? { lat: pl.lat, lng: pl.lng } : null;
+    if (!ll) { homeless.push(e); continue; }
+    where.set(e.id, ll);
+    const key = `${ll.lat.toFixed(4)},${ll.lng.toFixed(4)}`;
     (byVenue.get(key) ?? byVenue.set(key, []).get(key)!).push(e);
   }
+  // events with no known venue (online, or not yet resolved) stand on a ring round the user
+  homeless.sort((a, b) => (a.startsAt ?? '').localeCompare(b.startsAt ?? '') || a.id.localeCompare(b.id));
+  homeless.forEach((e, i) => {
+    const a = -Math.PI / 2 + 0.9 + (i / Math.max(homeless.length, 5)) * Math.PI * 2;
+    const r = 560 + (i % 2) * 90;
+    out.set(e.id, { x: Math.cos(a) * r, z: Math.sin(a) * r, far: null });
+  });
   for (const list of byVenue.values()) {
     list.sort((a, b) => (a.startsAt ?? '').localeCompare(b.startsAt ?? ''));
-    const base = placeLatLng(origin, { lat: list[0].lat!, lng: list[0].lng! });
+    const base = placeLatLng(origin, where.get(list[0].id)!);
     list.forEach((e, i) => {
       if (list.length === 1) return out.set(e.id, base);
       const a = (i / list.length) * Math.PI * 2 + 0.6;

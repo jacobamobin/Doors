@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import type { Edge, NodeRef } from '@rooms/core';
-import { computeDoor, type DoorRow } from '@rooms/core/src/graph';
+import type { DoorResponse, DoorResponseRow } from './blocks';
 import { useRooms } from '@/state/store';
 import { nodeName } from '@/state/graph';
 import { world } from '@/world/instance';
@@ -17,14 +17,18 @@ const TIERS: { id: Tier; label: string; hint: string }[] = [
   { id: 'outside', label: 'Closest to the door', hint: 'public role here' },
 ];
 
-export function DoorAnswer({ target, mode }: { target: NodeRef; mode: 'in' | 'hired' }) {
+export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'hired' }) {
   const g = useRooms((s) => s.graph);
+  const target = door.target;
   const setHighlight = useRooms((s) => s.setHighlight);
   const introYes = useRooms((s) => s.introYes);
   const [open, setOpen] = useState<string | null>(null);
   const [focus, setFocus] = useState<string | null>(null);
-  const door = useMemo(() => (g ? computeDoor(g, target) : null), [g, target]);
-  const shown = useMemo(() => (door ? { known: door.known.slice(0, 4), oneHop: door.oneHop.slice(0, 4), outside: door.outside.slice(0, 3) } : null), [door]);
+  const shown = useMemo(() => {
+    // only rows whose people are on this map can draw arcs; the server may know a few more
+    const ok = (r: DoorResponseRow) => !!g?.people[r.personId] && (!r.via || !!g?.people[r.via]);
+    return { known: door.known.filter(ok).slice(0, 4), oneHop: door.oneHop.filter(ok).slice(0, 4), outside: door.outside.filter(ok).slice(0, 3) };
+  }, [door, g]);
 
   // arcs: me → (via →) person → door, for every row shown (or just the focused one)
   useEffect(() => {
@@ -53,10 +57,10 @@ export function DoorAnswer({ target, mode }: { target: NodeRef; mode: 'in' | 'hi
   }, [g, shown, focus, target, setHighlight, introYes]);
   useEffect(() => () => setHighlight(null), [setHighlight]);
 
-  if (!g || !door || !shown) return null;
-  const empty = !door.known.length && !door.oneHop.length && !door.outside.length;
+  if (!g) return null;
+  const empty = !shown.known.length && !shown.oneHop.length && !shown.outside.length;
   const name = nodeName(g, target);
-  const row = (t: Tier, r: DoorRow) => {
+  const row = (t: Tier, r: DoorResponseRow) => {
     const p = g.people[r.personId];
     if (!p) return null;
     const via = r.via ? g.people[r.via] : null;
@@ -81,7 +85,7 @@ export function DoorAnswer({ target, mode }: { target: NodeRef; mode: 'in' | 'hi
   return (
     <div className="c-door comp">
       {empty ? (
-        <div className="sub" style={{ padding: 6 }}>No path yet. Rooms will research who runs {name} and who works there.</div>
+        <div className="sub" style={{ padding: 6 }}>{door.researching ? <><span className="dot live" style={{ marginRight: 8 }} />Researching who runs {name} and who works there. People will appear on the map as they are found.</> : `No path to ${name} yet.`}</div>
       ) : (
         TIERS.map((t) =>
           shown[t.id].length ? (
@@ -92,6 +96,7 @@ export function DoorAnswer({ target, mode }: { target: NodeRef; mode: 'in' | 'hi
           ) : null,
         )
       )}
+      {!empty && door.researching && <div className="sub" style={{ padding: '8px 6px 2px' }}><span className="dot live" style={{ marginRight: 8 }} />Still researching {name}. More may appear.</div>}
     </div>
   );
 }

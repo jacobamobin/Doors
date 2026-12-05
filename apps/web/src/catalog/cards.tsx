@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import type { Edge, NodeRef } from '@rooms/core';
-import { sharedHistory } from '@rooms/core/src/graph';
+import { sharedHistory, type PathStep, type SharedHistory } from '@rooms/core/src/graph';
 import { useRooms } from '@/state/store';
 import { eventTime, knows, pathBetween, nodeName } from '@/state/graph';
 import { world } from '@/world/instance';
@@ -11,6 +11,7 @@ import { MessagePreview } from './MessagePreview';
 
 const fmt = (iso: string | null, o: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', year: 'numeric' }) => (iso ? new Date(iso).toLocaleDateString('en-CA', o) : '');
 const P = (id: string): NodeRef => ({ kind: 'person', id });
+const first = (n: string) => n.trim().split(/\s+/)[0] || n;
 
 export function PersonCard({ personId, why }: { personId: string; why?: string }) {
   const g = useRooms((s) => s.graph);
@@ -56,11 +57,14 @@ export function PeopleRow({ title, people }: { title?: string; people: { personI
   );
 }
 
-export function PathView({ from, to }: { from: string; to: string }) {
+export function PathView({ from, to, given }: { from: string; to: string; given?: PathStep[] | null }) {
   const g = useRooms((s) => s.graph);
   const ix = useRooms((s) => s.index);
   const setHighlight = useRooms((s) => s.setHighlight);
-  const steps = useMemo(() => (g && ix ? pathBetween(g, ix, from, to, 4) : null), [g, ix, from, to]);
+  const steps = useMemo(() => {
+    if (given) return given.filter((s) => s.personId !== from && g?.people[s.personId]);
+    return g && ix ? pathBetween(g, ix, from, to, 4) : null;
+  }, [g, ix, from, to, given]);
   useEffect(() => {
     if (!steps) return;
     const nodes = [P(from), ...steps.map((s) => P(s.personId))];
@@ -68,7 +72,7 @@ export function PathView({ from, to }: { from: string; to: string }) {
     setHighlight({ nodes, edges });
   }, [steps, from, setHighlight]);
   if (!g) return null;
-  if (!steps) return <div className="sub">No path within four hops yet.</div>;
+  if (!steps || !steps.length) return <div className="sub">No path within four hops yet.</div>;
   const chain = [from, ...steps.map((s) => s.personId)];
   return (
     <div className="c-path comp">
@@ -88,7 +92,7 @@ export function PathView({ from, to }: { from: string; to: string }) {
           </div>
         );
       })}
-      <div className="path-src">{steps.map((s, i) => <SourceLink key={i} url={s.sourceUrl} />)}</div>
+      <div className="path-src">{steps.filter((s) => s.sourceUrl).map((s, i) => <SourceLink key={i} url={s.sourceUrl} />)}</div>
     </div>
   );
 }
@@ -134,46 +138,97 @@ export function PlaceCard({ placeId, onDoor }: { placeId: string; onDoor?: (mode
   );
 }
 
-/** The default answer for a single person: why them, real shared history, and the way to reach them. */
-export function IntroCard({ personId }: { personId: string }) {
+/**
+ * The hero answer for one person: why them, the real history you share (every fact linked to its
+ * page), the people you both know, the way in if you have never met, and a drafted message.
+ */
+export function IntroCard({ personId, why, history, path }: { personId: string; why?: string; history?: SharedHistory; path?: PathStep[] | null }) {
   const g = useRooms((s) => s.graph);
   const ix = useRooms((s) => s.index);
+  const select = useRooms((s) => s.select);
   const [draft, setDraft] = useState(false);
-  const h = useMemo(() => (g ? sharedHistory(g, g.meId, personId) : null), [g, personId]);
-  const steps = useMemo(() => (g && ix && h && !h.events.length ? pathBetween(g, ix, g.meId, personId, 3) : null), [g, ix, h, personId]);
+  const h = useMemo(() => history ?? (g ? sharedHistory(g, g.meId, personId) : null), [history, g, personId]);
+  const steps = useMemo(() => (path !== undefined ? path : g && ix && h && !h.events.length ? pathBetween(g, ix, g.meId, personId, 3) : null), [path, g, ix, h, personId]);
   const p = g?.people[personId];
-  if (!g || !p || !h) return null;
-  const first = p.name.split(' ')[0];
+  if (!g || !ix || !p || !h) return null;
+  const nm = first(p.name);
+  const known = knows(g, ix).has(personId);
+  const bridge = steps && steps.length > 1 ? g.people[steps[0].personId] : null;
+  const say = why ?? (h.projects[0] ? `You built ${h.projects[0].title} together.` : h.lastSeen ? `You were both at ${h.lastSeen.name}.` : bridge ? `${first(bridge.name)} can introduce you.` : undefined);
+  const mutual = h.mutual.filter((id) => g.people[id]);
   return (
-    <div className="comp">
-      <PersonCard personId={personId} why={h.projects[0] ? `You built ${h.projects[0].title} together.` : h.lastSeen ? `You were both at ${h.lastSeen.name}.` : steps ? `Reachable through ${g.people[steps[0].personId]?.name.split(' ')[0]}.` : undefined} />
-      {h.events.length > 0 ? (
-        <div className="hist">
-          {h.lastSeen && <div className="hist-line"><b>Last together:</b> {h.lastSeen.name}, {fmt(h.lastSeen.startsAt, { month: 'short', day: 'numeric' })}{h.lastSeen.placeName ? ` at ${h.lastSeen.placeName}` : ''}</div>}
-          <div className="hist-line"><b>{h.events.length} room{h.events.length === 1 ? '' : 's'} together</b>{h.totalHours ? `, about ${Math.round(h.totalHours)} hours` : ''}</div>
-          <div className="chiprow">
-            {h.events.map((e) => (
-              <button key={e.eventId} className="hchip" onClick={() => world()?.flyTo({ kind: 'event', id: e.eventId })}><i className="mk-ev" />{e.name}</button>
-            ))}
-            {h.projects.map((pr) => <a key={pr.sourceUrl} className="hchip" href={pr.sourceUrl} target="_blank" rel="noreferrer">“{pr.title}”</a>)}
-          </div>
-          {h.mutual.length > 0 && (
-            <div className="hist-line" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span className="stack">{h.mutual.slice(0, 6).map((id) => g.people[id] && <Avatar key={id} name={g.people[id].name} photoUrl={g.people[id].photoUrl} size={24} />)}</span>
-              {h.mutual.length} mutual
-            </div>
-          )}
+    <div className="c-intro comp">
+      <div className="ih">
+        <Avatar name={p.name} photoUrl={p.photoUrl} size={64} refNode={P(personId)} kind={known ? 'known' : undefined} onClick={() => { select(P(personId)); world()?.flyTo(P(personId)); }} />
+        <div className="bd">
+          <div className="nm3" title={p.name}>{p.name}</div>
+          {(p.publicRole ?? p.headline) && <div className="rl" title={p.publicRole ?? p.headline ?? ''}>{p.publicRole ?? p.headline}</div>}
         </div>
-      ) : (
-        <div className="hist"><div className="hist-line">No shared rooms yet{steps ? '. The way in:' : '.'}</div>{steps && <PathView from={g.meId} to={personId} />}</div>
+      </div>
+      {say && <div className="iwhy">{say}</div>}
+      {h.events.length > 0 && (
+        <div className="ifacts">
+          {h.lastSeen && (
+            <div className="ifact"><span>Last together</span><b>{h.lastSeen.name}</b>{fmt(h.lastSeen.startsAt, { month: 'short', year: 'numeric' }) && <em>{fmt(h.lastSeen.startsAt, { month: 'short', year: 'numeric' })}{h.lastSeen.placeName ? ` · ${h.lastSeen.placeName}` : ''}</em>}</div>
+          )}
+          <div className="ifact"><span>Together</span><b>{h.events.length} event{h.events.length === 1 ? '' : 's'}</b>{h.totalHours ? <em>about {Math.round(h.totalHours)} hours</em> : null}</div>
+        </div>
       )}
-      <div className="acts" style={{ marginTop: 10 }}>
-        <button className="btn sm" onClick={() => setDraft(!draft)}>{draft ? 'Hide draft' : `Draft message to ${first}`}</button>
+      {(h.events.length > 0 || h.projects.length > 0) && (
+        <div className="chiprow">
+          {h.events.slice(0, 5).map((e) => (
+            <button key={e.eventId} className="hchip" title={e.name} onClick={() => { select({ kind: 'event', id: e.eventId }); world()?.flyTo({ kind: 'event', id: e.eventId }); }}><i className="mk-ev" />{e.name}</button>
+          ))}
+          {h.projects.slice(0, 4).map((pr) => <a key={pr.sourceUrl} className="hchip proj" href={pr.sourceUrl} target="_blank" rel="noreferrer" title={pr.title}>“{pr.title}”<span className="ext">↗</span></a>)}
+        </div>
+      )}
+      {mutual.length > 0 && (
+        <div className="imutual">
+          <span className="stack">{mutual.slice(0, 7).map((id) => <Avatar key={id} name={g.people[id].name} photoUrl={g.people[id].photoUrl} size={26} refNode={P(id)} />)}</span>
+          <span>{mutual.length} {mutual.length === 1 ? 'person' : 'people'} you both know{mutual.length <= 2 ? `: ${mutual.map((id) => first(g.people[id].name)).join(' and ')}` : ''}</span>
+        </div>
+      )}
+      {!h.events.length && (steps && steps.length ? <div className="ipath"><div className="sect">The way in</div><PathView from={g.meId} to={personId} given={steps} /></div> : <div className="sub">No shared rooms yet.</div>)}
+      <div className="acts" style={{ marginTop: 12 }}>
+        <button className={`btn sm ${draft ? '' : 'accent'}`} onClick={() => setDraft(!draft)}>{draft ? 'Hide draft' : bridge ? `Ask ${first(bridge.name)} for an intro` : `Draft message to ${nm}`}</button>
         {(p.devpost || p.github) && <SourceLink url={p.devpost ? `https://devpost.com/${p.devpost}` : `https://github.com/${p.github}`} />}
       </div>
-      {draft && <MessagePreview toId={personId} aboutId={null} target={P(personId)} mode="hi" />}
+      {draft && (bridge ? <MessagePreview toId={bridge.id} aboutId={personId} target={P(personId)} mode="in" /> : <MessagePreview toId={personId} aboutId={null} target={P(personId)} mode="hi" />)}
     </div>
   );
+}
+
+/** Upcoming events, each with the people you know who are going. */
+export function ScheduleCard({ title, items }: { title: string; items: { eventId: string; peopleIds: string[] }[] }) {
+  const g = useRooms((s) => s.graph);
+  const select = useRooms((s) => s.select);
+  if (!g) return null;
+  return (
+    <div className="c-sched comp">
+      {title && <div className="sect" style={{ marginTop: 2 }}>{title}</div>}
+      {items.map((it, i) => {
+        const e = g.events[it.eventId];
+        if (!e) return null;
+        const ppl = it.peopleIds.filter((id) => g.people[id]);
+        const d = e.startsAt ? new Date(e.startsAt) : null;
+        return (
+          <div key={it.eventId} className="srow" style={{ animation: `ansin var(--spring-pop-ms) var(--spring-pop) ${i * 60}ms both` }} onPointerDown={grabbable({ kind: 'event', id: e.id }, () => { select({ kind: 'event', id: e.id }); world()?.flyTo({ kind: 'event', id: e.id }); })}>
+            <div className="cal">{d ? <><small>{d.toLocaleDateString('en-CA', { month: 'short' })}</small><b>{d.getDate()}</b></> : <b>?</b>}</div>
+            <div className="bd">
+              <div className="nm" title={e.name}>{e.name}</div>
+              <div className="ev">{e.placeId && g.places[e.placeId] ? g.places[e.placeId].name : e.kind === 'hackathon' ? 'Hackathon' : 'Event'}{ppl.length ? ` · ${ppl.length} you know going` : ''}</div>
+              {ppl.length > 0 && <span className="stack" style={{ marginTop: 6 }}>{ppl.slice(0, 6).map((id) => <Avatar key={id} name={g.people[id].name} photoUrl={g.people[id].photoUrl} size={24} refNode={P(id)} />)}</span>}
+            </div>
+            <SourceLink url={e.url} />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function Note({ text }: { text: string | null }) {
+  return text ? <div className="note">{text}</div> : null;
 }
 
 export function Lead({ text }: { text: string }) {

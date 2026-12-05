@@ -4,6 +4,8 @@ import type { NodeRef } from '@rooms/core';
 export interface WorldApi {
   flyTo(n: NodeRef): void;
   flyHome(): void;
+  /** A brief spring pop on each node, with a spark from me to it: "the agent is looking here". */
+  pulse(nodes: NodeRef[]): void;
   /** Fly to show every node, leaving `rightPx` of the screen free for the answer column. */
   frame(nodes: NodeRef[], rightPx?: number): void;
   pick(x: number, y: number): NodeRef | null;

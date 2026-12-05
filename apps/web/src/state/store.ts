@@ -1,29 +1,26 @@
 'use client';
 import { create } from 'zustand';
 import type { AgentEvent, Edge, Graph, NodeRef } from '@rooms/core';
-import { api, type Candidate, type Stats } from './api';
+import { api, chatStream, isFixture, type Candidate, type Stats } from './api';
 import { clock } from './clock';
 import { indexGraph, sameRef, visible, type Index } from './graph';
-import { resolveLocal } from '@/catalog/local';
+import { chatLocal } from '@/catalog/local';
+import type { Block, ChatAnswer, Step } from '@/catalog/blocks';
+import { world } from '@/world/instance';
 
 export type Phase = 'enter' | 'candidates' | 'building' | 'ready';
-
-export type Part =
-  | { type: 'Lead'; props: { text: string } }
-  | { type: 'PersonCard'; props: { personId: string; why?: string } }
-  | { type: 'PeopleRow'; props: { title?: string; people: { personId: string; reason: string; sourceUrl?: string }[] } }
-  | { type: 'PathView'; props: { from: string; to: string } }
-  | { type: 'EventCard'; props: { eventId: string } }
-  | { type: 'PlaceCard'; props: { placeId: string } }
-  | { type: 'DoorAnswer'; props: { target: NodeRef; mode: 'in' | 'hired' } }
-  | { type: 'IntroCard'; props: { personId: string } };
 
 export interface Answer {
   id: number;
   query: string;
   chips: NodeRef[];
   at: number;
-  parts: Part[];
+  /** the agent's tool calls so far, shown as a live trail */
+  steps: Step[];
+  /** null while the agent is still working */
+  blocks: Block[] | null;
+  followUps: string[];
+  status: 'thinking' | 'done' | 'error';
 }
 
 export interface RoomsState {
@@ -65,7 +62,8 @@ export interface RoomsState {
   setFilter(f: string): void;
   addChip(n: NodeRef): void;
   removeChip(n: NodeRef): void;
-  ask(query: string, parts?: Part[]): void;
+  /** Ask the agent. With `blocks` the answer is known already (a card's own button). */
+  ask(query: string, blocks?: Block[]): void;
   confirmIntro(bridgeId: string): void;
   dismissAnswer(id: number): void;
 }
@@ -75,6 +73,8 @@ let stopStream: (() => void) | null = null;
 let refetchPending = false;
 let lastRefetch = -10;
 let lastAgentAt = 0;
+/** null until the stream reports build status (the fixture never does) */
+let buildDone: boolean | null = null;
 let answerId = 1;
 
 export const useRooms = create<RoomsState>((set, get) => {
@@ -187,6 +187,7 @@ export const useRooms = create<RoomsState>((set, get) => {
       const empty = !!get().candidates?.find((c) => c.id === candidateId)?.empty;
       set({ phase: 'building', builtAt: clock.now, pickedEmpty: empty });
       lastAgentAt = clock.now;
+      buildDone = null;
       const a = await api();
       await a.pick(id, candidateId);
       await refetch();
@@ -197,13 +198,17 @@ export const useRooms = create<RoomsState>((set, get) => {
           set({ agentEvents: [...get().agentEvents, e] });
         },
         item: () => scheduleRefetch(),
+        status: (st) => { buildDone = st.pending + st.running === 0 && st.done + st.dead > 0; },
       });
       const check = () => {
         const s = get();
         if (s.phase !== 'building') return;
-        const running = s.agentEvents.length > 0 && clock.now - lastAgentAt < 5;
         const quietFor = clock.now - lastAgentAt;
-        if ((!running && quietFor > 5 && !queue.length) || clock.now - (s.builtAt ?? 0) > 60) goReady();
+        const elapsed = clock.now - (s.builtAt ?? 0);
+        // done when the server says the queue is empty (or, without status, after 5 s of quiet),
+        // the reveal queue has drained, and the build has been on screen a few seconds
+        const settled = buildDone ?? quietFor > 5;
+        if ((settled && quietFor > 1.5 && !queue.length && elapsed > 4) || elapsed > 90) goReady();
         else clock.after(0.5, check);
       };
       clock.after(empty ? 1.5 : 3, check);
@@ -242,11 +247,37 @@ export const useRooms = create<RoomsState>((set, get) => {
     removeChip(n) {
       set({ chips: get().chips.filter((c) => !sameRef(c, n)) });
     },
-    ask(query, parts) {
+    ask(query, blocks) {
       const s = get();
-      const resolved = parts ?? (s.graph && s.index ? resolveLocal(query, s.chips, s.graph, s.index) : []);
-      const a: Answer = { id: answerId++, query, chips: s.chips, at: clock.now, parts: resolved };
-      set({ answers: [a, ...get().answers].slice(0, 6), chips: [] });
+      const id = answerId++;
+      const a: Answer = { id, query, chips: s.chips, at: clock.now, steps: [], blocks: blocks ?? null, followUps: [], status: blocks ? 'done' : 'thinking' };
+      set({ answers: [a, ...get().answers].slice(0, 4), chips: [] });
+      if (blocks) return;
+      const patch = (f: (x: Answer) => Partial<Answer>) => set({ answers: get().answers.map((x) => (x.id === id ? { ...x, ...f(x) } : x)) });
+      const step = (st: Step) => {
+        patch((x) => ({ steps: [...x.steps, st] }));
+        world()?.pulse(st.nodes);
+      };
+      const answer = (r: ChatAnswer) => patch(() => ({ blocks: r.blocks, followUps: r.followUps.slice(0, 3), status: 'done' }));
+      // the browser's own answer, paced on the clock like the agent's tool calls
+      const local = () => {
+        const { graph, index } = get();
+        if (!graph || !index) return answer({ blocks: [{ type: 'text', text: 'Your map is still loading.' }], followUps: [] });
+        const r = chatLocal(query, a.chips, graph, index);
+        r.steps.forEach((st, i) => clock.after(0.25 + i * 0.5, () => step(st)));
+        clock.after(0.25 + r.steps.length * 0.5 + 0.1, () => answer(r.answer));
+      };
+      if (isFixture() || !s.sessionId) return local();
+      chatStream(s.sessionId, query, a.chips, {
+        step,
+        answer,
+        done: () => patch((x) => (x.status === 'thinking' ? { status: 'error' } : {})),
+        error: (e) => {
+          console.warn('chat unavailable, answering from the local graph', e);
+          patch(() => ({ steps: [] }));
+          local();
+        },
+      });
     },
     confirmIntro(bridgeId) {
       if (!get().introYes.includes(bridgeId)) set({ introYes: [...get().introYes, bridgeId] });

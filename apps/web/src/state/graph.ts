@@ -80,7 +80,7 @@ export function homeEvent(g: Graph, ix: Index, personId: string, until = Infinit
   let best: string | null = null, bestT = -Infinity, shared = false;
   for (const ev of ix.attended.get(personId) ?? []) {
     const e = g.events[ev];
-    if (!e || e.lat == null) continue;
+    if (!e) continue;
     const t = eventTime(g, ev);
     const tt = Number.isFinite(t) ? t : 0;
     if (tt > until) continue;

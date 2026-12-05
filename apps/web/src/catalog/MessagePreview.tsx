@@ -1,4 +1,5 @@
 'use client';
+import type React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { NodeRef, Person } from '@rooms/core';
 import { useRooms } from '@/state/store';
@@ -7,6 +8,7 @@ import { nodeName } from '@/state/graph';
 import { Avatar } from '@/ui/Avatar';
 import { CHANNELS, draftLocal, openUrl, pickChannel, type Channel, type Draft } from './draft';
 import { introUrl } from './intro';
+import { fetchDraft, isFixture } from '@/state/api';
 
 /** Types text in on the shared clock (so it also plays under a deterministic tick). */
 function useTyped(text: string, cps = 90) {
@@ -25,8 +27,10 @@ function useTyped(text: string, cps = 90) {
   return { shown: text.slice(0, n), typing: n < text.length };
 }
 
-function Screen({ d, to }: { d: Draft; to: Person }) {
-  const { shown, typing } = useTyped(d.body);
+function Screen({ d, to, pending }: { d: Draft; to: Person; pending?: boolean }) {
+  const typed = useTyped(pending ? '' : d.body);
+  const shown: React.ReactNode = pending ? <span className="dots"><i /><i /><i /></span> : typed.shown;
+  const typing = !pending && typed.typing;
   const handle = to.x ?? to.instagram ?? to.devpost ?? to.name.toLowerCase().replace(/\s+/g, '');
   const bubble = <div className={`bub ${typing ? 'typing' : ''}`}>{shown}</div>;
   if (d.channel === 'gmail')
@@ -34,7 +38,7 @@ function Screen({ d, to }: { d: Draft; to: Person }) {
       <div className="scr s-gm">
         <div className="top"><span>New message</span><span>— ⤢ ✕</span></div>
         <div className="fld"><label>To</label>{to.email ?? `${to.name}`}</div>
-        <div className="fld"><label>Subject</label>{d.subject}</div>
+        <div className="fld"><label>Subject</label>{pending ? '' : d.subject}</div>
         <div className={`body ${typing ? 'typing' : ''}`}>{shown}</div>
         <div className="bot"><span className="send">Send</span><i /><i /></div>
       </div>
@@ -64,13 +68,30 @@ function Screen({ d, to }: { d: Draft; to: Person }) {
   );
 }
 
-export function MessagePreview({ toId, aboutId, target, mode }: { toId: string; aboutId: string | null; target: NodeRef; mode: 'in' | 'hired' | 'hi' }) {
+export function MessagePreview({ toId, aboutId, target, mode, initial }: { toId: string; aboutId: string | null; target: NodeRef; mode: 'in' | 'hired' | 'hi'; initial?: Draft }) {
   const g = useRooms((s) => s.graph);
+  const sessionId = useRooms((s) => s.sessionId);
   const to = g?.people[toId];
-  const [channel, setChannel] = useState<Channel>(() => (to ? pickChannel(to, mode) : 'imessage'));
+  const [channel, setChannel] = useState<Channel>(() => initial?.channel ?? (to ? pickChannel(to, mode) : 'imessage'));
   const [copied, setCopied] = useState<string | null>(null);
+  // drafts written by the server, per channel; `initial` came with the answer
+  const [server, setServer] = useState<Partial<Record<Channel, Draft | 'loading' | 'failed'>>>(() => (initial ? { [initial.channel]: initial } : {}));
   const tm = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const d = useMemo(() => (g && to ? draftLocal({ g, to: toId, about: aboutId, targetName: nodeName(g, target), mode, channel }) : null), [g, to, toId, aboutId, target, mode, channel]);
+  const useServer = !isFixture() && !!sessionId && mode !== 'hi';
+  const got = server[channel];
+  useEffect(() => {
+    if (!useServer || got) return;
+    setServer((m) => ({ ...m, [channel]: 'loading' }));
+    let live = true;
+    fetchDraft({ sessionId: sessionId!, toId, aboutId, target, mode, channel })
+      .then((d) => live && setServer((m) => ({ ...m, [channel]: { ...d, channel } })))
+      .catch(() => live && setServer((m) => ({ ...m, [channel]: 'failed' })));
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [channel, useServer]);
+  const local = useMemo(() => (g && to ? draftLocal({ g, to: toId, about: aboutId, targetName: nodeName(g, target), mode, channel }) : null), [g, to, toId, aboutId, target, mode, channel]);
+  const pending = got === 'loading';
+  const d = got && typeof got === 'object' ? got : local;
   if (!g || !to || !d) return null;
   const copy = async (text: string, what: string) => {
     try { await navigator.clipboard.writeText(text); } catch { /* clipboard may be blocked */ }
@@ -87,14 +108,14 @@ export function MessagePreview({ toId, aboutId, target, mode }: { toId: string; 
             <button key={c.id} className={c.id === channel ? 'on' : ''} onClick={() => setChannel(c.id)} role="tab" aria-selected={c.id === channel}>{c.label}</button>
           ))}
         </div>
-        <span className="dtag">Draft — not sent</span>
+        <span className="dtag">{pending ? 'Writing…' : 'Draft — not sent'}</span>
       </div>
-      <Screen d={d} to={to} key={d.channel + d.body} />
-      <div className="acts">
+      <Screen d={d} to={to} pending={pending} key={d.channel + (pending ? '…' : d.body)} />
+      <div className={`acts ${pending ? 'wait' : ''}`}>
         <button className="btn sm" onClick={() => copy(d.subject ? `${d.subject}\n\n${d.body}` : d.body, 'msg')}>{copied === 'msg' ? 'Copied' : 'Copy'}</button>
         <a className="btn sm" href={openUrl(d, to)} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }}>Open in {CHANNELS.find((c) => c.id === d.channel)!.label}</a>
       </div>
-      {aboutId && (
+      {aboutId && !pending && (
         <div className="blurb">
           <div className="bh">A blurb {to.name.split(' ')[0]} can forward</div>
           {d.blurb}

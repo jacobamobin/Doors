@@ -1,20 +1,24 @@
 /**
- * Answers composed from the session graph in the browser, using only catalogue components and only
- * ids that exist in the graph. Used until the chat route (Task 11) streams its own specs.
+ * Answers composed from the session graph in the browser, in the same typed block contract the
+ * chat route streams. Used with `?fixture=1`, and as the fallback when /api/chat is not reachable.
+ * Only ids that exist in the graph are ever used.
  */
 import type { Graph, NodeRef } from '@rooms/core';
-import type { Part } from '@/state/store';
+import { computeDoor, pathBetween, sharedHistory } from '@rooms/core/src/graph';
 import { eventTime, knows, sharedEvents, type Index } from '@/state/graph';
+import type { Block, ChatAnswer, Step } from './blocks';
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+const first = (n: string) => n.trim().split(/\s+/)[0];
+const P = (id: string): NodeRef => ({ kind: 'person', id });
 
 function findPlace(g: Graph, q: string) {
   const t = norm(q);
   let best: { id: string; score: number } | null = null;
   for (const p of Object.values(g.places)) {
     const n = norm(p.name);
-    const first = n.split(' ')[0];
-    const score = t.includes(n) ? 3 : first.length > 2 && t.split(' ').includes(first) ? 2 : 0;
+    const f = n.split(' ')[0];
+    const score = t.includes(n) ? 3 : f.length > 2 && t.split(' ').includes(f) ? 2 : 0;
     if (score && (!best || score > best.score)) best = { id: p.id, score };
   }
   return best?.id ?? null;
@@ -22,29 +26,114 @@ function findPlace(g: Graph, q: string) {
 
 function findPerson(g: Graph, q: string) {
   const t = ' ' + norm(q) + ' ';
-  const ps = Object.values(g.people).filter((p) => p.id !== g.meId);
-  return ps.find((p) => t.includes(' ' + norm(p.name) + ' '))?.id ?? ps.find((p) => t.includes(' ' + norm(p.name).split(' ')[0] + ' '))?.id ?? null;
+  const ps = Object.values(g.people).filter((p) => p.id !== g.meId && norm(p.name).length > 1);
+  return ps.find((p) => t.includes(' ' + norm(p.name) + ' '))?.id ?? ps.find((p) => norm(p.name).split(' ')[0].length > 2 && t.includes(' ' + norm(p.name).split(' ')[0] + ' '))?.id ?? null;
 }
 
-const isCompany = (g: Graph, id: string) => /company|office|startup/i.test(g.places[id]?.kind ?? '');
+function findEvent(g: Graph, q: string) {
+  const t = norm(q);
+  return Object.values(g.events).find((e) => norm(e.name).length > 3 && t.includes(norm(e.name)))?.id ?? null;
+}
 
-export function resolveLocal(query: string, chips: NodeRef[], g: Graph, ix: Index): Part[] {
+const isCompany = (g: Graph, id: string) => /company|office|startup|employer/i.test(g.places[id]?.kind ?? '');
+
+export interface LocalChat {
+  steps: Step[];
+  answer: ChatAnswer;
+}
+
+export function doorBlocks(g: Graph, placeId: string): Block[] {
+  const d = computeDoor(g, { kind: 'place', id: placeId });
+  return [
+    { type: 'place', placeId, note: null },
+    { type: 'door', door: { target: { kind: 'place', id: placeId }, ...d, researching: false } },
+  ];
+}
+
+export function doorMode(g: Graph, target: NodeRef, q = ''): 'in' | 'hired' {
+  return /hire|hired|job|role|work at/.test(q.toLowerCase()) || (target.kind === 'place' && isCompany(g, target.id)) ? 'hired' : 'in';
+}
+
+function intro(g: Graph, personId: string): Block {
+  const history = sharedHistory(g, g.meId, personId);
+  const path = history.events.length ? null : pathBetween(g, g.meId, personId, 3);
+  const p = g.people[personId];
+  const why = history.projects[0]
+    ? `You built ${history.projects[0].title} together${history.lastSeen ? ` at ${history.lastSeen.name}` : ''}.`
+    : history.lastSeen
+      ? `You were both at ${history.lastSeen.name}${history.events.length > 1 ? `, and ${history.events.length - 1} more room${history.events.length > 2 ? 's' : ''} before that` : ''}.`
+      : path
+        ? `You haven't met yet. ${first(g.people[path[0].personId]?.name ?? 'A friend')} can introduce you.`
+        : `${first(p.name)} is in your wider network, but no shared room yet.`;
+  return { type: 'intro', personId, why, history, path };
+}
+
+export function chatLocal(query: string, chips: NodeRef[], g: Graph, ix: Index): LocalChat {
   const q = norm(query);
+  const steps: Step[] = [{ tool: 'graph', label: 'Reading your rooms', nodes: [P(g.meId)] }];
   const people = chips.filter((c) => c.kind === 'person');
-  if (people.length >= 2) return [{ type: 'Lead', props: { text: 'The shortest chain of people who have worked together.' } }, { type: 'PathView', props: { from: people[0].id, to: people[1].id } }];
-  if (chips.length === 1) {
-    const c = chips[0];
-    if (c.kind === 'person') return [{ type: 'IntroCard', props: { personId: c.id } }];
-    if (c.kind === 'place') return doorFor(g, c.id, q);
-    const att = [...(ix.attendees.get(c.id) ?? [])].filter((id) => id !== g.meId);
-    const k = knows(g, ix);
-    return [
-      { type: 'EventCard', props: { eventId: c.id } },
-      { type: 'PeopleRow', props: { title: 'People you know who were there', people: att.filter((id) => k.has(id)).slice(0, 5).map((id) => ({ personId: id, reason: g.people[id].headline ?? '' })) } },
-    ];
+  const done = (blocks: Block[], followUps: string[]): LocalChat => ({ steps, answer: { blocks, followUps } });
+
+  if (people.length >= 2) {
+    const [a, b] = people;
+    const path = pathBetween(g, a.id, b.id, 4);
+    steps.push({ tool: 'path', label: `Tracing ${first(g.people[a.id]?.name ?? '')} to ${first(g.people[b.id]?.name ?? '')}`, nodes: [a, b, ...(path ?? []).map((s) => P(s.personId))] });
+    if (!path) return done([{ type: 'text', text: 'No chain of teammates links them within four hops yet.' }], []);
+    return done(
+      [{ type: 'text', text: `${path.length} hop${path.length === 1 ? '' : 's'}, every link a project built together.` }, { type: 'path', toId: b.id, steps: a.id === g.meId ? path : [{ personId: a.id, evidence: '', sourceUrl: '' }, ...path] }],
+      [`Draft an intro to ${first(g.people[b.id].name)}`],
+    );
   }
+
+  const chip = chips[0];
+  const placeId = chip?.kind === 'place' ? chip.id : !chip ? findPlace(g, q) : null;
+  if (placeId) {
+    const pl = g.places[placeId];
+    const d = computeDoor(g, { kind: 'place', id: placeId });
+    steps.push({ tool: 'place', label: `Looking up ${pl.name}`, nodes: [{ kind: 'place', id: placeId }] });
+    steps.push({ tool: 'door', label: 'Finding who has a tie to it', nodes: [...d.known, ...d.oneHop, ...d.outside].slice(0, 12).map((r) => P(r.personId)) });
+    if (d.oneHop.length) steps.push({ tool: 'path', label: 'Checking who can introduce you', nodes: d.oneHop.slice(0, 6).flatMap((r) => (r.via ? [P(r.via)] : [])) });
+    const n = d.known.length + d.oneHop.length + d.outside.length;
+    return done(
+      [
+        { type: 'flyTo', ref: { kind: 'place', id: placeId } },
+        { type: 'text', text: n ? `${n} ${n === 1 ? 'person has' : 'people have'} a public tie to ${pl.name}. Strongest first.` : `Nobody in your rooms has a public tie to ${pl.name} yet.` },
+        ...doorBlocks(g, placeId),
+      ],
+      d.oneHop[0]?.via ? [`Draft a message to ${first(g.people[d.oneHop[0].via].name)}`, `Who else works near ${pl.name}?`] : [`Who else works near ${pl.name}?`],
+    );
+  }
+
+  const personId = chip?.kind === 'person' ? chip.id : !chip ? findPerson(g, q) : null;
+  if (personId && g.people[personId]) {
+    const b = intro(g, personId);
+    steps.push({ tool: 'person', label: `Looking up ${first(g.people[personId].name)}`, nodes: [P(personId)] });
+    if (b.type === 'intro') {
+      if (b.history.events.length) steps.push({ tool: 'history', label: `${b.history.events.length} room${b.history.events.length === 1 ? '' : 's'} in common`, nodes: b.history.events.map((e) => ({ kind: 'event' as const, id: e.eventId })) });
+      if (b.path) steps.push({ tool: 'path', label: 'Finding the way in', nodes: b.path.map((s) => P(s.personId)) });
+    }
+    return done([{ type: 'flyTo', ref: P(personId) }, b], [`Who else did ${first(g.people[personId].name)} build with?`]);
+  }
+
+  const eventId = chip?.kind === 'event' ? chip.id : !chip ? findEvent(g, q) : null;
+  if (eventId && g.events[eventId]) {
+    const ev: NodeRef = { kind: 'event', id: eventId };
+    const e = g.events[eventId];
+    const k = knows(g, ix);
+    const att = [...(ix.attendees.get(eventId) ?? [])].filter((id) => id !== g.meId && k.has(id));
+    steps.push({ tool: 'event', label: `Opening ${e.name}`, nodes: [ev] });
+    steps.push({ tool: 'people', label: 'Who you know there', nodes: att.slice(0, 10).map(P) });
+    return done(
+      [
+        { type: 'flyTo', ref: ev },
+        { type: 'event', eventId, note: null },
+        { type: 'people', title: 'People you know who were there', people: att.slice(0, 5).map((id) => ({ personId: id, reason: g.people[id].headline ?? '', sourceUrl: e.url })) },
+      ],
+      ['Who should I team up with?'],
+    );
+  }
+
   if (/team|who should i|build with|work with/.test(q)) {
-    // the current (most recent) hackathon: people there I have not built with yet
     const now = Date.now();
     const hack = Object.values(g.events).filter((e) => e.kind === 'hackathon' && eventTime(g, e.id) <= now + 864e5).sort((a, b) => eventTime(g, b.id) - eventTime(g, a.id))[0];
     if (hack) {
@@ -54,36 +143,31 @@ export function resolveLocal(query: string, chips: NodeRef[], g: Graph, ix: Inde
         .map((id) => ({ id, shared: sharedEvents(g, ix, g.meId, id).length, teams: ix.mates.get(id)?.size ?? 0 }))
         .sort((a, b) => b.shared - a.shared || b.teams - a.teams)
         .slice(0, 5);
-      return [
-        { type: 'Lead', props: { text: `${here.length} people at ${hack.name} you haven't built with yet. These have shipped the most.` } },
-        { type: 'PeopleRow', props: { people: ranked.map((r) => ({ personId: r.id, reason: `${g.people[r.id].headline ?? ''}${r.shared > 1 ? ` · ${r.shared} rooms with you` : ''}${r.teams ? ` · ${r.teams} past teammates` : ''}`, sourceUrl: hack.url })) } },
-        { type: 'EventCard', props: { eventId: hack.id } },
-      ];
+      steps.push({ tool: 'event', label: `People at ${hack.name}`, nodes: [{ kind: 'event', id: hack.id }, ...here.slice(0, 12).map(P)] });
+      steps.push({ tool: 'rank', label: "Ranking who's shipped the most", nodes: ranked.map((r) => P(r.id)) });
+      return done(
+        [
+          { type: 'text', text: `${here.length} people at ${hack.name} you haven't built with yet. These have shipped the most.` },
+          { type: 'people', title: '', people: ranked.map((r) => ({ personId: r.id, reason: `${g.people[r.id].headline ?? ''}${r.shared > 1 ? ` · ${r.shared} rooms with you` : ''}${r.teams ? ` · ${r.teams} past teammates` : ''}`, sourceUrl: hack.url })) },
+          { type: 'event', eventId: hack.id, note: null },
+        ],
+        ranked[0] ? [`Tell me about ${first(g.people[ranked[0].id].name)}`] : [],
+      );
     }
   }
-  if (/calendar|next|upcoming|coming up/.test(q)) {
-    const up = Object.values(g.events).filter((e) => eventTime(g, e.id) > Date.now()).sort((a, b) => eventTime(g, a.id) - eventTime(g, b.id));
-    if (up.length) {
-      const k = knows(g, ix);
-      const who = [...(ix.attendees.get(up[0].id) ?? [])].filter((id) => k.has(id));
-      return [
-        { type: 'EventCard', props: { eventId: up[0].id } },
-        { type: 'PeopleRow', props: { title: 'Going, and you know them', people: who.slice(0, 5).map((id) => ({ personId: id, reason: g.people[id].headline ?? '', sourceUrl: up[0].url })) } },
-      ];
-    }
-    return [{ type: 'Lead', props: { text: 'Nothing upcoming yet. Paste a Luma link to add one.' } }];
-  }
-  const place = findPlace(g, q);
-  if (place) return doorFor(g, place, q);
-  const person = findPerson(g, q);
-  if (person) return [{ type: 'IntroCard', props: { personId: person } }];
-  return [{ type: 'Lead', props: { text: 'Ask about a person, an event or a place on the map, or drag one into the bar.' } }];
-}
 
-function doorFor(g: Graph, placeId: string, q: string): Part[] {
-  const mode = /hire|job|work|role/.test(q) || isCompany(g, placeId) ? 'hired' : 'in';
-  return [
-    { type: 'PlaceCard', props: { placeId } },
-    { type: 'DoorAnswer', props: { target: { kind: 'place', id: placeId }, mode } },
-  ];
+  if (/calendar|next|upcoming|coming up|this week|schedule/.test(q)) {
+    const up = Object.values(g.events).filter((e) => eventTime(g, e.id) > Date.now()).sort((a, b) => eventTime(g, a.id) - eventTime(g, b.id));
+    const k = knows(g, ix);
+    steps.push({ tool: 'calendar', label: 'Checking what is coming up', nodes: up.map((e) => ({ kind: 'event' as const, id: e.id })) });
+    if (!up.length) return done([{ type: 'text', text: 'Nothing upcoming yet. Paste a Luma link to add one.' }], []);
+    return done(
+      [
+        { type: 'schedule', title: 'Coming up', items: up.slice(0, 4).map((e) => ({ eventId: e.id, peopleIds: [...(ix.attendees.get(e.id) ?? [])].filter((id) => k.has(id)).slice(0, 8) })) },
+      ],
+      [`Who's going to ${up[0].name}?`],
+    );
+  }
+
+  return done([{ type: 'text', text: 'Ask about a person, an event or a place on the map, or drag one into the bar.' }], ['Who should I team up with?', "What's coming up?"]);
 }

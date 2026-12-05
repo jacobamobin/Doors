@@ -1,40 +1,91 @@
 'use client';
 import { useEffect } from 'react';
-import { useRooms, type Answer, type Part } from '@/state/store';
+import { useRooms, type Answer } from '@/state/store';
 import { world } from '@/world/instance';
-import { EventCard, IntroCard, Lead, PathView, PeopleRow, PersonCard, PlaceCard } from './cards';
+import type { Block } from './blocks';
+import { EventCard, IntroCard, Lead, Note, PathView, PeopleRow, PlaceCard, ScheduleCard } from './cards';
 import { DoorAnswer } from './DoorAnswer';
+import { MessagePreview } from './MessagePreview';
+import { doorMode } from './local';
+import { ConfirmCard } from './ConfirmCard';
 
-/** The catalogue: every component an answer may use, keyed by type. Unknown types render nothing. */
-function PartView({ part }: { part: Part }) {
-  switch (part.type) {
-    case 'Lead': return <Lead {...part.props} />;
-    case 'PersonCard': return <PersonCard {...part.props} />;
-    case 'PeopleRow': return <PeopleRow {...part.props} />;
-    case 'PathView': return <PathView {...part.props} />;
-    case 'EventCard': return <EventCard {...part.props} />;
-    case 'PlaceCard': return <PlaceCard {...part.props} />;
-    case 'DoorAnswer': return <DoorAnswer {...part.props} />;
-    case 'IntroCard': return <IntroCard {...part.props} />;
+/** The catalogue: every block type an answer may use. Unknown types render nothing. */
+function BlockView({ block, query }: { block: Block; query: string }) {
+  const g = useRooms((s) => s.graph);
+  if (!g) return null;
+  switch (block.type) {
+    case 'text': return <Lead text={block.text} />;
+    case 'people': return <PeopleRow title={block.title || undefined} people={block.people.map((p) => ({ personId: p.personId, reason: p.reason, sourceUrl: p.sourceUrl ?? undefined }))} />;
+    case 'intro': return <IntroCard personId={block.personId} why={block.why} history={block.history} path={block.path} />;
+    case 'path': return <PathView from={g.meId} to={block.toId} given={block.steps} />;
+    case 'event': return <><EventCard eventId={block.eventId} /><Note text={block.note} /></>;
+    case 'schedule': return <ScheduleCard title={block.title} items={block.items} />;
+    case 'place': return <><PlaceCard placeId={block.placeId} /><Note text={block.note} /></>;
+    case 'door': return <DoorAnswer door={block.door} mode={doorMode(g, block.door.target, query)} />;
+    case 'draft': {
+      const target = block.target ?? { kind: 'person' as const, id: block.aboutId ?? block.toId };
+      return <MessagePreview toId={block.toId} aboutId={block.aboutId} target={target} mode={block.aboutId ? doorMode(g, target, query) : 'hi'} initial={{ ...block.draft }} />;
+    }
+    case 'confirm': return <ConfirmCard action={block.action} label={block.label} payload={block.payload} />;
+    case 'flyTo': return null;
     default: return null;
   }
 }
 
+function Trail({ answer }: { answer: Answer }) {
+  const thinking = answer.status === 'thinking';
+  if (!answer.steps.length && !thinking) return null;
+  return (
+    <div className={`trail ${thinking ? '' : 'done'}`}>
+      {answer.steps.map((s, i) => {
+        const live = thinking && i === answer.steps.length - 1;
+        return (
+          <div key={i} className={`tstep ${live ? 'live' : ''}`} onClick={() => world()?.pulse(s.nodes)}>
+            <span className={`dot ${live ? 'live' : 'ok'}`} />
+            <span className="tl">{s.label}</span>
+            {s.nodes.length > 1 && <span className="tn">{s.nodes.length}</span>}
+          </div>
+        );
+      })}
+      {thinking && !answer.steps.length && (
+        <div className="tstep live"><span className="dot live" /><span className="tl shimmer">Thinking</span></div>
+      )}
+    </div>
+  );
+}
+
 export function AnswerView({ answer }: { answer: Answer }) {
-  // a door or a place answer brings the camera to the door
+  const ask = useRooms((s) => s.ask);
+  // blocks that drive the map: fly to a node; frame a door or a path once its arcs exist
   useEffect(() => {
-    const door = answer.parts.find((p) => p.type === 'DoorAnswer');
-    if (!door || door.type !== 'DoorAnswer') return;
-    // frame the door and everyone the answer draws arcs to, once the arcs exist
+    const blocks = answer.blocks;
+    if (!blocks) return;
+    const fly = blocks.find((b) => b.type === 'flyTo');
+    const framed = blocks.find((b) => b.type === 'door' || b.type === 'path');
     const t = setTimeout(() => {
       const hl = useRooms.getState().highlight;
-      world()?.frame(hl ? hl.nodes : [door.props.target], 412);
-    }, 60);
+      if (framed && hl) world()?.frame(hl.nodes, 412);
+      else if (framed?.type === 'door') world()?.frame([framed.door.target], 412);
+      else if (fly?.type === 'flyTo') world()?.frame([fly.ref], 412);
+    }, 80);
     return () => clearTimeout(t);
-  }, [answer]);
+  }, [answer.blocks]);
   return (
     <div>
-      {answer.parts.map((p, i) => <PartView key={i} part={p} />)}
+      <Trail answer={answer} />
+      {answer.blocks?.map((b, i) => (
+        <div key={i} className="blk" style={{ animationDelay: `${i * 70}ms` }}>
+          <BlockView block={b} query={answer.query} />
+        </div>
+      ))}
+      {answer.status === 'error' && <Lead text="The agent stopped before answering. Try asking again." />}
+      {answer.followUps.length > 0 && (
+        <div className="fups">
+          {answer.followUps.map((f, i) => (
+            <button key={f} className="fup" style={{ animationDelay: `${(answer.blocks?.length ?? 0) * 70 + i * 50 + 120}ms` }} onClick={() => ask(f)}>{f}</button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

@@ -2,7 +2,9 @@
  * The one client module that talks to the data API. With `?fixture=1` in the URL every call is
  * served by the scripted fixture in `dev/fixture.ts`, so the whole app runs without a backend.
  */
-import type { AgentEvent, Graph } from '@rooms/core';
+import type { AgentEvent, Graph, NodeRef } from '@rooms/core';
+import type { ChatAnswer, ChatHandlers, DoorResponse, Step } from '@/catalog/blocks';
+import type { Channel, Draft } from '@/catalog/draft';
 
 export interface Candidate {
   id: string;
@@ -24,9 +26,18 @@ export interface ItemMsg {
   kind: string;
   nodeId: string;
 }
+export interface BuildStatus {
+  status: string;
+  pending: number;
+  running: number;
+  done: number;
+  dead: number;
+}
 export interface StreamHandlers {
   agent(e: AgentEvent): void;
   item(i: ItemMsg): void;
+  /** the build queue for this session; done when pending + running is 0 */
+  status?(s: BuildStatus): void;
 }
 
 export interface RoomsApi {
@@ -57,25 +68,30 @@ const live: RoomsApi = {
     return json(await fetch(`/api/sessions/${id}/graph`));
   },
   stream(id, after, h) {
-    let last = after;
+    // agent events and graph items have separate sequences; resume each from where it stopped
+    let lastAgent = after;
+    let lastItem = 0;
     let es: EventSource | null = null;
     let closed = false;
     let retry = 500;
     const open = () => {
       if (closed) return;
-      es = new EventSource(`/api/sessions/${id}/stream?after=${last}`);
+      es = new EventSource(`/api/sessions/${id}/stream?after=${lastAgent}&afterItems=${lastItem}`);
       es.addEventListener('agent', (m) => {
         const e = JSON.parse((m as MessageEvent).data) as AgentEvent;
-        last = Math.max(last, e.seq);
+        if (e.seq <= lastAgent) return;
+        lastAgent = e.seq;
         retry = 500;
         h.agent(e);
       });
       es.addEventListener('item', (m) => {
         const i = JSON.parse((m as MessageEvent).data) as ItemMsg;
-        last = Math.max(last, i.seq);
+        if (i.seq <= lastItem) return;
+        lastItem = i.seq;
         retry = 500;
         h.item(i);
       });
+      es.addEventListener('status', (m) => h.status?.(JSON.parse((m as MessageEvent).data) as BuildStatus));
       es.onerror = () => {
         es?.close();
         if (!closed) setTimeout(open, (retry = Math.min(retry * 2, 8000)));
@@ -107,4 +123,61 @@ export async function api(): Promise<RoomsApi> {
   if (chosen) return chosen;
   chosen = isFixture() ? (await import('@/dev/fixture')).fixtureApi : live;
   return chosen;
+}
+
+/* ---------- live-only calls (the fixture answers these in the browser) ---------- */
+
+const post = (url: string, body: unknown, signal?: AbortSignal) =>
+  fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal });
+
+/** POST /api/chat → SSE `step`… `answer` `done`. Returns a cancel function. */
+export function chatStream(sessionId: string, text: string, chips: NodeRef[], h: ChatHandlers): () => void {
+  const ac = new AbortController();
+  let finished = false;
+  const finish = () => { if (!finished) { finished = true; h.done(); } };
+  (async () => {
+    const res = await post('/api/chat', { sessionId, text, chips }, ac.signal);
+    if (!res.ok || !res.body) throw new Error(`/api/chat → ${res.status}`);
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      let i: number;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const frame = buf.slice(0, i);
+        buf = buf.slice(i + 2);
+        let event = 'message';
+        let data = '';
+        for (const line of frame.split('\n')) {
+          if (line.startsWith('event:')) event = line.slice(6).trim();
+          else if (line.startsWith('data:')) data += line.slice(5).trim();
+        }
+        if (event === 'step' && data) h.step(JSON.parse(data) as Step);
+        else if (event === 'answer' && data) h.answer(JSON.parse(data) as ChatAnswer);
+        else if (event === 'error') throw new Error(data || 'chat failed');
+        else if (event === 'done') finish();
+      }
+    }
+    finish();
+  })().catch((e) => {
+    if (ac.signal.aborted) return;
+    finished = true;
+    h.error(e);
+  });
+  return () => ac.abort();
+}
+
+export async function fetchDraft(body: { sessionId: string; toId: string; aboutId?: string | null; target: NodeRef; mode?: 'in' | 'hired'; channel?: Channel }): Promise<Draft> {
+  return json(await post('/api/draft', body));
+}
+
+/** Asks the server about a door; for a place this also queues research into who runs it. */
+export async function fetchDoor(sessionId: string, target: NodeRef): Promise<DoorResponse> {
+  return json(await post('/api/door', { sessionId, target }));
+}
+
+export async function addEvent(sessionId: string, url: string): Promise<void> {
+  await json(await post(`/api/sessions/${sessionId}/events`, { url }));
 }

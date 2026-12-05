@@ -700,6 +700,19 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       rig.fly({ target: new THREE.Vector3(p.x, 0, p.z), distance: Math.min(cur.distance, n.kind === 'person' ? 520 : 760), tilt: Math.min(cur.tilt, 0.9) }, 6);
     },
     flyHome,
+    pulse(nodes) {
+      for (const n of nodes.slice(0, 24)) {
+        if (n.kind === 'person') {
+          const p = sprites.get(n.id);
+          if (p) p.vs += 7;
+        } else {
+          const m = markers.get(n.id);
+          if (m) m.vr += 2.2;
+        }
+        const at = posOf(n);
+        if (at) particles.emit(new THREE.Vector3(0, PERSON_Y + 6, 0), new THREE.Vector3(at.x, 0, at.z), clock.now, 1.1);
+      }
+    },
     frame(nodes, rightPx = 0) {
       const pts = nodes.map(posOf).filter((p): p is THREE.Vector3 => !!p);
       if (!pts.length) return;

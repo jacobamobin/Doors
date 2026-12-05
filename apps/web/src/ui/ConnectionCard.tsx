@@ -102,7 +102,7 @@ export function ConnectionCard() {
         <div className="kicker" style={{ textTransform: 'capitalize' }}>{p.kind}</div>
         <div className="title">{p.name}</div>
         <div className="sub">{p.address}</div>
-        <button className="btn accent" style={{ marginTop: 12 }} onClick={() => { select(null); ask(q, [{ type: 'PlaceCard', props: { placeId: p.id } }, { type: 'DoorAnswer', props: { target: n, mode: company ? 'hired' : 'in' } }]); }}>
+        <button className="btn accent" style={{ marginTop: 12 }} onClick={() => { select(null); ask(q); }}>
           {company ? 'Who can get me hired here?' : 'Who can get me in?'}
         </button>
       </div>
