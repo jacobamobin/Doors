@@ -12,7 +12,7 @@
  */
 import * as THREE from 'three/webgpu';
 import { ShapeUtils, Vector2 } from 'three';
-import { attribute, cameraPosition, clamp, color, float, fract, max, mix, normalLocal, positionLocal, positionWorld, smoothstep, step, uniform, vec3 } from 'three/tsl';
+import { attribute, cameraPosition, color, float, fract, max, mix, normalLocal, positionLocal, positionWorld, smoothstep, step, uniform, vec3 } from 'three/tsl';
 import { cityFade, rim } from './buildings';
 import { facade, night, windows } from './light';
 import { toLocal, type LatLng } from './projection';
@@ -47,9 +47,12 @@ export class Skyline {
   /** triangles drawn by the skyline, for the report and the budget */
   triangles = 0;
 
+  /** the buildings' material, shared with the city tiles (see citytiles.ts) */
+  readonly material: THREE.Material;
   constructor(scene: THREE.Scene, radius: number) {
     homeR.value = radius;
     this.mat = material();
+    this.material = this.mat;
     this.landmarkMat = landmarkMaterial();
     scene.add(this.group);
   }
@@ -87,10 +90,6 @@ export class Skyline {
   /** Build for up to `budgetMs`, then hand back; LOD and fades follow the camera. */
   tick(dist: number, budgetMs = 5) {
     camDist.value = dist;
-    for (const m of this.meshes) {
-      // each height class only where it can be seen
-      m.mesh.visible = m.cls === 2 || (m.cls === 1 ? dist < 17000 : dist < 5500);
-    }
     if (!this.building || !this.data || !this.origin) return;
     const t0 = performance.now(), o = this.origin, list = this.data.b;
     const lm = Object.values(LANDMARKS).map((l) => ({ ...toLocal(o, l), r: l.clear }));
@@ -188,7 +187,7 @@ function merge(gs: THREE.BufferGeometry[]) {
 }
 
 /** walls and roofs of many buildings, one geometry */
-class Builder {
+export class Builder {
   pos: number[] = []; nor: number[] = []; hgt: number[] = []; dist: number[] = []; seed: number[] = [];
   get empty() { return !this.pos.length; }
   add(r: number[], top: number, bot: number, d: number, s: number) {
@@ -230,20 +229,18 @@ class Builder {
   }
 }
 
-/** how much of a building stands: not inside the city round you, sunk in the network view, by LOD */
-function standing(h: THREE.Node, d: THREE.Node) {
+/** how much of a building stands: not inside the city round you, sunk in the network view */
+function standing(d: THREE.Node) {
   // inside the city round you that city stands (it rises with its own wave, to its rim); past it, this one
   const away = step(homeR, d);
-  // the least height drawn at this distance: everything close in, mid-rise further, towers far out
-  const least = smoothstep(3800, 5500, camDist).mul(CLASSES[1]).add(smoothstep(13000, 17000, camDist).mul(CLASSES[2] - CLASSES[1]));
-  const lod = clamp(h.sub(least).div(8), 0, 1);
-  return away.mul(lod).mul(float(1).sub(cityFade.mul(0.98)));
+  // every building stands at every distance: the whole city to the horizon, no height cut-off
+  return away.mul(float(1).sub(cityFade.mul(0.98)));
 }
 
 function material() {
   const mat = new THREE.MeshLambertNodeMaterial();
   const h = attribute('aH', 'float'), d = attribute('aDist', 'float'), sd = attribute('aSeed', 'float');
-  const up = standing(h, d);
+  const up = standing(d);
   mat.positionNode = vec3(positionLocal.x, positionLocal.y.mul(up), positionLocal.z);
   const y = positionLocal.y.mul(up);
   const wall = mix(color('#e9e8e3'), color('#f5f3ee'), sd.abs());

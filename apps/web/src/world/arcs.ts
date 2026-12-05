@@ -26,6 +26,8 @@ interface Live {
 }
 
 const NS = 'http://www.w3.org/2000/svg';
+/** How high an arc of this span peaks (m): routes clear the rooftops (the tallest towers are ~300 m) and long ones rise higher. */
+export const arcLift = (span: number, net = false) => (net ? Math.min(90, 8 + span * 0.1) : span < 1500 ? 30 + span * 0.22 : Math.min(2400, 360 + (span - 1500) * 0.08));
 const SAMPLES = 28;
 
 export class Arcs {
@@ -133,7 +135,7 @@ export class Arcs {
       }
       const dx = b.x - a.x, dz = b.z - a.z;
       const span = Math.hypot(dx, dz);
-      const lift = l.spec.strength === 'net' ? Math.min(90, 8 + span * 0.1) : Math.min(260, 16 + span * 0.32);
+      const lift = arcLift(span, l.spec.strength === 'net');
       const cx = (a.x + b.x) / 2, cy = Math.max(a.y, b.y) + lift, cz = (a.z + b.z) / 2;
       let d = '';
       let ok = true;

@@ -18,7 +18,8 @@ import { buildGround, GROUND, scan } from './ground';
 import { Atlas } from './atlas';
 import { PeopleLayer, type PersonSprite } from './people';
 import { Particles } from './particles';
-import { Arcs, type ArcSpec } from './arcs';
+import { Arcs, arcLift, type ArcSpec } from './arcs';
+import { CityTiles } from './citytiles';
 import { CameraRig } from './camera';
 import { arcSlot, dry, eventSpots, GTA, ringSlot, placeLatLng, setCityView, type Spot } from './layout';
 import { STAN_HQ, toLatLng, toLocal, distanceM, type LatLng } from './projection';
@@ -117,12 +118,14 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   sun.shadow.autoUpdate = false;
   sun.shadow.needsUpdate = true;
   /**
-   * Effects tier. Default `low`: no bloom, 2048 shadow map, pixel ratio 1.5 (1.25 on a large
-   * high-DPI canvas). `?fx=high` (bloom, 4096 shadows, pixel ratio 2) is opt-in.
+   * Effects tier. `high` by default: bloom, 4096 shadows, full pixel ratio (up to 2). `low` (`?fx=low`,
+   * or the last-resort automatic drop below ~20 fps): no bloom, 2048 shadows, pixel ratio 1.5 (1.25 on
+   * a large high-DPI canvas).
    */
   const params = new URLSearchParams(location.search);
   const fxForced = params.get('fx') === 'low' || params.get('fx') === 'high';
-  let fx = params.get('fx') === 'high' ? 'high' : 'low';
+  let fx = params.get('fx') === 'low' ? 'low' : 'high';
+  if (fx === 'high') renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   const lowRatio = () => {
     const dpr = window.devicePixelRatio || 1;
     return dpr >= 2 && host.clientWidth * host.clientHeight >= 1.1e6 ? 1.25 : Math.min(dpr, 1.5);
@@ -149,10 +152,11 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   if (fx === 'low') lowFx();
   /**
    * Frame-time probe: real frames (requestAnimationFrame to requestAnimationFrame), the last 240 kept
-   * for `__rooms.fps()`. Unless `?fx=` was given, frames over 22 ms for 2 s in a row drop the tier
-   * to low once (a stall over 250 ms, e.g. a hidden tab, neither counts nor resets).
+   * for `__rooms.fps()`. Unless `?fx=` was given, frames over 50 ms (under 20 fps) for 3 s in a row
+   * drop the tier to low once, as a last resort (a stall over 250 ms, e.g. a hidden tab, neither counts nor resets).
    */
   const frames: number[] = [];
+  let tilesBusy = () => false;
   let lastDraw = 0, slowFor = 0;
   function probe() {
     const t = performance.now(), gap = lastDraw ? t - lastDraw : 0;
@@ -160,10 +164,12 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (!gap || gap > 250) return;
     frames.push(gap); if (frames.length > 240) frames.shift();
     if (fx !== 'high' || fxForced || document.visibilityState !== 'visible') return;
+    // tiles streaming in cost a few frames each; judge the tier on the steady state
+    if (tilesBusy()) { slowFor = 0; return; }
     // the mean of the last 30 frames, so one quick frame among slow ones does not reset the count
     const recent = frames.slice(-30), mean = recent.reduce((x, y) => x + y, 0) / recent.length;
-    slowFor = mean > 22 ? slowFor + gap : 0;
-    if (slowFor > 2000) { console.info(`[world] frames over 22 ms for 2 s: effects tier dropped to low`); lowFx(); }
+    slowFor = mean > 50 ? slowFor + gap : 0;
+    if (slowFor > 3000) { console.info(`[world] frames over 50 ms for 3 s: effects tier dropped to low`); lowFx(); }
   }
   const fpsReport = () => {
     const a = [...frames].sort((x, y) => x - y), q = (k: number) => a[Math.min(a.length - 1, Math.floor(a.length * k))] ?? 0;
@@ -232,6 +238,10 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   const skyline = new Skyline(scene, EXTENT);
   const ORIGIN0 = new THREE.Vector3(0, 0, 0);
   skyline.load(origin);
+  /** the rest of the City of Toronto, tiled round the view */
+  const cityTiles = new CityTiles(scene, skyline.material);
+  tilesBusy = () => cityTiles.busy;
+  cityTiles.load(origin);
 
   // the user's own ground marker
   const youRing = new THREE.Mesh(new THREE.RingGeometry(0.86, 1, 96).rotateX(-Math.PI / 2), new THREE.MeshBasicNodeMaterial({ color: '#16161a', transparent: true, opacity: 0.35, depthWrite: false }));
@@ -776,6 +786,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       origin = s.origin;
       if (distanceM(origin, areaFor ?? STAN_HQ) > 150) loadCity(origin);
       skyline.load(origin);
+      cityTiles.load(origin);
     }
     if (s.phase !== prev.phase) onPhase(s.phase, prev.phase);
     if (s.view !== prev.view) (s.view === 'network' ? enterNetwork() : leaveNetwork());
@@ -862,7 +873,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (!pts.length) return;
     const cur = rig.current();
     const heading = o.heading ?? cur.heading, tilt = o.tilt ?? Math.min(cur.tilt, 0.8);
-    scratch.fov = camera.fov; scratch.aspect = W / H; scratch.near = camera.near; scratch.far = camera.far;
+    scratch.fov = cityView && !netOn ? 50 : camera.fov; scratch.aspect = W / H; scratch.near = camera.near; scratch.far = camera.far;
     scratch.updateProjectionMatrix();
     const target = new THREE.Vector3();
     for (const p of pts) target.add(p);
@@ -945,7 +956,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       if (!o) continue;
       const span = Math.hypot(p.x - o.x, p.z - o.z);
       // the arc peaks halfway, this high (see Arcs.update)
-      pts.push(new THREE.Vector3((p.x + o.x) / 2, Math.min(260, 16 + span * 0.32) * 0.75, (p.z + o.z) / 2));
+      pts.push(new THREE.Vector3((p.x + o.x) / 2, arcLift(span) * 0.75, (p.z + o.z) / 2));
     }
     if (pts.length < 2) return flyHome();
     fit(pts, insets(rightPx), { heading: HOME_HEADING, tilt: 0.84, k, minD: 1500, maxD: 4600 }); // never closer than a few blocks
@@ -968,7 +979,26 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (withMe && inGta(0, 0)) pts.push(new THREE.Vector3(0, 0, 0));
     if (!pts.length) return frameCity();
     camNote('frame answer');
-    fitCity(pts, insets(rightPx), { k: 4, minD: 3000, maxD: 280000 });
+    fitPitched(pts, insets(rightPx), { minD: 1800, maxD: 8000 });
+  }
+  /**
+   * The 3D frame: pitched well off vertical so the skyline stands with the horizon behind it. It fits
+   * the densest cluster (points within 8 km of the point with the most neighbours); anything further
+   * lies ahead, toward the horizon: the camera turns to face it rather than pulling out to a flat map.
+   */
+  function fitPitched(pts: THREE.Vector3[], ins: { l: number; t: number; r: number; b: number }, o: { minD: number; maxD: number; tilt?: number; dur?: number }) {
+    let best = pts[0], most = -1;
+    for (const p of pts) { const n = pts.filter((q) => Math.hypot(q.x - p.x, q.z - p.z) < 6000).length; if (n > most) { most = n; best = p; } }
+    const near = pts.filter((q) => Math.hypot(q.x - best.x, q.z - best.z) < 8000);
+    const far = pts.filter((q) => !near.includes(q));
+    let heading = 0;
+    if (far.length) {
+      const c = (ps: THREE.Vector3[]) => ps.reduce((a, p) => a.add(p), new THREE.Vector3()).divideScalar(ps.length);
+      const f = c(far).sub(c(near));
+      // screen-up on the ground is (-sin h, -cos h): face the far points
+      heading = Math.atan2(-f.x, -f.z);
+    }
+    fit(near, ins, { heading, tilt: o.tilt ?? 1.12, minD: o.minD, maxD: o.maxD, k: 3.2, dur: o.dur });
   }
   /** The most tilt the city view's controls allow at distance d (see the tick): tilted from the whole GTA, back toward the street close in. */
   const cityMaxTilt = (d: number) => { const t = Math.min(1, Math.max(0, (d - 70000) / (9000 - 70000))); return 0.5 + 0.72 * t * t * (3 - 2 * t); };
@@ -978,7 +1008,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
    */
   function fitCity(pts: THREE.Vector3[], ins: { l: number; t: number; r: number; b: number }, o: { k?: number; minD: number; maxD: number }) {
     fit(pts, ins, { heading: 0, tilt: 0.5, ...o });
-    const want = Math.min(0.72, cityMaxTilt(rig.destination().distance) - 0.02);
+    const want = Math.min(1.12, cityMaxTilt(rig.destination().distance) - 0.02);
     if (Math.abs(want - 0.5) > 0.02) fit(pts, ins, { heading: 0, tilt: want, ...o });
   }
 
@@ -1103,15 +1133,16 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     camNote(why);
     if (layoutDirty) relayout();
     if (cityDirty) syncCity();
-    // the whole GTA, north up: Burlington to Oshawa, the lake shore to Newmarket
-    const pts = [[GTA.s + 0.09, GTA.w + 0.12], [GTA.s + 0.09, GTA.e - 0.12], [GTA.n - 0.24, GTA.w + 0.12], [GTA.n - 0.24, GTA.e - 0.12]]
+    // downtown in 3D: the skyline from the lake to Bloor, pitched so the horizon and the sky show
+    // (the whole GTA from straight up read as a flat map); zooming out still reaches the GTA
+    const pts = [[43.636, -79.398], [43.636, -79.368], [43.662, -79.398], [43.662, -79.368]]
       .map(([lat, lng]) => { const l = toLocal(origin, { lat, lng }); return new THREE.Vector3(l.x, 0, l.z); });
     // one eased move of about a second and a half, then the camera holds still until the user acts
     // the free area: under the top bar (with room for the northern pillars above Newmarket and
     // Goodwood), above the ask bar, clear of the right-hand panels (an answer's column, or the
     // sources panel at the top right) and of an open card on the left
     const ins = insets(rooms().answers.length ? 448 : 0);
-    fit(pts, { ...ins, t: 150, b: 140, r: Math.max(ins.r, 120) }, { heading: 0, tilt: 0.42, minD: 1800, maxD: 300000, dur: 1.4 });
+    fitPitched(pts, { ...ins, t: 150, b: 140, r: Math.max(ins.r, 120) }, { minD: 2600, maxD: 6000, tilt: 1.12, dur: 1.4 });
   }
 
   /**
@@ -1412,7 +1443,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     youRing.scale.setScalar(30 + Math.sin(now * 1.8) * 2);
     // the network view stands further back: keep its faces out of the haze
     // the Toronto layer holds still: a drifting city makes every badge and chip swim
-    { const ph = rooms().phase; rig.drift = ph === 'enter' || ph === 'candidates' ? 0.035 : ph === 'building' ? 0.012 : ph === 'ready' && !rooms().selected && !rooms().highlight && rooms().view === 'map' && !useCity.getState().on ? 0.008 : 0; }
+    { const ph = rooms().phase; rig.drift = ph === 'enter' || ph === 'candidates' ? 0.035 : ph === 'building' ? 0.012 : ph === 'ready' && !rooms().selected && !rooms().highlight && rooms().view === 'map' && !useCity.getState().on ? 0.008 : cityView && ph === 'ready' && !rooms().selected && !rooms().answers.length && !useCity.getState().open ? 0.012 : 0; }
     // the city view may stand further back; on the way home the limit follows the camera down
     ground.scale.setScalar(cityView ? 60 : 1); // the plane's edge would show from the city view's height
     // the city view is tilted (3D) from the whole GTA down, tilting back further toward the street;
@@ -1426,6 +1457,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     rig.controls.maxDistance = cityView ? 300000 : Math.max(7000, Math.min(300000, rig.current().distance + 1));
     { const ph = rooms().phase; const want = ph === 'building' ? 1 : ph === 'candidates' ? 0.55 : 0; scan.value += (want - scan.value) * Math.min(1, dt * 1.5); }
     cityFade.value += ((rooms().view === 'network' ? 1 : 0) - cityFade.value) * Math.min(1, dt * 3);
+    // the city view looks wider (50 degrees against 32): at its pitch the horizon and the sky come into frame
+    { const want = cityView && !netOn ? 50 : 32; if (Math.abs(camera.fov - want) > 0.05) { camera.fov += (want - camera.fov) * Math.min(1, dt * 4); camera.updateProjectionMatrix(); } }
     if (cityDirty) syncCity();
     const cityOn = useCity.getState().on && rooms().view === 'map' && (rooms().phase === 'ready' || rooms().phase === 'building');
     cityLayer.setOn(cityOn);
@@ -1440,6 +1473,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       // the skyline's level of detail, and the sun's shadow following the view over the city
       const d = rig.current().distance;
       skyline.tick(d);
+      cityTiles.tick(rig.controls.target, cityView && !netOn);
       const t0 = cityView ? rig.controls.target : ORIGIN0;
       // in steps (size ×1.15, position a quarter of the frame), so the cached shadow map holds
       const half = cityView ? Math.min(7000, Math.max(1800, 1800 * 1.15 ** Math.round(Math.log(Math.max(1, d * 0.6) / 1800) / Math.log(1.15)))) : 1800;
@@ -1463,8 +1497,9 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     const d = rig.current().distance;
     if (!Number.isFinite(d)) return;
     const f = scene.fog as THREE.Fog;
-    f.near = netOn ? 9000 : cityView ? Math.max(9000, d * 1.6) : 3200; f.far = netOn ? 16000 : cityView ? Math.max(20000, d * 4) : 9000;
-    const near = cityView ? Math.max(4, d / 60) : 4, far = cityView ? Math.max(24000, d * 6) : 24000;
+    // the city view shows every building to the horizon: only a faint tint for depth, never a fade
+    f.near = netOn ? 9000 : cityView ? Math.max(30000, d * 8) : 3200; f.far = netOn ? 16000 : cityView ? Math.max(240000, d * 40) : 9000;
+    const near = cityView ? Math.max(4, d / 60) : 4, far = cityView ? Math.max(90000, d * 30) : 24000;
     if (camera.near !== near || camera.far !== far) { camera.near = near; camera.far = far; camera.updateProjectionMatrix(); }
   }
 
@@ -1611,7 +1646,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       startLoop();
       setWorld(api);
       const w = window as unknown as { __rooms?: Record<string, unknown> };
-      w.__rooms = { ...(w.__rooms ?? {}), world: api, backend, store: useRooms, camera: rig, cityLayer, renderer, camLog, scene, skyline, fps: fpsReport };
+      w.__rooms = { ...(w.__rooms ?? {}), world: api, backend, store: useRooms, camera: rig, cityLayer, renderer, camLog, scene, skyline, cityTiles, fps: fpsReport };
     },
     flyTo(n) {
       // a node and what it connects to, framed with you: never a blind close-up
