@@ -34,7 +34,7 @@ export function normalizePostUrl(raw: string): NormalPost | null {
   }
   if (host === 'linkedin.com') {
     if (parts[0] !== 'posts' || !parts[1]) return null;
-    return { platform: 'linkedin', url: `https://www.linkedin.com/posts/${parts[1]}`, embedUrl: null, kind: 'post', handle: parts[1].split('_')[0].toLowerCase() };
+    return { platform: 'linkedin', url: `https://www.linkedin.com/posts/${parts[1]}`, embedUrl: null, kind: 'post', handle: /^activity-\d/.test(parts[1]) ? null : parts[1].split('_')[0].toLowerCase() };
   }
   if (host === 'youtube.com' || host === 'youtu.be') {
     let id: string | null = null;

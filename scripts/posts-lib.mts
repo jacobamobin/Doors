@@ -411,3 +411,47 @@ export async function judgeEditions(series: string, editions: Edition[], posts: 
     return { edition: ed, verdict: 'earlier' as const };
   });
 }
+
+/** Editions of the series an event belongs to (events whose series key equals, starts or is started by its key). */
+export async function editionsOf(eventId: string): Promise<Edition[]> {
+  const [ev] = await db<{ name: string }[]>`select coalesce(w.name, e.name) as name from events e left join events w on w.id = e.merged_into where e.id = ${eventId}`;
+  if (!ev) return [];
+  const key = seriesKey(ev.name);
+  const rows = await db<{ id: string; name: string; starts_at: Date | null; hosts: { name: string }[] | null; city: boolean; url: string }[]>`
+    select id, name, starts_at, hosts, city, url from events where merged_into is null and kind = 'hackathon' and left(regexp_replace(lower(name), '[^a-z0-9]', '', 'g'), 6) = ${key.slice(0, 6)}`;
+  const byUrl = new Map<string, (typeof rows)[number]>();
+  for (const r of rows) {
+    const k2 = seriesKey(r.name);
+    if (!(k2 === key || (key.length >= 6 && k2.startsWith(key)) || (k2.length >= 6 && key.startsWith(k2)))) continue;
+    const u = r.url.replace(/\/$/, '').toLowerCase(), prev = byUrl.get(u);
+    if (!prev || (r.city && !prev.city) || r.id === eventId) byUrl.set(u, r);
+  }
+  return [...byUrl.values()].sort((a, b) => +(a.starts_at ?? 0) - +(b.starts_at ?? 0))
+    .map((r) => ({ id: r.id, name: r.name, startsAt: r.starts_at?.toISOString() ?? null, hosts: (r.hosts ?? []).map((h) => h.name) }));
+}
+
+/** Judges again, on the full caption, posts that discovery judged on a search snippet. */
+export async function rejudge(postIds: string[]): Promise<Record<string, number>> {
+  const tally: Record<string, number> = {};
+  if (!postIds.length) return tally;
+  const rows = await db<{ id: string; event_id: string; platform: string; url: string; caption_full: string; posted_at: Date | null; author_handle: string | null }[]>`
+    select id, event_id, platform, url, caption_full, posted_at, author_handle from event_posts
+    where id = any(${postIds}::uuid[]) and source like 'discover:%' and caption_full is not null`;
+  const groups = new Map<string, typeof rows>();
+  for (const r of rows) groups.set(r.event_id, [...(groups.get(r.event_id) ?? []), r]);
+  await Promise.all([...groups.entries()].map(async ([eventId, posts]) => {
+    const eds = await editionsOf(eventId);
+    if (!eds.length) return;
+    const accts = (await db<{ handle: string }[]>`select distinct handle from event_accounts where event_id = any(${eds.map((e) => e.id)}::uuid[])`).map((a) => `@${a.handle}`);
+    for (let k = 0; k < posts.length; k += 8) {
+      const b = posts.slice(k, k + 8);
+      const v = await judgeEditions(seriesName(eds[eds.length - 1].name), eds, b.map((p, i) => ({ i, platform: p.platform, url: p.url, postedAt: p.posted_at?.toISOString() ?? null, text: `${p.author_handle ? '@' + p.author_handle + ': ' : ''}${p.caption_full}` })), accts).catch(() => null);
+      if (!v) continue;
+      for (const [i, p] of b.entries()) {
+        tally[v[i].verdict] = (tally[v[i].verdict] ?? 0) + 1;
+        await db`update event_posts set verdict = ${v[i].verdict}, hidden = ${v[i].verdict !== 'keep'}, event_id = coalesce(${v[i].verdict === 'keep' ? eds[v[i].edition].id : null}::uuid, event_id) where id = ${p.id}`;
+      }
+    }
+  }));
+  return tally;
+}

@@ -3,7 +3,7 @@
 // no media downloads), stores author, full caption, hashtags, likes and the thumbnail URL, writes who is in each post (author, collaborators,
 // tagged and @mentioned handles), links handles to people by evidence only, and adds "Posted from X" presence edges.
 // Idempotent and resumable: a post is read at most 3 times in total; --relink re-runs linking and presence over every post.
-import { BudgetSpent, db, enrichOne, linkMentions, log, Paused, saveEnrichment, snippetMentions, state, syncPresence, type PostRow } from './posts-lib.mts';
+import { BudgetSpent, db, rejudge, enrichOne, linkMentions, log, Paused, saveEnrichment, snippetMentions, state, syncPresence, type PostRow } from './posts-lib.mts';
 import { postKey } from '../packages/core/src/index';
 
 const arg = (k: string, d: string) => process.argv.find((a) => a.startsWith(`--${k}=`))?.split('=')[1] ?? d;
@@ -56,6 +56,9 @@ for (const p of bare) {
   if (ms.length) await db`insert into post_mentions ${db(ms.map((m) => ({ post_id: p.id, handle: m.handle, platform: p.platform, kind: m.kind })))} on conflict do nothing`;
 }
 
+// Posts discovery judged on a search snippet are judged again on their full caption.
+const rj = await rejudge(done);
+if (Object.keys(rj).length) log('re-judged on the full caption', JSON.stringify(rj));
 const ids = relink ? (await db<{ id: string }[]>`select id from event_posts`).map((r) => r.id) : [...done, ...bare.map((b) => b.id)];
 const l = await linkMentions(ids);
 const edges = await syncPresence(ids);
