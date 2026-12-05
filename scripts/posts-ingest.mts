@@ -6,6 +6,7 @@ import { handleFromHit, LUMA_GOING, normalizePostUrl, searchWeb, sql } from '../
 
 const budget = Number(process.argv.find((a) => a.startsWith('--budget='))?.split('=')[1] ?? 150);
 const dry = process.argv.includes('--dry');
+const only = process.argv.find((a) => a.startsWith('--group='))?.split('=')[1];
 let used = 0;
 const db = sql();
 
@@ -24,7 +25,7 @@ const STOP = new Set(['toronto', 'hackathon', 'the', 'and', 'with', 'for', 'from
 const tokens = (name: string) => name.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length >= 5 && !STOP.has(w));
 const relevant = (t: Target, text: string) => {
   const h = text.toLowerCase();
-  return tokens(t.name).some((w) => h.includes(w)) || (/stan/i.test(t.name) && /\bstan\b/.test(h) && /hack/.test(h));
+  return tokens(t.name).some((w) => h.includes(w)) || (/\bsoon\b/i.test(t.name) && /\bsoon\b/.test(h) && /hack/.test(h)) || (/stan/i.test(t.name) && /\bstan\b/.test(h) && /hack/.test(h));
 };
 const monthDate = (s: string) => { const m = s.match(/\b(?:on |· )?((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{1,2}, \d{4})/); const d = m ? Date.parse(m[1]) : NaN; return Number.isFinite(d) ? new Date(d).toISOString() : null; };
 
@@ -34,9 +35,10 @@ for (const p of people) { for (const h of [p.instagram, p.x]) if (h) byHandle.se
 
 let found = 0, stored = 0, linked = 0;
 for (const t of targets) {
+  if (only && t.group !== only) continue;
   const hash = '#' + t.name.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w && !STOP.has(w)).slice(0, 2).join('');
   const queries = [`site:instagram.com "${t.name}"`, `site:instagram.com ${hash}`, `"${t.name}" site:x.com`, `"${t.name}" site:tiktok.com`, `"${t.name}" site:linkedin.com/posts`, `"${t.name}" site:youtube.com`, ...t.extra.map((x) => `site:instagram.com ${x} "${t.name}"`)]
-    .slice(0, t.group === 'stan' ? 8 : t.group === 'mine' ? 4 : 3);
+    .slice(0, t.group === 'stan' ? 7 : t.group === 'mine' ? 4 : 3);
   for (const q of queries) {
     if (used >= budget) break;
     used++;
