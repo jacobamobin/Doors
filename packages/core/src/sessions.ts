@@ -170,11 +170,11 @@ export async function sessionReadiness(sessionId: string) {
     (select count(*) from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and j.status = 'running')::int as running,
     (select count(*) from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and j.status = 'done')::int as done,
     (select count(*) from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and j.status = 'dead')::int as dead,
-    (select count(*) from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and (j.status in ('pending','running') or sj.delivering))::int as open_all,
+    (select count(*) from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and j.kind not like 'agent\\_%' and (j.status in ('pending','running') or sj.delivering))::int as open_all,
     (select count(*) from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and sj.depth <= 1 and (j.status in ('pending','running') or sj.delivering))::int as open_shallow,
     (select count(*) from session_jobs where session_id = ${sessionId})::int as total,
     extract(epoch from now() - greatest(
-      coalesce((select max(at) from agent_events where session_id = ${sessionId}), 'epoch'),
+      coalesce((select max(at) from agent_events where session_id = ${sessionId} and agent not like 'agent\\_%'), 'epoch'),
       coalesce((select max(added_at) from session_items where session_id = ${sessionId}), 'epoch')))::float as quiet_s,
     extract(epoch from now() - coalesce((select max(greatest(coalesce(j.finished_at, 'epoch'), coalesce(j.locked_at, 'epoch'))) from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and sj.depth <= 1), 'epoch'))::float as quiet_shallow_s`;
   // ready: the owner's own profile, teammates and hackathons (depth 0-1) are in; later depth-2 results are quiet additions.

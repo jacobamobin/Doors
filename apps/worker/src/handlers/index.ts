@@ -1,4 +1,4 @@
-import type { Handler, JobKind } from '@rooms/core';
+import { answerAsk, type Handler, type JobKind } from '@rooms/core';
 import { devpostHackathon, devpostProfile, devpostProject } from './devpost';
 import { githubProfile } from './github';
 import { lumaEvent } from './luma';
@@ -19,4 +19,12 @@ export const handlers: Partial<Record<JobKind, Handler>> = {
   github_profile: githubProfile,
   web_page: webPage,
   place_research: placeResearch,
+  // A chat question for the GPU swarm (ask_swarm): up to 64 answer agents, time-boxed, quotes checked in code.
+  swarm_ask: async (payload) => {
+    const r = await answerAsk(String(payload.askId ?? ''), (payload.sessionId as string | null) ?? null, String(payload.question ?? ''));
+    return { nodes: [], next: [], summary: '', data: r };
+  },
+  // Swarm and agent rows are written by the swarm itself; one only reaches the queue when the reaper reset a run that died mid-way.
+  swarm_run: async () => ({ nodes: [], next: [], summary: '' }),
+  ...Object.fromEntries((['reader', 'profile', 'scout', 'relationship', 'company', 'event', 'verifier', 'answer'] as const).map((r) => [`agent_${r}`, async () => ({ nodes: [], next: [], summary: '' })])),
 };

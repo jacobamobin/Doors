@@ -18,6 +18,7 @@ import { cleanMsg } from '../format';
 import { createStageRenderer, FLOATS, MAX_INSTANCES, type StageRenderer } from './stage-gpu';
 import { COLLAPSE_MS, useLaunches, type Track } from './Swarm';
 import type { Swarm, SwarmAgent } from './data';
+import { FleetBoard, FleetMeters, fleetLive, useFleet } from './Fleet';
 
 const reduced = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const ease = (t: number) => 1 - (1 - t) ** 3;
@@ -26,11 +27,6 @@ const MAX_HUBS = 8;
 const FLY_MS = 520;
 const SPARK_MS = 900;
 
-/** hub colour, the same palette as the shader's hueCol */
-export function hueRgb(h: number): string {
-  const c = [0, 0.33, 0.67].map((k) => Math.round(255 * Math.max(0, Math.min(1, 0.55 + 0.4 * Math.cos(6.2831 * (h * 0.85 + k + 0.08))))));
-  return `rgb(${c[0]},${c[1]},${c[2]})`;
-}
 const found = (a: SwarmAgent) => (a.found ? a.found.people + a.found.events + (a.found.projects ?? 0) : 0);
 const yieldOf = (a: SwarmAgent) => clamp(Math.log2(1 + found(a)) / Math.log2(25));
 const plural = (v: number, one: string, many = one + 's') => `${v} ${v === 1 ? one : many}`;
@@ -67,7 +63,7 @@ function clusters(agents: SwarmAgent[]): { key: string; label: string; host: str
 function DomainChip({ host, hue, label }: { host: string; hue: number; label?: string }) {
   return (
     <span className="dchip">
-      <i style={{ background: hueRgb(hue) }}>{(label ?? host).replace(/^~/, '').charAt(0).toUpperCase()}</i>
+      <i data-h={hue.toFixed(2)}>{(label ?? host).replace(/^~/, '').charAt(0).toUpperCase()}</i>
       <span>{host}</span>
     </span>
   );
@@ -102,8 +98,6 @@ function Feed({ agents, tracks, hueOf, now }: { agents: SwarmAgent[]; tracks: Ma
   );
 }
 
-const ROLE_HUE: Record<string, number> = { reader: 0.05, profile: 0.18, scout: 0.3, relationship: 0.45, company: 0.58, event: 0.7, verifier: 0.82, answer: 0.93 };
-const roleHue = (r: string | null | undefined) => (r ? ROLE_HUE[r.toLowerCase()] ?? 0.5 : 0.5);
 const STATE_WORD: Record<SwarmAgent['status'], string> = { queued: 'waiting', running: 'reading', extracting: 'extracting', done: 'done', failed: 'failed', cached: 'recalled' };
 
 /**
@@ -114,17 +108,20 @@ const STATE_WORD: Record<SwarmAgent['status'], string> = { queued: 'waiting', ru
 function Lanes({ agents, width }: { agents: SwarmAgent[]; width: number }) {
   const lanes: (SwarmAgent | null)[] = Array.from({ length: width }, () => null);
   const rank = (a: SwarmAgent) => (a.status === 'running' || a.status === 'extracting' ? 2 : 1) * 1e13 + (a.startedAt ?? 0);
+  // core numbers lanes from 1; an older run from 0
+  const base = agents.some((a) => a.slot === 0) ? 0 : 1;
   for (const a of agents) {
-    if (a.slot == null || a.slot < 0 || a.slot >= width) continue;
-    const cur = lanes[a.slot];
-    if (!cur || rank(a) > rank(cur)) lanes[a.slot] = a;
+    const i = a.slot == null ? -1 : a.slot - base;
+    if (i < 0 || i >= width) continue;
+    const cur = lanes[i];
+    if (!cur || rank(a) > rank(cur)) lanes[i] = a;
   }
   const busy = lanes.filter((a) => a && (a.status === 'running' || a.status === 'extracting')).length;
   const cell = (a: SwarmAgent | null, i: number) => (
     <li key={i} className={`swl ${a ? `s-${a.status}` : 'idle'}`} title={a ? `${a.role ?? a.kind} · ${a.host ?? a.source} · ${pageTitle(a)}${outcome(a) ? ` · ${outcome(a)}` : ''}` : 'idle'}>
       {a ? (
         <div className="swl-in" key={a.id}>
-          <span className="swl-hd"><i style={{ background: hueRgb(roleHue(a.role)) }} /><b>{a.role ?? a.kind}</b><span>{STATE_WORD[a.status]}</span></span>
+          <span className="swl-hd"><i /><b>{a.role ?? a.kind}</b><span>{STATE_WORD[a.status]}</span></span>
           {a.url ? <a className="swl-pg" href={a.url} target="_blank" rel="noreferrer">{a.host ?? a.source} · {pageTitle(a)}</a> : <span className="swl-pg">{a.host ?? a.source} · {pageTitle(a)}</span>}
           {outcome(a) && <span className="swl-f">{outcome(a)}</span>}
         </div>
@@ -140,7 +137,7 @@ function Lanes({ agents, width }: { agents: SwarmAgent[]; width: number }) {
       {dense && (
         <ol className="swl-tiles" style={{ gridTemplateColumns: `repeat(${Math.min(16, Math.ceil(Math.sqrt(width * 2)))}, 1fr)` }}>
           {lanes.map((a, i) => (
-            <li key={i + (a?.id ?? '')} className={`swt-t ${a ? `s-${a.status}` : 'idle'}`} style={a ? { ['--c' as string]: hueRgb(roleHue(a.role)) } : undefined}
+            <li key={i + (a?.id ?? '')} className={`swt-t ${a ? `s-${a.status}` : 'idle'}`}
               title={a ? `Lane ${i + 1}: ${a.role ?? a.kind} · ${STATE_WORD[a.status]} · ${a.host ?? a.source} · ${pageTitle(a)}` : `Lane ${i + 1}: idle`} />
           ))}
         </ol>
@@ -160,13 +157,25 @@ export function SwarmDock({ swarm }: { swarm: Swarm }) {
   const graph = useRooms((s) => s.graph);
   const run = swarm.run;
   const t = swarm.totals;
-  const live = t.running > 0 || (run?.endsAt != null && run.endsAt > now);
+  const fleet = useFleet(swarm);
+  const live = t.running > 0 || (run?.endsAt != null && run.endsAt > now) || fleetLive(fleet, now);
   useEffect(() => { if (!live) return; const id = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(id); }, [live]);
   if (!live && !open) return null;
   const pages = swarm.agents.filter((a) => a.status === 'done' || a.status === 'cached').length;
   return (
     <>
       {live && typeof document !== 'undefined' && createPortal(
+        fleet ? (
+          <button type="button" className="sw-dock" onClick={() => setOpen(true)} aria-label="Open the live agents">
+            <span className="sw-pdot live" />
+            <span className="swd-c"><b className="tnum"><Counter value={fleet.totals.active} />/{fleet.width}</b> agents on TELUS GPUs</span>
+            <span className="swd-c"><b className="tnum"><Counter value={fleet.totals.searches} /></b> searches</span>
+            <span className="swd-c"><b className="tnum"><Counter value={fleet.totals.fetches} /></b> pages</span>
+            <span className="swd-c"><b className="tnum">{fmtTokens(fleet.totals.tokens)}</b> tokens</span>
+            <span className="swd-c"><b className="tnum"><Counter value={fleet.totals.verified} /></b> verified ties</span>
+            {fleet.endsAt != null && <span className="swd-c"><b className="tnum">{fmtLeft(fleet.endsAt - now)}</b> left</span>}
+          </button>
+        ) :
         <button type="button" className="sw-dock" onClick={() => setOpen(true)} aria-label="Open the live agents">
           <span className="sw-pdot live" />
           <span className="swd-c"><b className="tnum"><Counter value={t.agents} /></b> agents</span>
@@ -204,7 +213,11 @@ export function SwarmStage({ swarm, folding = false, onClose, onSkip, replay = f
   const agents = swarm.agents;
   const tracks = useLaunches(agents, replay);
   const [now, setNow] = useState(() => performance.now());
-  useEffect(() => { const id = setInterval(() => setNow(performance.now()), 160); return () => clearInterval(id); }, []);
+  const [wall, setWall] = useState(() => Date.now());
+  const fleet = useFleet(swarm);
+  // the fleet view only needs its countdown each second; the page view paces its reveal on this clock
+  const slow = !!fleet;
+  useEffect(() => { const id = setInterval(() => { setNow(performance.now()); setWall(Date.now()); }, slow ? 1000 : 160); return () => clearInterval(id); }, [slow]);
   const groups = useMemo(() => clusters(agents), [agents]);
   const hueOf = useMemo(() => {
     const m = new Map<string, number>();
@@ -216,7 +229,7 @@ export function SwarmStage({ swarm, folding = false, onClose, onSkip, replay = f
   const visible = agents.filter((a) => (tracks.get(a.id)?.launch ?? 0) <= at);
   const running = visible.filter((a) => a.status === 'running' || a.status === 'extracting').length;
   // lanes only when the run reports them; their number comes from the data
-  const laneWidth = swarm.run?.width ?? (agents.some((a) => a.slot != null) ? Math.max(...agents.map((a) => a.slot ?? 0)) + 1 : 0);
+  const laneWidth = swarm.run?.width ?? (agents.some((a) => a.slot != null) ? Math.max(...agents.map((a) => a.slot ?? 0)) + (agents.some((a) => a.slot === 0) ? 1 : 0) : 0);
   useEffect(() => {
     if (!onClose) return;
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -224,6 +237,22 @@ export function SwarmStage({ swarm, folding = false, onClose, onSkip, replay = f
     return () => window.removeEventListener('keydown', k);
   }, [onClose]);
   if (typeof document === 'undefined') return null;
+  if (fleet) return createPortal(
+    <section className={`sw-stage fleet ${folding ? 'folding' : ''}`} aria-label="Agents working on TELUS GPUs" style={{ ['--fold-ms' as string]: `${COLLAPSE_MS}ms` }}>
+      <header className="sws-hd">
+        <div className="sws-title">
+          <span className={`sw-pdot ${fleet.totals.active ? 'live' : ''}`} />
+          <b>{fleet.totals.active ? `${fleet.totals.active} agents searching and reading for you` : `${fleet.width} agents searched and read for you`}</b>
+          {fleet.mock && <span className="flt-mock">mock data</span>}
+        </div>
+        <FleetMeters fleet={fleet} now={wall} />
+        {onSkip && <button type="button" className="btn sm sws-btn" onClick={onSkip}>Skip ahead</button>}
+        {onClose && <button type="button" className="sws-x" onClick={onClose} aria-label="Close the swarm"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>}
+      </header>
+      <FleetBoard fleet={fleet} />
+    </section>,
+    document.body,
+  );
   return createPortal(
     <section className={`sw-stage ${folding ? 'folding' : ''} ${replay ? 'replay' : ''}`} aria-label="Agents reading the public web" style={{ ['--fold-ms' as string]: `${COLLAPSE_MS}ms` }}>
       <header className="sws-hd">
@@ -409,7 +438,7 @@ function StageCanvas({ agents, tracks, groups, folding }: { agents: SwarmAgent[]
         for (const pass of [1, 0]) {
           ctx.beginPath();
           for (let i = 0; i < links.length; i += 5) if (links[i + 4] === pass) { ctx.moveTo(links[i], links[i + 1]); ctx.lineTo(links[i + 2], links[i + 3]); }
-          ctx.strokeStyle = pass ? `rgba(246,200,143,${0.13 * keep})` : `rgba(160,120,110,${0.06 * keep})`;
+          ctx.strokeStyle = pass ? `rgba(212,85,42,${0.24 * keep})` : `rgba(20,20,30,${0.07 * keep})`;
           ctx.lineWidth = 1;
           ctx.stroke();
         }
@@ -454,11 +483,15 @@ function draw2d(ctx: CanvasRenderingContext2D, data: Float32Array, n: number) {
     const o = i * FLOATS;
     const x = data[o] / dpr, y = data[o + 1] / dpr, r = data[o + 2] / dpr, kind = data[o + 3], p = data[o + 4], yv = data[o + 5], s = data[o + 6], a = data[o + 7];
     ctx.globalAlpha = a;
-    if (kind === 2) { ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = yv > 0.5 ? '#ffc775' : '#a5c2ff'; ctx.beginPath(); ctx.arc(x, y, 1.8, 0, 6.283); ctx.fill(); ctx.globalCompositeOperation = 'source-over'; continue; }
-    if (kind === 3) { ctx.fillStyle = 'rgba(255,200,122,0.85)'; ctx.beginPath(); ctx.arc(x, y, r * (0.5 + 0.5 * Math.sqrt(p)), 0, 6.283); ctx.fill(); continue; }
-    if (kind === 1) { ctx.fillStyle = '#1c1a18'; ctx.strokeStyle = hueRgb(yv); ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, r, 0, 6.283); ctx.fill(); ctx.stroke(); continue; }
-    ctx.fillStyle = s === 0 ? '#2a2826' : s === 3 ? '#3a2b28' : yv > 0.75 ? '#ffe4b8' : yv > 0.4 ? '#ff8a4a' : yv > 0 ? '#eeb36c' : '#6b6966';
-    ctx.strokeStyle = s === 1 || s === 5 ? '#ff7a3d' : s === 4 ? '#bcc9e6' : s === 3 ? '#7a4d45' : '#f5c07a';
+    // a light ground: orange for energy, greys for structure
+    if (kind === 2) { ctx.fillStyle = yv > 0.5 ? '#d4552a' : '#9b9ba5'; ctx.beginPath(); ctx.arc(x, y, 2, 0, 6.283); ctx.fill(); continue; }
+    if (kind === 3) {
+      ctx.fillStyle = '#fff'; ctx.strokeStyle = '#b5431c'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, r, 0, 6.283); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = 'rgba(212,85,42,0.75)'; ctx.beginPath(); ctx.arc(x, y, r * 0.93 * Math.sqrt(p), 0, 6.283); ctx.fill(); continue;
+    }
+    if (kind === 1) { ctx.fillStyle = '#fff'; ctx.strokeStyle = p > 0 ? '#d4552a' : '#cfcfd4'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, r, 0, 6.283); ctx.fill(); ctx.stroke(); continue; }
+    ctx.fillStyle = s === 0 ? '#ededef' : s === 3 ? '#f2e0dc' : s === 4 ? '#dedee2' : s === 1 || s === 5 ? '#fff' : yv > 0.4 ? '#d4552a' : yv > 0 ? '#eea585' : '#f6e1d7';
+    ctx.strokeStyle = s === 1 || s === 5 ? '#b5431c' : s === 4 ? '#8c8c96' : s === 3 ? '#b0544a' : s === 0 ? '#b8b8bf' : '#d4552a';
     ctx.lineWidth = 1.4;
     ctx.beginPath(); ctx.arc(x, y, r * 0.8, 0, 6.283 * (s === 2 ? p : 1)); ctx.fill(); ctx.stroke();
   }

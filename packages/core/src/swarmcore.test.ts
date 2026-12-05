@@ -1,0 +1,73 @@
+import { describe, expect, it } from 'vitest';
+import { Frontier } from './frontier';
+import { GpuLimiter } from './gpu';
+import { quoteInPage, namedIn } from './agentroles';
+
+describe('swarm frontier', () => {
+  it('orders by hop, then unread targets, then ties to the user', () => {
+    const f = new Frontier();
+    f.push({ role: 'profile', target: 'person:far', hop: 2 });
+    f.push({ role: 'profile', target: 'person:read', hop: 1, read: true, ties: 9 });
+    f.push({ role: 'profile', target: 'person:few', hop: 1, ties: 1 });
+    f.push({ role: 'profile', target: 'person:many', hop: 1, ties: 5 });
+    f.push({ role: 'reader', target: 'https://x/me', hop: 0 });
+    expect([1, 2, 3, 4, 5].map(() => f.pop()!.target)).toEqual(['https://x/me', 'person:many', 'person:few', 'person:read', 'person:far']);
+  });
+  it('dedupes within a run and against work done by earlier runs', () => {
+    const f = new Frontier(new Set(['reader|https://x/a']));
+    expect(f.push({ role: 'reader', target: 'https://x/a', hop: 0 })).toBe(false);
+    expect(f.push({ role: 'event', target: 'https://x/a', hop: 0 })).toBe(true);
+    expect(f.push({ role: 'event', target: 'https://x/a', hop: 1 })).toBe(false);
+    f.pop();
+    expect(f.push({ role: 'event', target: 'https://x/a', hop: 0 })).toBe(false);
+  });
+});
+
+describe('GPU limiter: fair share and fallback ladder', () => {
+  it('one live run gets 64, several split evenly with a floor of 8', () => {
+    const l = new GpuLimiter({ cap: 64 });
+    l.live(1); expect(l.runWidth()).toBe(64);
+    l.live(1); expect(l.runWidth()).toBe(32);
+    for (let i = 0; i < 10; i++) l.live(1);
+    expect(l.runWidth()).toBe(8);
+  });
+  it('halves on trouble (once per burst) down to 8 and recovers 8 slots per 10 s clean', () => {
+    let t = 0;
+    const l = new GpuLimiter({ cap: 64, now: () => t });
+    l.trouble(); expect(l.width).toBe(32);
+    l.trouble(); expect(l.width).toBe(32); // a burst counts once
+    for (let i = 0; i < 3; i++) { t += 3000; l.trouble(); }
+    expect(l.width).toBe(8);
+    t += 5_000; l.ok(1000); expect(l.width).toBe(8);
+    t += 5_000; l.ok(1000); expect(l.width).toBe(16);
+    t += 5_000; l.ok(1000); expect(l.width).toBe(16);
+    t += 10_000; l.ok(1000); expect(l.width).toBe(24);
+  });
+  it('treats a slow p95 as trouble', () => {
+    let t = 10_000;
+    const l = new GpuLimiter({ cap: 64, now: () => t });
+    for (let i = 0; i < 10; i++) l.ok(25_000);
+    expect(l.width).toBe(32);
+  });
+  it('batch takes no slot while a live run is going', async () => {
+    const l = new GpuLimiter({ cap: 2 });
+    l.live(1);
+    expect(l.tryAcquire('batch')).toBeNull();
+    expect(l.tryAcquire('live')).not.toBeNull();
+    l.live(-1);
+    expect(l.tryAcquire('batch')).not.toBeNull();
+  });
+});
+
+describe('quote checks', () => {
+  const page = 'Created by\n\n- [Ada Lovelace](https://devpost.com/ada)\n\nAda and   Charles Babbage built the  **Analytical Engine** together.';
+  it('finds a quote on the page despite whitespace and markdown', () => {
+    expect(quoteInPage('Ada and Charles Babbage built the Analytical Engine together', page)).toBe(true);
+    expect(quoteInPage('Ada and Charles Babbage founded a company', page)).toBe(false);
+    expect(quoteInPage('Ada', page)).toBe(false);
+  });
+  it('a tie quote must name the person', () => {
+    expect(namedIn('Charles Babbage', 'Ada and Charles Babbage built it')).toBe(true);
+    expect(namedIn('Grace Hopper', 'Ada and Charles Babbage built it')).toBe(false);
+  });
+});

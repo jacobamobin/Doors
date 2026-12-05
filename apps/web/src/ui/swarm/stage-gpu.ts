@@ -4,10 +4,11 @@
  * instance of a single quad, drawn in one instanced call. WebGPU (WGSL) first, WebGL2 (GLSL) when
  * WebGPU is missing; null when neither works, and the caller draws in 2D.
  *
+ * Drawn for a light ground: alpha-blended orange and grey, soft shadows, no additive glow.
  * Instance (8 floats): x, y, r, kind, p, y, s, a
  *   kind 0 agent  - p: ring progress 0-1, y: yield 0-1 (core colour), s: status
- *   kind 1 hub    - p: share of agents done 0-1, y: hue slot 0-1
- *   kind 2 spark  - y: 0 recalled (cool) .. 1 read now (warm)
+ *   kind 1 hub    - p: share of agents done 0-1
+ *   kind 2 spark  - y: 0 recalled (grey) .. 1 read now (orange)
  *   kind 3 core   - p: fill 0-1 (how much has arrived)
  *   status: 0 queued, 1 reading, 2 done, 3 failed, 4 recalled, 5 extracting
  */
@@ -32,90 +33,77 @@ const PAD = 1.7;
   o.uv = k * PAD; o.kind = i.kind; o.p = i.p; o.y = i.y; o.s = i.s; o.a = i.a;
   return o;
 }
-fn yieldCol(y: f32) -> vec3f {
-  if (y <= 0.001) { return vec3f(0.42, 0.41, 0.40); }
-  let c1 = vec3f(0.93, 0.70, 0.42); let c2 = vec3f(1.0, 0.46, 0.20); let c3 = vec3f(1.0, 0.94, 0.80);
-  if (y < 0.45) { return mix(c1 * 0.75, c1, y / 0.45); }
-  if (y < 0.8) { return mix(c1, c2, (y - 0.45) / 0.35); }
-  return mix(c2, c3, (y - 0.8) / 0.2);
-}
-fn hueCol(h: f32) -> vec3f {
-  let k = vec3f(0.0, 0.33, 0.67);
-  return 0.55 + 0.4 * cos(6.2831 * (h * 0.85 + k + 0.08));
+const OR = vec3f(0.831, 0.333, 0.165);
+const DEEP = vec3f(0.60, 0.21, 0.07);
+const GREY = vec3f(0.80, 0.80, 0.82);
+const WHITE = vec3f(1.0, 1.0, 1.0);
+const SHADOW = vec3f(0.08, 0.08, 0.12);
+// premultiplied: colour c at alpha a over a soft shadow of strength sh (a light ground: no additive glow)
+fn over(c: vec3f, a: f32, sh: f32) -> vec4f {
+  let s = sh * (1.0 - a);
+  return vec4f(c * a + SHADOW * s, a + s);
 }
 @fragment fn fs(v: V) -> @location(0) vec4f {
   let d = length(v.uv);
   let ang = atan2(v.uv.x, -v.uv.y) / 6.2831 + 0.5;
   let t = u.time;
+  let shadow = exp(-max(d - 1.0, 0.0) * 7.0) * step(1.0, d) * 0.10;
   if (v.kind > 1.5 && v.kind < 2.5) {
-    // spark: a soft point of light, added to what is under it
-    let g = exp(-d * d * 3.2) * v.a;
-    let col = mix(vec3f(0.62, 0.76, 1.0), vec3f(1.0, 0.78, 0.46), v.y);
-    return vec4f(col * g * 1.3, 0.0);
+    // spark: an orange point with a darker core (grey when it carries something recalled)
+    let g = exp(-d * d * 3.2);
+    let inner = exp(-d * d * 12.0);
+    let c = mix(mix(vec3f(0.62, 0.62, 0.66), OR, v.y), mix(vec3f(0.42, 0.42, 0.46), DEEP, v.y), inner);
+    let a = clamp(g * 0.9, 0.0, 1.0) * v.a;
+    return vec4f(c * a, a);
   }
   if (v.kind > 2.5) {
-    // your world: a warm core that fills as findings arrive
-    let core = smoothstep(1.0, 0.0, d);
-    let rim = exp(-abs(d - 1.0) * 9.0) * (0.55 + 0.25 * sin(t * 2.2));
-    let fill = smoothstep(0.02, 0.0, d - 0.95 * sqrt(v.p)) * 0.55;
-    let col = vec3f(1.0, 0.78, 0.48) * (core * 0.5 + fill) + vec3f(1.0, 0.55, 0.25) * rim;
-    let halo = exp(-max(d - 1.0, 0.0) * 3.0) * 0.35;
-    return vec4f(col * v.a + vec3f(1.0, 0.6, 0.3) * halo * v.a, clamp(core * 0.8 + rim * 0.5, 0.0, 1.0) * v.a);
+    // your world: a white disc that fills with orange as findings arrive, a darker orange rim
+    let disk = smoothstep(1.0, 0.96, d);
+    let fillM = smoothstep(0.02, 0.0, d - 0.93 * sqrt(v.p));
+    var c = mix(WHITE, mix(vec3f(0.98, 0.86, 0.80), OR, 0.35 + 0.65 * (1.0 - d)), fillM);
+    let rim = smoothstep(0.05, 0.0, abs(d - 0.97)) * (0.75 + 0.25 * sin(t * 2.2));
+    c = mix(c, DEEP, rim);
+    return over(c, max(disk, rim), shadow * 1.6) * v.a;
   }
   if (v.kind > 0.5) {
-    // source hub: a ring of ticks that fills with the share of its pages read, its own hue
-    let hc = hueCol(v.y);
+    // source hub: a white disc, a ring of grey ticks that turn orange with the share of its pages read
     let disk = smoothstep(1.0, 0.95, d);
-    let body = vec3f(0.11, 0.105, 0.10) + hc * 0.10 * (1.0 - d);
-    let ring = smoothstep(0.06, 0.0, abs(d - 0.86));
+    let ring = smoothstep(0.07, 0.0, abs(d - 0.80));
     let ticks = step(0.5, fract(ang * 36.0 + t * 0.15));
-    let lit = step(ang, v.p);
-    let rc = mix(hc * 0.25, hc * 1.1, lit) * (0.7 + 0.3 * ticks);
-    var col = mix(body, rc, ring);
-    let halo = exp(-max(d - 1.0, 0.0) * 5.0) * (1.0 - disk) * 0.35;
-    return vec4f(col * disk * v.a + hc * halo * v.a, disk * v.a);
+    let rc = mix(GREY, OR, step(ang, v.p));
+    var c = mix(WHITE, rc, ring * (0.7 + 0.3 * ticks));
+    c = mix(c, vec3f(0.84, 0.84, 0.86), smoothstep(0.05, 0.0, abs(d - 0.97)));
+    return over(c, disk, shadow * 1.4) * v.a;
   }
-  // agent: a core coloured by what it found, a ring that says what it is doing
+  // agent: a core filled with orange by what it found, a ring that says what it is doing
   let st = v.s;
-  let yc = yieldCol(v.y);
+  let reading = st > 0.5 && st < 1.5;
   let coreR = 0.58;
   let core = smoothstep(coreR, coreR - 0.08, d);
-  let n = sqrt(max(0.0, 1.0 - (d / coreR) * (d / coreR)));
-  var coreCol = yc * (0.55 + 0.45 * n) + vec3f(1.0) * pow(max(0.0, dot(normalize(vec3f(v.uv / coreR, n)), normalize(vec3f(-0.4, -0.6, 0.7)))), 18.0) * 0.6;
-  if (st < 0.5) { coreCol = vec3f(0.16, 0.155, 0.15); }
-  if (st > 2.5 && st < 3.5) { coreCol = vec3f(0.22, 0.17, 0.16); }
-  let ringD = abs(d - 0.82);
-  let ringM = smoothstep(0.1, 0.03, ringD);
-  var arc = v.p;
-  var rc = vec3f(0.96, 0.76, 0.48);
-  if (st > 0.5 && st < 1.5) { // reading: a sweep that turns while the page is read
+  var coreCol = mix(vec3f(0.99, 0.90, 0.85), OR, 0.3 + 0.7 * v.y);
+  if (st < 0.5) { coreCol = vec3f(0.93, 0.93, 0.94); }
+  if (reading || st > 4.5) { coreCol = WHITE; }
+  if (st > 2.5 && st < 3.5) { coreCol = vec3f(0.95, 0.88, 0.86); }
+  if (st > 3.5 && st < 4.5) { coreCol = vec3f(0.87, 0.87, 0.89); }
+  coreCol = mix(coreCol, coreCol * 0.78, smoothstep(0.05, 0.0, abs(d - coreR + 0.05)));
+  let ringM = smoothstep(0.1, 0.03, abs(d - 0.82));
+  var rc = OR;
+  var litM = step(ang, v.p);
+  if (reading) { // a sweep that turns while the page is read
     let head = fract(t * 0.9 + v.y * 3.7);
     let tail = fract(ang - head + 1.0);
-    arc = 0.0;
-    rc = vec3f(1.0, 0.45, 0.2) * smoothstep(0.0, 0.35, 1.0 - tail) * step(1.0 - tail, 0.45);
+    litM = smoothstep(0.0, 0.35, 1.0 - tail) * step(1.0 - tail, 0.45);
+    rc = DEEP;
   }
-  if (st > 4.5) { // extracting
-    rc = vec3f(1.0, 0.62, 0.3) * (0.6 + 0.4 * sin(t * 9.0 + ang * 30.0));
-    arc = 1.0;
-  }
-  if (st > 3.5 && st < 4.5) { // recalled from memory: a dashed silver ring
-    rc = vec3f(0.74, 0.80, 0.92) * step(0.45, fract(ang * 14.0));
-    arc = 1.0;
-  }
-  if (st > 2.5 && st < 3.5) { rc = vec3f(0.48, 0.30, 0.27); arc = 1.0; }
-  if (st < 0.5) { rc = vec3f(0.32, 0.31, 0.30) * step(0.5, fract(ang * 8.0)); arc = 1.0; }
-  let lit = select(step(ang, arc), 1.0, st > 0.5 && st < 1.5);
-  let track = vec3f(0.2, 0.19, 0.18);
-  let ringCol = mix(track, rc, lit);
-  var col = mix(vec3f(0.0), coreCol, core);
-  var al = core;
-  col = col + ringCol * ringM * (1.0 - core);
-  al = max(al, ringM);
-  // glow by yield once done, a pulse while reading
-  let glowK = select(0.0, 0.25 + 0.75 * v.y, st > 1.5 && st < 2.5) + select(0.0, 0.35, st > 0.5 && st < 1.5) + select(0.0, 0.18, st > 3.5 && st < 4.5);
-  let halo = exp(-max(d - 0.9, 0.0) * 4.5) * step(0.9, d) * glowK;
-  let hcol = select(yc, vec3f(0.7, 0.78, 0.95), st > 3.5 && st < 4.5);
-  return vec4f((col * al + hcol * halo * 0.8) * v.a, al * v.a);
+  if (st > 4.5) { litM = 0.6 + 0.4 * sin(t * 9.0 + ang * 30.0); }
+  if (st > 3.5 && st < 4.5) { rc = vec3f(0.55, 0.55, 0.60); litM = step(0.45, fract(ang * 14.0)); }
+  if (st > 2.5 && st < 3.5) { rc = vec3f(0.69, 0.33, 0.29); litM = 1.0; }
+  if (st < 0.5) { rc = vec3f(0.72, 0.72, 0.75); litM = step(0.5, fract(ang * 8.0)); }
+  let ringCol = mix(vec3f(0.88, 0.88, 0.90), rc, litM);
+  let al = max(core, ringM);
+  let col = (coreCol * core + ringCol * ringM * (1.0 - core)) / max(al, 0.0001);
+  let sh = exp(-max(d - 0.9, 0.0) * 8.0) * step(0.9, d) * 0.08;
+  return over(col, al, sh) * v.a;
 }
 `;
 
@@ -140,73 +128,69 @@ precision highp float;
 in vec2 uv; in float vkind; in float vp; in float vy; in float vs; in float va;
 uniform float time;
 out vec4 o;
-vec3 yieldCol(float y) {
-  if (y <= 0.001) return vec3(0.42, 0.41, 0.40);
-  vec3 c1 = vec3(0.93, 0.70, 0.42); vec3 c2 = vec3(1.0, 0.46, 0.20); vec3 c3 = vec3(1.0, 0.94, 0.80);
-  if (y < 0.45) return mix(c1 * 0.75, c1, y / 0.45);
-  if (y < 0.8) return mix(c1, c2, (y - 0.45) / 0.35);
-  return mix(c2, c3, (y - 0.8) / 0.2);
-}
-vec3 hueCol(float h) { return 0.55 + 0.4 * cos(6.2831 * (h * 0.85 + vec3(0.0, 0.33, 0.67) + 0.08)); }
+const vec3 OR = vec3(0.831, 0.333, 0.165);
+const vec3 DEEP = vec3(0.60, 0.21, 0.07);
+const vec3 GREY = vec3(0.80, 0.80, 0.82);
+const vec3 WHITE = vec3(1.0);
+const vec3 SHADOW = vec3(0.08, 0.08, 0.12);
+vec4 over(vec3 c, float a, float sh) { float s = sh * (1.0 - a); return vec4(c * a + SHADOW * s, a + s); }
 void main() {
   float d = length(uv);
   float ang = atan(uv.x, -uv.y) / 6.2831 + 0.5;
   float t = time;
+  float shadow = exp(-max(d - 1.0, 0.0) * 7.0) * step(1.0, d) * 0.10;
   if (vkind > 1.5 && vkind < 2.5) {
-    float g = exp(-d * d * 3.2) * va;
-    vec3 col = mix(vec3(0.62, 0.76, 1.0), vec3(1.0, 0.78, 0.46), vy);
-    o = vec4(col * g * 1.3, 0.0); return;
+    float g = exp(-d * d * 3.2);
+    float inner = exp(-d * d * 12.0);
+    vec3 c = mix(mix(vec3(0.62, 0.62, 0.66), OR, vy), mix(vec3(0.42, 0.42, 0.46), DEEP, vy), inner);
+    float a = clamp(g * 0.9, 0.0, 1.0) * va;
+    o = vec4(c * a, a); return;
   }
   if (vkind > 2.5) {
-    float core = smoothstep(1.0, 0.0, d);
-    float rim = exp(-abs(d - 1.0) * 9.0) * (0.55 + 0.25 * sin(t * 2.2));
-    float fill = smoothstep(0.02, 0.0, d - 0.95 * sqrt(vp)) * 0.55;
-    vec3 col = vec3(1.0, 0.78, 0.48) * (core * 0.5 + fill) + vec3(1.0, 0.55, 0.25) * rim;
-    float halo = exp(-max(d - 1.0, 0.0) * 3.0) * 0.35;
-    o = vec4(col * va + vec3(1.0, 0.6, 0.3) * halo * va, clamp(core * 0.8 + rim * 0.5, 0.0, 1.0) * va); return;
+    float disk = smoothstep(1.0, 0.96, d);
+    float fillM = smoothstep(0.02, 0.0, d - 0.93 * sqrt(vp));
+    vec3 c = mix(WHITE, mix(vec3(0.98, 0.86, 0.80), OR, 0.35 + 0.65 * (1.0 - d)), fillM);
+    float rim = smoothstep(0.05, 0.0, abs(d - 0.97)) * (0.75 + 0.25 * sin(t * 2.2));
+    c = mix(c, DEEP, rim);
+    o = over(c, max(disk, rim), shadow * 1.6) * va; return;
   }
   if (vkind > 0.5) {
-    vec3 hc = hueCol(vy);
     float disk = smoothstep(1.0, 0.95, d);
-    vec3 body = vec3(0.11, 0.105, 0.10) + hc * 0.10 * (1.0 - d);
-    float ring = smoothstep(0.06, 0.0, abs(d - 0.86));
+    float ring = smoothstep(0.07, 0.0, abs(d - 0.80));
     float ticks = step(0.5, fract(ang * 36.0 + t * 0.15));
-    float lit = step(ang, vp);
-    vec3 rc = mix(hc * 0.25, hc * 1.1, lit) * (0.7 + 0.3 * ticks);
-    vec3 col = mix(body, rc, ring);
-    float halo = exp(-max(d - 1.0, 0.0) * 5.0) * (1.0 - disk) * 0.35;
-    o = vec4(col * disk * va + hc * halo * va, disk * va); return;
+    vec3 rc = mix(GREY, OR, step(ang, vp));
+    vec3 c = mix(WHITE, rc, ring * (0.7 + 0.3 * ticks));
+    c = mix(c, vec3(0.84, 0.84, 0.86), smoothstep(0.05, 0.0, abs(d - 0.97)));
+    o = over(c, disk, shadow * 1.4) * va; return;
   }
   float st = vs;
-  vec3 yc = yieldCol(vy);
+  bool reading = st > 0.5 && st < 1.5;
   float coreR = 0.58;
   float core = smoothstep(coreR, coreR - 0.08, d);
-  float n = sqrt(max(0.0, 1.0 - (d / coreR) * (d / coreR)));
-  vec3 coreCol = yc * (0.55 + 0.45 * n) + vec3(1.0) * pow(max(0.0, dot(normalize(vec3(uv / coreR, n)), normalize(vec3(-0.4, -0.6, 0.7)))), 18.0) * 0.6;
-  if (st < 0.5) coreCol = vec3(0.16, 0.155, 0.15);
-  if (st > 2.5 && st < 3.5) coreCol = vec3(0.22, 0.17, 0.16);
+  vec3 coreCol = mix(vec3(0.99, 0.90, 0.85), OR, 0.3 + 0.7 * vy);
+  if (st < 0.5) coreCol = vec3(0.93, 0.93, 0.94);
+  if (reading || st > 4.5) coreCol = WHITE;
+  if (st > 2.5 && st < 3.5) coreCol = vec3(0.95, 0.88, 0.86);
+  if (st > 3.5 && st < 4.5) coreCol = vec3(0.87, 0.87, 0.89);
+  coreCol = mix(coreCol, coreCol * 0.78, smoothstep(0.05, 0.0, abs(d - coreR + 0.05)));
   float ringM = smoothstep(0.1, 0.03, abs(d - 0.82));
-  float arc = vp;
-  vec3 rc = vec3(0.96, 0.76, 0.48);
-  bool reading = st > 0.5 && st < 1.5;
+  vec3 rc = OR;
+  float litM = step(ang, vp);
   if (reading) {
     float head = fract(t * 0.9 + vy * 3.7);
     float tail = fract(ang - head + 1.0);
-    arc = 0.0;
-    rc = vec3(1.0, 0.45, 0.2) * smoothstep(0.0, 0.35, 1.0 - tail) * step(1.0 - tail, 0.45);
+    litM = smoothstep(0.0, 0.35, 1.0 - tail) * step(1.0 - tail, 0.45);
+    rc = DEEP;
   }
-  if (st > 4.5) { rc = vec3(1.0, 0.62, 0.3) * (0.6 + 0.4 * sin(t * 9.0 + ang * 30.0)); arc = 1.0; }
-  if (st > 3.5 && st < 4.5) { rc = vec3(0.74, 0.80, 0.92) * step(0.45, fract(ang * 14.0)); arc = 1.0; }
-  if (st > 2.5 && st < 3.5) { rc = vec3(0.48, 0.30, 0.27); arc = 1.0; }
-  if (st < 0.5) { rc = vec3(0.32, 0.31, 0.30) * step(0.5, fract(ang * 8.0)); arc = 1.0; }
-  float lit = reading ? 1.0 : step(ang, arc);
-  vec3 ringCol = mix(vec3(0.2, 0.19, 0.18), rc, lit);
-  vec3 col = coreCol * core + ringCol * ringM * (1.0 - core);
+  if (st > 4.5) litM = 0.6 + 0.4 * sin(t * 9.0 + ang * 30.0);
+  if (st > 3.5 && st < 4.5) { rc = vec3(0.55, 0.55, 0.60); litM = step(0.45, fract(ang * 14.0)); }
+  if (st > 2.5 && st < 3.5) { rc = vec3(0.69, 0.33, 0.29); litM = 1.0; }
+  if (st < 0.5) { rc = vec3(0.72, 0.72, 0.75); litM = step(0.5, fract(ang * 8.0)); }
+  vec3 ringCol = mix(vec3(0.88, 0.88, 0.90), rc, litM);
   float al = max(core, ringM);
-  float glowK = ((st > 1.5 && st < 2.5) ? 0.25 + 0.75 * vy : 0.0) + (reading ? 0.35 : 0.0) + ((st > 3.5 && st < 4.5) ? 0.18 : 0.0);
-  float halo = exp(-max(d - 0.9, 0.0) * 4.5) * step(0.9, d) * glowK;
-  vec3 hcol = (st > 3.5 && st < 4.5) ? vec3(0.7, 0.78, 0.95) : yc;
-  o = vec4((col * al + hcol * halo * 0.8) * va, al * va);
+  vec3 col = (coreCol * core + ringCol * ringM * (1.0 - core)) / max(al, 0.0001);
+  float sh = exp(-max(d - 0.9, 0.0) * 8.0) * step(0.9, d) * 0.08;
+  o = over(col, al, sh) * va;
 }`;
 
 type Gpu = { requestAdapter(): Promise<{ requestDevice(): Promise<any> } | null>; getPreferredCanvasFormat(): string }; // eslint-disable-line @typescript-eslint/no-explicit-any
