@@ -322,7 +322,7 @@ export const useRooms = create<RoomsState>((set, get) => {
       const s = get();
       const id = answerId++;
       const a: Answer = { id, query, chips: s.chips, at: clock.now, steps: [], blocks: blocks ?? null, followUps: [], status: blocks ? 'done' : 'thinking' };
-      set({ answers: [a, ...get().answers].slice(0, 4), chips: [] });
+      set({ answers: [a, ...get().answers].slice(0, 4), chips: [], selected: null });
       if (blocks) return;
       const patch = (f: (x: Answer) => Partial<Answer>) => set({ answers: get().answers.map((x) => (x.id === id ? { ...x, ...f(x) } : x)) });
       const step = (st: Step) => {
