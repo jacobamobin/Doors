@@ -12,8 +12,8 @@ const args: DraftArgs = {
 describe('draft roles', () => {
   it('rejects a greeting to the target and a blurb that pairs the wrong person with a project', () => {
     expect(roleProblem(args, 'Hey Isabella, it\'s Jacob. Could you introduce me to someone there?', 'x')).toMatch(/greeting/);
-    const body = 'Hey Aathithya, it\'s Jacob. Could you introduce me to Isabella Zhong at Hack the Valley X? You two built JustAStartUp.';
-    expect(roleProblem(args, body, 'Jacob Mobin built Bin Buddy with Isabella Zhong.')).toMatch(/wrong person/);
+    const body = 'Hey Aathithya, it\'s Jacob. Could you introduce me to Isabella Zhong at Hack the Valley X? You two built JustAStartUp. You and I built Bin Buddy.';
+    expect(roleProblem(args, body, 'Jacob Mobin built Bin Buddy with Isabella Zhong and wants to hear about Hack the Valley X.')).toMatch(/wrong person/);
     expect(roleProblem(args, body, 'Jacob Mobin wants to meet Isabella Zhong at Hack the Valley X.')).toBeNull();
   });
   it('falls back to the template when the model mixes up roles', async () => {
