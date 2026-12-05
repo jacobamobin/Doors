@@ -113,8 +113,26 @@ export function CityCard() {
       ))}
     </>
   );
+  const where = [e.placeName, e.area].filter(Boolean).join(' · ');
+  const hosts = e.hosts.length > 0 && <>{e.hosts.map((h, i) => <span key={h.name + i}>{i ? ', ' : ''}{h.url ? <a href={h.url} target="_blank" rel="noreferrer">{h.name}</a> : h.name}</span>)}</>;
+  const desc = typeof e.description === 'string' ? e.description.trim() : '';
+  // the same first tab as a room's card: what, when, where, who hosts, who is going
+  const overview = (
+    <>
+      <dl className="cc-ov">
+        <dt>When</dt><dd>{fmtWhen(e)}</dd>
+        {where && <><dt>Where</dt><dd>{where}</dd></>}
+        {hosts && <><dt>Hosts</dt><dd>{hosts}</dd></>}
+        {e.attendeeCount != null && <><dt>{e.countLabel === 'registered' ? 'Registered' : 'Going'}</dt><dd>{e.attendeeCount.toLocaleString('en-CA')}{e.mine ? ' · you too' : ''}</dd></>}
+        {e.tags.length > 0 && <><dt>Tags</dt><dd className="cc-tags">{e.tags.slice(0, 6).map((t) => <span key={t} className="tag">{t}</span>)}</dd></>}
+      </dl>
+      {desc && <p className="cc-desc">{desc}</p>}
+      {!going && <AttendeesSection eventId={e.id} attendeeCount={e.attendeeCount} />}
+      {venue}
+    </>
+  );
   const tabs: CardTab[] = rich ? [] : [
-    ...(venue || !going ? [{ key: 'overview', label: 'Overview', body: <>{!going && <AttendeesSection eventId={e.id} attendeeCount={e.attendeeCount} />}{venue}</> }] : []),
+    { key: 'overview', label: 'Overview', body: overview },
     ...(going ? [{ key: 'people', label: 'People', n: e.attendeeCount, body: <AttendeesSection eventId={e.id} attendeeCount={e.attendeeCount} /> }] : []),
     ...(e.postCount > 0 ? [{ key: 'posts', label: 'Posts', n: e.postCount, body: <PostsSection eventId={e.id} count={e.postCount} cover={e.coverUrl ?? null} filter /> }] : []),
   ];
@@ -128,12 +146,17 @@ export function CityCard() {
       <div className="kicker">{KIND[kindOf(e)]} · {upcoming ? 'Coming up' : 'Past'}{e.mineLabel ? ` · ${e.mineLabel}` : e.mine ? ' · You were there' : ''}</div>
       <div className="title">{e.name}</div>
       <div className="sub">{fmtWhen(e)}</div>
-      {(e.placeName || e.area) && <div className="sub">{[e.placeName, e.area].filter(Boolean).join(' · ')}</div>}
-      <div className="cc-facts">
-        {e.hosts.length > 0 && <span>Hosted by {e.hosts.map((h, i) => <span key={h.name + i}>{i ? ', ' : ''}{h.url ? <a href={h.url} target="_blank" rel="noreferrer">{h.name}</a> : h.name}</span>)}</span>}
-        {e.attendeeCount != null && <span>{e.attendeeCount.toLocaleString('en-CA')} {e.countLabel ?? 'going'}</span>}
-      </div>
-      {e.tags.length > 0 && <div className="cc-tags">{e.tags.slice(0, 6).map((t) => <span key={t} className="tag">{t}</span>)}</div>}
+      {where && <div className="sub">{where}</div>}
+      {/* the hackathon tabs have no room for these: the head keeps them; otherwise Overview holds them */}
+      {rich && (
+        <>
+          <div className="cc-facts">
+            {hosts && <span>Hosted by {hosts}</span>}
+            {e.attendeeCount != null && <span>{e.attendeeCount.toLocaleString('en-CA')} {e.countLabel ?? 'going'}</span>}
+          </div>
+          {e.tags.length > 0 && <div className="cc-tags">{e.tags.slice(0, 6).map((t) => <span key={t} className="tag">{t}</span>)}</div>}
+        </>
+      )}
       <div className="cc-acts">
         <WhoButton e={e} inGraph={inGraph} onAsk={() => { openEvent(null); ask(`Who can get me into ${e.name}?`); }} />
         <AddButton e={e} inGraph={inGraph} />

@@ -64,10 +64,10 @@ export function hasDetails(e: CityEvent) {
   return (e.projectCount ?? 0) > 0 || (e.judgeCount ?? 0) > 0;
 }
 
-function PersonChip({ p, sub }: { p: { personId: string | null; name: string }; sub?: string | null }) {
+function PersonChip({ p, sub, role, at }: { p: { personId: string | null; name: string }; sub?: string | null; role?: string | null; at?: string | null }) {
   const inGraph = useRooms((s) => !!p.personId && !!s.graph?.people[p.personId]);
   return (
-    <button className={`hk-person ${inGraph ? 'in' : ''}`} onClick={() => openPerson(p)} title={inGraph ? 'Show on the map' : `Ask about ${p.name}`}>
+    <button className={`hk-person ${inGraph ? 'in' : ''}`} onClick={() => openPerson({ ...p, role: role ?? sub ?? null, at: at ?? null })} title={inGraph ? 'Show on the map' : `About ${p.name}`}>
       <b>{p.name}</b>{sub && <small>{sub}</small>}
     </button>
   );
@@ -168,13 +168,13 @@ export function HackathonSection({ e, lead }: { e: HackathonRef | CityEvent; lea
             {d.judges.length > 0 && (
               <>
                 <div className="sect">Judges · {d.judges.length}</div>
-                <div className="hk-people">{d.judges.map((j, i) => <PersonChip key={(j.personId ?? j.name) + i} p={j} sub={j.title} />)}</div>
+                <div className="hk-people">{d.judges.map((j, i) => <PersonChip key={(j.personId ?? j.name) + i} p={j} sub={j.title} role={j.title ? `Judge · ${j.title}` : 'Judge'} at={d.event?.name} />)}</div>
               </>
             )}
             {builders.length > 0 && (
               <>
                 <div className="sect">Builders · {d.stats.people.toLocaleString('en-CA')}</div>
-                <div className="hk-people">{builders.slice(0, 60).map((b) => <PersonChip key={b.personId} p={b} sub={b.n > 1 ? `${b.n} projects` : null} />)}</div>
+                <div className="hk-people">{builders.slice(0, 60).map((b) => <PersonChip key={b.personId} p={b} sub={b.n > 1 ? `${b.n} projects` : null} role={`Built ${b.n} project${b.n === 1 ? '' : 's'} here`} at={d.event?.name} />)}</div>
               </>
             )}
             <AttendeesSection eventId={e.id} attendeeCount={e.attendeeCount} />

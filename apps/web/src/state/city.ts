@@ -35,6 +35,8 @@ export interface CityEvent {
   /** where it is when not in Toronto (e.g. "Waterloo"); null in the city */
   area?: string | null;
   hackathon?: boolean;
+  /** the listing's own words, when the API sends them */
+  description?: string | null;
   /** a hackathon's Devpost projects and judges, when the ingest has them (details: /api/events/:id/details) */
   projectCount?: number;
   judgeCount?: number;

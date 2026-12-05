@@ -90,7 +90,7 @@ export function ConnectionCard() {
         <div className="who-hd" style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
           <Avatar name={p.name} photoUrl={p.photoUrl} size={52} refNode={n} kind={n.id === g.meId ? 'me' : data.known.has(n.id) ? 'known' : undefined} />
           <div style={{ minWidth: 0, flex: 1 }}>
-            <div className="kicker who-k"><span>{n.id === g.meId ? 'You' : data.known.has(n.id) ? 'In your rooms' : p.publicRole ? p.publicRole : 'Via your network'}</span><LinkIcons p={p} /></div>
+            <div className="kicker who-k"><span>{n.id === g.meId ? 'You' : data.known.has(n.id) ? 'In your rooms' : p.publicRole && !metaLine(p).includes(p.publicRole) ? p.publicRole : 'Via your network'}</span><LinkIcons p={p} /></div>
             <div className="title">{p.name}</div>
             {metaLine(p) && <div className="sub one" title={metaLine(p)}>{metaLine(p)}</div>}
             {n.id !== g.meId && shared.length > 0 && (

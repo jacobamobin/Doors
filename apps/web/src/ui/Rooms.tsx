@@ -10,6 +10,7 @@ import { Scrubber } from './Scrubber';
 import { AgentPanel, SourcesPanel } from './Panels';
 import { AskBar } from './AskBar';
 import { ConnectionCard } from './ConnectionCard';
+import { PersonPeek } from './PersonPeek';
 import { AnswerPanel } from './AnswerPanel';
 import { HereNow } from './HereNow';
 import { world } from '@/world/instance';
@@ -211,6 +212,7 @@ export function Rooms() {
         <AgentPanel />
         <SourcesPanel />
         <ConnectionCard />
+        <PersonPeek />
         <AnswerPanel />
         <AskBar />
         <ViewToggle />
