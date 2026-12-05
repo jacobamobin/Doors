@@ -776,7 +776,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       pts.push(new THREE.Vector3(p.x / 2, Math.min(260, 16 + span * 0.32) * 0.75, p.z / 2));
     }
     if (pts.length < 2) return flyHome();
-    fit(pts, insets(rightPx), { heading: HOME_HEADING, tilt: 0.84, k, minD: 900, maxD: 4600 });
+    fit(pts, insets(rightPx), { heading: HOME_HEADING, tilt: 0.84, k, minD: 1500, maxD: 4600 }); // never closer than a few blocks
   }
 
   function flyHome(dimmedToo = false, right = 0) {

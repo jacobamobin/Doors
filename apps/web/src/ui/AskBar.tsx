@@ -43,8 +43,13 @@ function demoQuestions(g: Graph | null): string[] {
   const ix = indexGraph(g);
   const known = knows(g, ix);
   // someone a teammate built with whom you have not met (else anyone you have not met): the intro question
+  // (a real built-together edge from someone you know, so the answer always has a route to show)
   let far: string | null = null;
-  for (const k of known) for (const m of ix.mates.get(k)?.keys() ?? []) if (!far && m !== g.meId && !known.has(m) && g.people[m]) far = g.people[m].name;
+  for (const e of g.edges) {
+    if (far || e.kind !== 'teammate') continue;
+    const [a, b] = known.has(e.src.id) ? [e.src.id, e.dst.id] : known.has(e.dst.id) ? [e.dst.id, e.src.id] : [null, null];
+    if (a && b && b !== g.meId && !known.has(b) && g.people[b]) far = g.people[b].name;
+  }
   if (!far) far = Object.values(g.people).find((p) => p.id !== g.meId && !known.has(p.id))?.name ?? null;
   // the venue of your latest room, and the place with the most public ties
   const mine = [...(ix.attended.get(g.meId) ?? [])].map((id) => g.events[id]).filter(Boolean).sort((a, b) => (b.startsAt ?? '').localeCompare(a.startsAt ?? ''));
@@ -125,7 +130,9 @@ export function AskBar() {
   useEffect(() => {
     if (!isDemo()) return;
     const k = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.metaKey || e.ctrlKey || e.altKey) return;
+      // the ask bar keeps focus after an answer, so an empty ask bar takes the keys too
+      const typing = (e.target instanceof HTMLInputElement && !(e.target === inputRef.current && !e.target.value)) || e.target instanceof HTMLTextAreaElement;
+      if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
       const n = Number(e.key);
       if (!(n >= 1 && n <= 6) || useRooms.getState().phase !== 'ready') return;
       const q = demoQuestions(useRooms.getState().graph)[n - 1];
