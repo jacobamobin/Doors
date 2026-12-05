@@ -59,7 +59,7 @@ function useBuildStats() {
   }, [evs, graph, revealed, revealed.size]);
   // the server's totals (the fixture sends none); never below what is already on screen
   return totals
-    ? { pages: Math.max(local.pages, totals.pagesRead), sites: Math.max(local.sites, totals.sourcesSearched), people: Math.max(local.people, totals.peopleFound - 1 /* the server counts you */), events: Math.max(local.events, totals.eventsFound), links: Math.max(local.links, totals.linksFound) }
+    ? { pages: Math.max(local.pages, totals.pagesRead), sites: Math.max(local.sites, totals.sourcesSearched), people: Math.max(local.people, totals.peopleFound), events: Math.max(local.events, totals.eventsFound), links: Math.max(local.links, totals.linksFound) }
     : local;
 }
 

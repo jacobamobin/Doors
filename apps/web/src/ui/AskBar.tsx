@@ -41,17 +41,23 @@ function demoQuestions(g: Graph | null): string[] {
   const base = suggestFrom(g);
   const ix = indexGraph(g);
   const known = knows(g, ix);
-  // someone a teammate built with, whom you have not met: the intro question
+  // someone a teammate built with whom you have not met (else anyone you have not met): the intro question
   let far: string | null = null;
   for (const k of known) for (const m of ix.mates.get(k)?.keys() ?? []) if (!far && m !== g.meId && !known.has(m) && g.people[m]) far = g.people[m].name;
-  const pl = Object.values(g.places).find((p) => !/company|office|startup|employer/i.test(p.kind));
+  if (!far) far = Object.values(g.people).find((p) => p.id !== g.meId && !known.has(p.id))?.name ?? null;
+  // the venue of your latest room, and the place with the most public ties
+  const mine = [...(ix.attended.get(g.meId) ?? [])].map((id) => g.events[id]).filter(Boolean).sort((a, b) => (b.startsAt ?? '').localeCompare(a.startsAt ?? ''));
+  const venue = mine.map((e) => (e.placeId ? g.places[e.placeId] : null)).find((p) => p && p.name.length <= 40) ?? null;
+  const company = Object.values(g.places).find((p) => /company|office|startup|employer/i.test(p.kind));
+  const door = base.find((q) => /hired at|get me into/.test(q)) ?? (company ? `Who can get me hired at ${company.name}?` : venue ? `Who can get me into ${venue.name}?` : 'Who do I know near here?');
+  const two = [...known].filter((id) => g.people[id]).slice(0, 2);
   const all = [
     base[0] ?? 'Who should I team with?',
-    base.find((q) => /hired at|get me into/.test(q)) ?? 'Who can get me hired at Shopify?',
+    door,
     'Who have I built the most with?',
     far ? `How do I get introduced to ${far}?` : 'Who should I meet next?',
     "What's coming up?",
-    pl ? `Who can get me into ${pl.name}?` : 'Who do I know near here?',
+    two.length === 2 ? `How do ${g.people[two[0]].name.split(' ')[0]} and ${g.people[two[1]].name.split(' ')[0]} connect?` : 'Who do I know near here?',
   ];
   return all;
 }
