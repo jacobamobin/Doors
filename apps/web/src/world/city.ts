@@ -12,7 +12,7 @@
 import * as THREE from 'three/webgpu';
 import { smoothstep, uniform, uv } from 'three/tsl';
 import type { CityEvent } from '@/state/city';
-import { CITY_REACH, dry, placeLatLng, type Spot } from './layout';
+import { dry, inGta, placeLatLng, type Spot } from './layout';
 import { distanceM, toLocal, type LatLng } from './projection';
 
 export interface CityCluster {
@@ -21,8 +21,10 @@ export interface CityCluster {
   spot: Spot;
   /** eased ground position */
   px: number; pz: number;
-  /** true distance from the user, metres; beyond CITY_REACH the venue is an edge chip */
+  /** true distance from the user, metres */
   dist: number;
+  /** outside the Greater Toronto Area: in the city view an edge chip, not a bead */
+  out: boolean;
   /** true bearing from the user: atan2(z, x) on the ground */
   bearing: number;
   events: CityEvent[];
@@ -173,7 +175,7 @@ export class CityLayer {
         const spot = dry(placeLatLng(origin, ll), wet);
         const l = toLocal(origin, ll);
         c = {
-          key, ll, spot, px: prev?.px ?? spot.x, pz: prev?.pz ?? spot.z, dist: Math.hypot(l.x, l.z), bearing: Math.atan2(l.z, l.x),
+          key, ll, spot, px: prev?.px ?? spot.x, pz: prev?.pz ?? spot.z, dist: Math.hypot(l.x, l.z), out: !inGta(ll), bearing: Math.atan2(l.z, l.x),
           events: [], shown: [], upcoming: false, mine: false, sx: 0, sy: 0, sr: 0, depth: 0, onScreen: false,
           rep: prev?.rep ?? false, gn: prev?.gn ?? 0, gv: prev?.gv ?? 0, a: prev?.a ?? 0, ta: 0,
         };
@@ -205,7 +207,7 @@ export class CityLayer {
   /** Points the city view should hold in frame: every venue inside the visible city. */
   framePoints(): THREE.Vector3[] {
     const out: THREE.Vector3[] = [];
-    for (const c of this.clusters) if (c.shown.length && (!this.wide || c.dist <= CITY_REACH)) out.push(new THREE.Vector3(c.spot.x, 0, c.spot.z));
+    for (const c of this.clusters) if (c.shown.length && (!this.wide || !c.out)) out.push(new THREE.Vector3(c.spot.x, 0, c.spot.z));
     return out;
   }
 
@@ -220,7 +222,7 @@ export class CityLayer {
     for (const c of this.clusters) {
       c.a += (c.ta - c.a) * Math.min(1, dt * 6);
       c.px += (c.spot.x - c.px) * ease; c.pz += (c.spot.z - c.pz) * ease;
-      if (c.a < 0.02 || (this.wide && c.dist > CITY_REACH)) continue;
+      if (c.a < 0.02 || (this.wide && c.out)) continue;
       const k = c.shown.length;
       const u = 1 / pxPerUnit(camPos.distanceTo(this.v.set(c.px, 0, c.pz)));
       const g = GLOW_PX(k) * u * c.a;
@@ -270,7 +272,7 @@ export class CityLayer {
     for (const c of this.clusters) {
       c.onScreen = false;
       c.rep = false;
-      if (c.a < 0.3 || !c.shown.length || (this.wide && c.dist > CITY_REACH)) continue;
+      if (c.a < 0.3 || !c.shown.length || (this.wide && c.out)) continue;
       const depth = camPos.distanceTo(this.v.set(c.px, 0, c.pz));
       const u = pxPerUnit(depth);
       const p = project(this.v.set(c.px, LIFT_PX / u, c.pz));
@@ -323,7 +325,7 @@ export class CityLayer {
       const dirs = new Map<number, { n: number; best: CityCluster; next: CityEvent | null }>();
       const now = Date.now();
       for (const c of this.clusters) {
-        if (c.dist <= CITY_REACH || !c.shown.length || c.a < 0.3) continue;
+        if (!c.out || !c.shown.length || c.a < 0.3) continue;
         const s = ((Math.round(c.bearing / (Math.PI / 4)) % 8) + 8) % 8;
         const d = dirs.get(s) ?? { n: 0, best: c, next: null };
         d.n += c.shown.length;

@@ -17,12 +17,13 @@ import { PeopleLayer, type PersonSprite } from './people';
 import { Particles } from './particles';
 import { Arcs, type ArcSpec } from './arcs';
 import { CameraRig } from './camera';
-import { arcSlot, dry, eventSpots, ringSlot, placeLatLng, setCityView, type Spot } from './layout';
-import { STAN_HQ, toLatLng, distanceM, type LatLng } from './projection';
+import { arcSlot, dry, eventSpots, GTA, ringSlot, placeLatLng, setCityView, type Spot } from './layout';
+import { STAN_HQ, toLatLng, toLocal, distanceM, type LatLng } from './projection';
 import { clearRenderer, setRenderer, startLoop } from './loop';
 import { clearWorld, setWorld, type WorldApi } from './instance';
 import { NetworkLayout } from './network';
 import { CityLayer } from './city';
+import { GtaMap } from './gta';
 import { useCity, type CityEvent } from '@/state/city';
 
 const EXTENT = 1600;
@@ -147,6 +148,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
 
   /* ---------- the city layer (opt-in): every Toronto tech event as a quiet bead ---------- */
   const cityLayer = new CityLayer(scene, dom.labels);
+  /** the GTA under the city view: lake, freeways, town names */
+  const gta = new GtaMap(scene, dom.labels, EXTENT * 0.95);
   cityLayer.onOpen = (e) => { useCity.getState().openEvent(e); api.flyToCity(e.id); };
   cityLayer.onHover = (k) => useCity.getState().hover(k);
   let cityDirty = true;
@@ -855,6 +858,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     cityLayer.wide = on;
     const g = rooms().graph;
     if (on) {
+      gta.load(origin);
       homeShot = rig.destination();
       homeSpots.clear(); homeAnchors.clear();
       for (const [id, m] of markers) homeSpots.set(id, m.spot);
@@ -886,10 +890,11 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   function frameCity() {
     if (layoutDirty) relayout();
     if (cityDirty) syncCity();
-    const pts = [new THREE.Vector3(0, PERSON_Y, 0), ...cityLayer.framePoints()];
-    for (const m of markers.values()) if (m.ta >= 0.5 && m.kind === 'event') pts.push(new THREE.Vector3(m.spot.x, 0, m.spot.z));
+    // the whole GTA, north up: Burlington to Oshawa, the lake shore to Newmarket
+    const pts = [[GTA.s + 0.06, GTA.w + 0.12], [GTA.s + 0.06, GTA.e - 0.12], [GTA.n - 0.22, GTA.w + 0.12], [GTA.n - 0.22, GTA.e - 0.12]]
+      .map(([lat, lng]) => { const l = toLocal(origin, { lat, lng }); return new THREE.Vector3(l.x, 0, l.z); });
     // one eased move of about a second and a half, then the camera holds still until the user acts
-    fit(pts, insets(), { heading: HOME_HEADING, tilt: 0.72, minD: 1800, maxD: 11000, dur: 1.4 });
+    fit(pts, insets(), { heading: 0, tilt: 0.5, minD: 1800, maxD: 220000, dur: 1.4 });
   }
 
   function flyHome(dimmedToo = false, right = 0) {
@@ -1154,12 +1159,19 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     }
     youRing.scale.setScalar(30 + Math.sin(now * 1.8) * 2);
     // the network view stands further back: keep its faces out of the haze
-    { const f = scene.fog as THREE.Fog; f.near = netOn ? 9000 : cityView ? 9000 : 3200; f.far = netOn ? 16000 : cityView ? 20000 : 9000; }
+    {
+      // the city view runs from the whole GTA down to a block: haze and the depth range follow the camera
+      const d = rig.current().distance;
+      const f = scene.fog as THREE.Fog;
+      f.near = netOn ? 9000 : cityView ? Math.max(9000, d * 1.6) : 3200; f.far = netOn ? 16000 : cityView ? Math.max(20000, d * 4) : 9000;
+      const near = cityView ? Math.max(4, d / 60) : 4, far = cityView ? Math.max(24000, d * 6) : 24000;
+      if (camera.near !== near || camera.far !== far) { camera.near = near; camera.far = far; camera.updateProjectionMatrix(); }
+    }
     // the Toronto layer holds still: a drifting city makes every badge and chip swim
     { const ph = rooms().phase; rig.drift = ph === 'enter' || ph === 'candidates' ? 0.035 : ph === 'building' ? 0.012 : ph === 'ready' && !rooms().selected && !rooms().highlight && rooms().view === 'map' && !useCity.getState().on ? 0.008 : 0; }
     // the city view may stand further back; on the way home the limit follows the camera down
-    ground.scale.setScalar(cityView ? 4 : 1); // the plane's edge would show from the city view's height
-    rig.controls.maxDistance = cityView ? 12000 : Math.max(7000, Math.min(12000, rig.current().distance + 1));
+    ground.scale.setScalar(cityView ? 60 : 1); // the plane's edge would show from the city view's height
+    rig.controls.maxDistance = cityView ? 240000 : Math.max(7000, Math.min(240000, rig.current().distance + 1));
     { const ph = rooms().phase; const want = ph === 'building' ? 1 : ph === 'candidates' ? 0.55 : 0; scan.value += (want - scan.value) * Math.min(1, dt * 1.5); }
     cityFade.value += ((rooms().view === 'network' ? 1 : 0) - cityFade.value) * Math.min(1, dt * 3);
     if (cityDirty) syncCity();
@@ -1168,6 +1180,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     // wait for the event list so the view frames once, not again when the venues arrive
     { const cs = useCity.getState().status; setView(cityOn && rooms().phase === 'ready' && !netOn && (cs === 'ready' || cs === 'error')); }
     cityLayer.tick(dt, camera.position, (d) => H / (fov() * Math.max(1, d)));
+    gta.tick(cityView && !netOn, dt);
     rig.update(dt);
     if (rig.flying) arcs.hideTip();
   });
@@ -1283,6 +1296,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         c.m.label.style.opacity = String(Math.min(1, c.m.alpha));
       } else { c.m.label.style.opacity = '0'; c.m.lr = null; }
     }
+    gta.draw(project, rig.current().distance, chrome, placed, TOP);
     cityLayer.draw(project, (d) => H / (fov() * Math.max(1, d)), chrome, placed, camera.position, TOP);
     if (tagFor) {
       const p = sprites.get(tagFor);
@@ -1359,6 +1373,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     dispose() {
       unsub(); unsubCity(); unTick(); ro.disconnect();
       cityLayer.dispose();
+      gta.dispose();
       host.removeEventListener('pointerdown', onDown, { capture: true });
       host.removeEventListener('pointermove', onMove);
       host.removeEventListener('pointerleave', onLeave);
