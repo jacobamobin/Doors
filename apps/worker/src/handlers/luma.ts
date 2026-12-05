@@ -1,4 +1,4 @@
-import { addEdge, fetchPage, parseLumaEvent, upsertEvent, upsertPerson, upsertPlace, type Handler, type JobSpec, type NodeRef } from '@rooms/core';
+import { sql, addEdge, fetchPage, parseLumaEvent, upsertEvent, upsertPerson, upsertPlace, type Handler, type JobSpec, type NodeRef } from '@rooms/core';
 
 /** Luma pages that are the same event as a Devpost hackathon page (Luma does not link the subdomain). */
 const DEVPOST_FOR_LUMA: Record<string, string> = { hackaistan: 'hackai-toronto' };
@@ -30,6 +30,7 @@ export const lumaEvent: Handler = async (payload, ctx) => {
     name: e.name, kind: /hack/i.test(e.name) ? 'hackathon' : 'meetup', url: e.url, startsAt: e.startsAt, endsAt: e.endsAt, lat: e.lat, lng: e.lng, placeId,
   });
   nodes.push({ kind: 'event', id: ev.id });
+  if (e.guestCount != null) await sql()`update events set attendee_count = ${e.guestCount} where id = ${ev.id}`;
 
   const link = async (list: typeof e.hosts, kind: 'hosted' | 'attended', verb: string) => {
     for (const h of list) {

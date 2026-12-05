@@ -109,3 +109,34 @@ export async function findEventsByWords(words: string[], limit = 3): Promise<{ i
   if (!words.length) return [];
   return sql()<{ id: string; name: string; url: string }[]>`select id, name, url from events where merged_into is null and name ilike ${'%' + words.join('%') + '%'} order by starts_at desc nulls last limit ${limit}`;
 }
+
+export interface Attendee { personId: string; name: string; handle: string | null; url: string | null; role: 'host' | 'judge' | 'participant' | 'guest'; source: string }
+
+/**
+ * Everyone our public sources tie to an event: hosts and judges first, then people with a submitted project (Devpost gallery), then Luma guests
+ * the host shows publicly. Devpost's own participants list needs a sign-in and is not read, so `registeredCount` (its public count) can be
+ * larger than `total`.
+ */
+export async function listAttendees(eventId: string, o: { limit?: number; offset?: number; q?: string } = {}): Promise<{ total: number; registeredCount: number | null; attendees: Attendee[] } | null> {
+  const db = sql();
+  const [ev] = await db`select id, attendee_count from events where id = coalesce((select merged_into from events where id = ${eventId}), ${eventId}::uuid)`;
+  if (!ev) return null;
+  const rows = await db<{ id: string; name: string; devpost: string | null; github: string | null; x: string | null; instagram: string | null; kind: string; evidence: string; source_url: string; confidence: number }[]>`
+    select p.id, p.name, p.devpost, p.github, p.x, p.instagram, e.kind, e.evidence, e.source_url, e.confidence
+    from edges e join people p on p.id = e.src_id
+    where e.src_kind = 'person' and e.dst_kind = 'event' and not e.hidden and not p.hidden and e.evidence <> 'You added this event'
+      and e.dst_id in (select id from events where id = ${ev.id} or merged_into = ${ev.id})`;
+  const rank = { host: 0, judge: 1, participant: 2, guest: 3 } as const;
+  const best = new Map<string, Attendee>();
+  for (const r of rows) {
+    const role: Attendee['role'] = r.kind === 'hosted' ? 'host' : r.kind === 'role_at' && /^Judge/i.test(r.evidence) ? 'judge' : r.kind === 'attended' && /^Attended /.test(r.evidence) ? 'guest' : r.kind === 'attended' ? 'participant' : 'participant';
+    if (r.kind !== 'hosted' && r.kind !== 'role_at' && r.kind !== 'attended') continue;
+    const prev = best.get(r.id);
+    if (prev && rank[prev.role] <= rank[role]) continue;
+    best.set(r.id, { personId: r.id, name: r.name, handle: r.devpost ?? r.github ?? r.instagram ?? r.x ?? null, url: r.devpost ? `https://devpost.com/${r.devpost}` : r.github ? `https://github.com/${r.github}` : null, role, source: r.source_url });
+  }
+  const q = (o.q ?? '').trim().toLowerCase();
+  const all = [...best.values()].filter((a) => !q || a.name.toLowerCase().includes(q)).sort((a, b) => rank[a.role] - rank[b.role] || a.name.localeCompare(b.name));
+  const off = Math.max(0, o.offset ?? 0), lim = Math.min(Math.max(o.limit ?? 50, 1), 200);
+  return { total: all.length, registeredCount: ev.attendee_count ?? null, attendees: all.slice(off, off + lim) };
+}

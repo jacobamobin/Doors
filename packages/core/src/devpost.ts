@@ -15,6 +15,8 @@ export interface DevpostHackathon {
   location: string | null;
   /** Named judges from the page's Judges section: only what the page states. */
   judges: { name: string; title: string | null; photoUrl: string | null }[];
+  /** The public "Participants (N)" count in the page navigation. The list itself needs a Devpost sign-in and is never read. */
+  participantsCount: number | null;
 }
 
 const RESERVED = new Set(['www', 'info', 'secure', 'help', 'support', 'blog', 'assets', 'cdn']);
@@ -102,6 +104,7 @@ export function parseDevpostHackathon(html: string, subdomain: string): DevpostH
     startsAt: ld?.startDate ? new Date(ld.startDate).toISOString() : null,
     endsAt: ld?.endDate ? new Date(ld.endDate).toISOString() : null,
     location: ld?.location?.address?.streetAddress ?? label,
+    participantsCount: (() => { const m = $('body').text().match(/Participants\s*\((\d[\d,]*)\)/); return m ? Number(m[1].replace(/,/g, '')) : null; })(),
     judges: $('#judges .challenge_judge').map((_, el) => {
       const j = $(el);
       const nm = clean(j.find('strong').first().text());
