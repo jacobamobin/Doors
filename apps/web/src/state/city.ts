@@ -1,7 +1,7 @@
 'use client';
 /**
  * The city layer: every Toronto tech event (the past year and what is coming up), for the map layer,
- * the calendar and the event card. Opt-in (`?city=1`), so the demo path never touches it.
+ * the calendar and the event card. On by default; `?city=0` turns the map layer off.
  *
  * Contract (served by the data side):
  *   GET /api/city/events?from&to&q&sessionId -> { events: CityEvent[] }
@@ -113,8 +113,9 @@ export const cityFixture = () => param('cityfix');
 function setParam(k: string, on: boolean) {
   if (typeof window === 'undefined') return;
   const u = new URL(window.location.href);
-  if (on) u.searchParams.set(k, '1');
-  else u.searchParams.delete(k);
+  // the layer is on by default: only "off" is written to the address
+  if (on) u.searchParams.delete(k);
+  else u.searchParams.set(k, '0');
   window.history.replaceState(window.history.state, '', u);
 }
 
@@ -236,7 +237,7 @@ async function need(b: BBox, cat: string, strict = false): Promise<void> {
 }
 
 export const useCity = create<CityState>((set, get) => ({
-  on: param('city'),
+  on: typeof window === 'undefined' || new URLSearchParams(window.location.search).get('city') !== '0',
   calendar: false,
   filter: 'hackathons',
   setFilter(filter) { set({ filter }); void need(view ?? GTA_BBOX, categoryFor(filter)); },

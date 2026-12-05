@@ -111,8 +111,35 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   scene.add(sun, sun.target);
   // effects tier: `?fx=low|high` overrides; otherwise high on WebGPU, low on the WebGL fallback
   const params = new URLSearchParams(location.search);
-  const fx = params.get('fx') === 'low' || params.get('fx') === 'high' ? params.get('fx') : backend === 'webgpu' ? 'high' : 'low';
-  if (fx === 'low') { sun.shadow.mapSize.set(2048, 2048); renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5)); }
+  const fxForced = params.get('fx') === 'low' || params.get('fx') === 'high';
+  let fx = fxForced ? params.get('fx') : backend === 'webgpu' ? 'high' : 'low';
+  const lowFx = () => {
+    fx = 'low';
+    sun.shadow.mapSize.set(2048, 2048);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    renderer.setSize(host.clientWidth, host.clientHeight, false);
+  };
+  if (fx === 'low') lowFx();
+  /**
+   * Frame-time probe: real frames (requestAnimationFrame to requestAnimationFrame), the last 240 kept
+   * for `__rooms.fps()`. Unless `?fx=` was given, frames over 22 ms for 2 s in a row drop the tier
+   * to low once (a stall over 250 ms, e.g. a hidden tab, neither counts nor resets).
+   */
+  const frames: number[] = [];
+  let lastDraw = 0, slowFor = 0;
+  function probe() {
+    const t = performance.now(), gap = lastDraw ? t - lastDraw : 0;
+    lastDraw = t;
+    if (!gap || gap > 250) return;
+    frames.push(gap); if (frames.length > 240) frames.shift();
+    if (fx !== 'high' || fxForced || document.visibilityState !== 'visible') return;
+    slowFor = gap > 22 ? slowFor + gap : 0;
+    if (slowFor > 2000) { console.info(`[world] frames over 22 ms for 2 s: effects tier dropped to low`); lowFx(); }
+  }
+  const fpsReport = () => {
+    const a = [...frames].sort((x, y) => x - y), q = (k: number) => a[Math.min(a.length - 1, Math.floor(a.length * k))] ?? 0;
+    return { tier: fx, frames: a.length, fps: a.length ? +(1000 / (a.reduce((x, y) => x + y, 0) / a.length)).toFixed(1) : 0, medianMs: +q(0.5).toFixed(1), p95Ms: +q(0.95).toFixed(1) };
+  };
   // time of day (`?tod=dusk|night`): the light dims and warms, the towers' windows light up
   const tod = params.get('tod');
   if (tod === 'dusk' || tod === 'night') {
@@ -1366,6 +1393,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (cityDirty) syncCity();
     const cityOn = useCity.getState().on && rooms().view === 'map' && (rooms().phase === 'ready' || rooms().phase === 'building');
     cityLayer.setOn(cityOn);
+    // the layer is on by default: fetch its events once the world is up, whoever opened it
+    if (cityOn && useCity.getState().status === 'idle') void useCity.getState().load();
     // wait for the event list so the view frames once, not again when the venues arrive
     { const cs = useCity.getState().status; setView(cityOn && rooms().phase === 'ready' && !netOn && (cs === 'ready' || cs === 'error')); }
     cityLayer.tick(dt, camera.position, (d) => H / (fov() * Math.max(1, d)));
@@ -1399,6 +1428,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
 
   const fov = () => 2 * Math.tan((camera.fov * Math.PI) / 360);
   function draw() {
+    probe();
     const scale = fov() / H;
     people.pxScale.value = scale * PORTRAIT_PX / PORTRAIT_PX;
     particles.pxScale.value = scale;
@@ -1529,7 +1559,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       startLoop();
       setWorld(api);
       const w = window as unknown as { __rooms?: Record<string, unknown> };
-      w.__rooms = { ...(w.__rooms ?? {}), world: api, backend, store: useRooms, camera: rig, cityLayer, renderer, camLog, scene, skyline };
+      w.__rooms = { ...(w.__rooms ?? {}), world: api, backend, store: useRooms, camera: rig, cityLayer, renderer, camLog, scene, skyline, fps: fpsReport };
     },
     flyTo(n) {
       // a node and what it connects to, framed with you: never a blind close-up

@@ -85,6 +85,13 @@ class Ribbons {
 /** a colour made darker, for a line's casing */
 const darker = (hex: string, k = 0.62) => '#' + new THREE.Color(hex).multiplyScalar(k).getHexString();
 
+/**
+ * Every ground layer sits within ~2 m of the ground: their order comes from renderOrder and a depth
+ * bias, not height, so a street or subway line passing a building's foot never shows as a band across
+ * its walls (lines are a few pixels wide, so tens of metres wide from the city view).
+ */
+const lift = (y: number) => 0.4 + y * 0.12;
+
 export class GtaMap {
   readonly group = new THREE.Group();
   private fade = uniform(0);
@@ -162,20 +169,20 @@ export class GtaMap {
     m.color = new THREE.Color(colour);
     m.opacityNode = opacity;
     const mesh = new THREE.Mesh(new THREE.ShapeGeometry(shapes, 4).rotateX(-Math.PI / 2), m);
-    mesh.position.y = y;
+    mesh.position.y = lift(y);
     mesh.renderOrder = order;
     parent.add(mesh);
   }
 
   private ribbon(parent: THREE.Object3D, r: Ribbons, opacity: THREE.Node, y: number, order: number) {
     if (r.empty) return;
-    const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide });
+    const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
     const off = attribute('off', 'vec2');
     m.positionNode = positionLocal.add(vec3(off.x, 0, off.y).mul(attribute('w', 'float').mul(this.upp).mul(0.5)));
     m.colorNode = attribute('color', 'vec3');
     m.opacityNode = opacity;
     const mesh = new THREE.Mesh(r.geometry(), m);
-    mesh.position.y = y;
+    mesh.position.y = lift(y);
     mesh.renderOrder = order;
     mesh.frustumCulled = false;
     parent.add(mesh);
@@ -263,11 +270,11 @@ export class GtaMap {
       if (!arr.length) return;
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
-      const m = new THREE.LineBasicNodeMaterial({ transparent: true, depthWrite: false });
+      const m = new THREE.LineBasicNodeMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
       m.color = new THREE.Color(colour);
       m.opacityNode = opacity;
       const l = new THREE.LineSegments(g, m);
-      l.position.y = y;
+      l.position.y = lift(y);
       this.group.add(l);
     };
     hairline(boundary, BOUNDARY, this.fade.mul(0.75), 5);
