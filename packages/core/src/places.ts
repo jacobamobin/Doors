@@ -67,8 +67,8 @@ const COARSE = new Set(['city', 'district', 'state', 'county', 'country', 'local
 export function isStreetLevel(f: unknown): boolean {
   const p = (f as Raw)?.properties ?? {};
   if (p.housenumber) return true;
-  if (COARSE.has(String(p.type))) return false;
-  return p.type === 'house' || p.type === 'street' || ['amenity', 'building', 'office', 'tourism', 'leisure', 'shop', 'education', 'craft', 'historic'].includes(String(p.osm_key));
+  if (COARSE.has(String(p.type)) || p.type === 'street') return false;
+  return p.type === 'house' || ['amenity', 'building', 'office', 'tourism', 'leisure', 'shop', 'education', 'craft', 'historic'].includes(String(p.osm_key));
 }
 
 /** Places we already know (companies, venues) whose name or alias starts with the query. */

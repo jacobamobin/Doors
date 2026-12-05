@@ -1,0 +1,316 @@
+import type OpenAI from 'openai';
+import { z } from 'zod';
+import { buildDoorResponse, bestSource, inGraph, type Answer, type Block, type Step } from './blocks';
+import { sql } from './sql';
+import { loadGraph } from './db';
+import { draftMessage, momentsBetween, pickChannel, type Channel, type Draft } from './draft';
+import { computeDoor, knows, pathBetween, sharedHistory } from './graph';
+import { searchWeb } from './fetch';
+import { frontier } from './llm';
+import { PgJobStore } from './queue.pg';
+import { enqueue } from './queue';
+import { addEventUrl } from './sessions';
+import { classifyEventUrl } from './luma';
+import type { Graph, NodeRef } from './types';
+
+export type Emit = (event: 'step' | 'answer' | 'done', data: unknown) => void;
+
+const MAX_STEPS = 6;
+const refSchema = z.object({ kind: z.enum(['person', 'event', 'place']), id: z.string() });
+const draftChannel = z.enum(['imessage', 'instagram', 'x', 'gmail']);
+
+/** What the model passes to the final `answer` tool. The server fills in the heavy data from ids. */
+const modelBlock = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('text'), text: z.string() }),
+  z.object({ type: z.literal('people'), title: z.string(), people: z.array(z.object({ personId: z.string(), reason: z.string() })) }),
+  z.object({ type: z.literal('intro'), personId: z.string(), why: z.string() }),
+  z.object({ type: z.literal('path'), toId: z.string() }),
+  z.object({ type: z.literal('event'), eventId: z.string(), note: z.string().nullish() }),
+  z.object({ type: z.literal('schedule'), title: z.string(), eventIds: z.array(z.string()) }),
+  z.object({ type: z.literal('place'), placeId: z.string(), note: z.string().nullish() }),
+  z.object({ type: z.literal('door'), target: refSchema }),
+  z.object({ type: z.literal('draft'), toId: z.string(), aboutId: z.string().nullish(), target: refSchema.nullish(), channel: draftChannel.nullish() }),
+  z.object({ type: z.literal('flyTo'), ref: refSchema }),
+  z.object({ type: z.literal('confirm'), action: z.enum(['add_event', 'research']), label: z.string(), payload: z.record(z.unknown()) }),
+]);
+const answerArgs = z.object({ blocks: z.array(z.unknown()), followUps: z.array(z.string()).nullish() });
+
+const firstName = (n: string) => n.split(' ')[0];
+const twoSentences = (t: string) => (t.match(/[^.!?]+[.!?]+(\s|$)|[^.!?]+$/g) ?? [t]).slice(0, 2).join('').trim();
+
+const TOOLS: OpenAI.Chat.ChatCompletionTool[] = [
+  fn('find_people', 'Find people in the graph by name, headline or public role.', { query: { type: 'string' } }, ['query']),
+  fn('get_node', 'Details and connections of one person, event or place.', { kind: { type: 'string', enum: ['person', 'event', 'place'] }, id: { type: 'string' } }, ['kind', 'id']),
+  fn('people_at', 'People at an event (hosts and attendees), known people first.', { eventId: { type: 'string' } }, ['eventId']),
+  fn('path_between', 'Shortest chain of people between two people (max 3 hops).', { fromId: { type: 'string' }, toId: { type: 'string' } }, ['fromId', 'toId']),
+  fn('door', 'Who can open a door (person, event or place): people the user knows, one hop away, and people with a public role.', { target: { type: 'object', properties: { kind: { type: 'string' }, id: { type: 'string' } }, required: ['kind', 'id'] } }, ['target']),
+  fn('upcoming_events', 'Events that have not finished yet, with who will be there.', {}, []),
+  fn('search_sources', 'Full-text search over the public pages read so far.', { query: { type: 'string' } }, ['query']),
+  fn('shared_history', 'Events, projects and mutual people the user shares with a person.', { personId: { type: 'string' } }, ['personId']),
+  fn('draft_message', 'Draft an introduction message to a person (the bridge) about reaching a target.', { toId: { type: 'string' }, aboutId: { type: 'string' }, target: { type: 'object', properties: { kind: { type: 'string' }, id: { type: 'string' } } }, channel: { type: 'string', enum: ['imessage', 'instagram', 'x', 'gmail'] } }, ['toId']),
+  fn('research', 'Research a question on the open web. Needs the user to confirm: finish with a confirm block, do not call this to run it.', { question: { type: 'string' } }, ['question']),
+  fn('add_event', 'Add an event from a link. Needs confirmation: finish with a confirm block.', { url: { type: 'string' } }, ['url']),
+  fn('answer', 'Give the final answer as blocks. Always call this last.', {
+    blocks: { type: 'array', description: 'Blocks: {type:"text",text} | {type:"people",title,people:[{personId,reason}]} | {type:"intro",personId,why} | {type:"path",toId} | {type:"event",eventId,note} | {type:"schedule",title,eventIds} | {type:"place",placeId,note} | {type:"door",target:{kind,id}} | {type:"draft",toId,aboutId,target,channel} | {type:"flyTo",ref:{kind,id}} | {type:"confirm",action:"add_event"|"research",label,payload}', items: { type: 'object' } },
+    followUps: { type: 'array', items: { type: 'string' }, description: 'Up to 3 short next questions.' },
+  }, ['blocks']),
+];
+function fn(name: string, description: string, properties: Record<string, unknown>, required: string[]): OpenAI.Chat.ChatCompletionTool {
+  return { type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } };
+}
+
+const nameOf = (g: Graph, r: NodeRef) => (r.kind === 'person' ? g.people[r.id]?.name : r.kind === 'event' ? g.events[r.id]?.name : g.places[r.id]?.name) ?? 'this';
+
+function systemPrompt(g: Graph, chips: NodeRef[]): string {
+  const me = g.people[g.meId];
+  const evs = Object.values(g.events).sort((a, b) => (b.startsAt ?? '').localeCompare(a.startsAt ?? '')).slice(0, 14)
+    .map((e) => `${e.id} | ${e.name} | ${e.startsAt?.slice(0, 10) ?? 'undated'} | ${g.places[e.placeId ?? '']?.name ?? 'no place'}`);
+  const pls = Object.values(g.places).slice(0, 10).map((p) => `${p.id} | ${p.name} | ${p.kind}`);
+  return [
+    'You are Rooms, an assistant over one person\'s graph of events and people built only from public pages.',
+    `The user is ${me?.name ?? 'the user'} (id ${g.meId}). Today is ${new Date().toISOString().slice(0, 10)}. The graph has ${Object.keys(g.people).length} people, ${Object.keys(g.events).length} events, ${Object.keys(g.places).length} places.`,
+    `Events (id | name | date | place):\n${evs.join('\n')}\nPlaces (id | name | kind):\n${pls.join('\n')}`,
+    chips.length ? `The user is asking about: ${chips.map((c) => `${c.kind} ${c.id} (${nameOf(g, c)})`).join(', ')}.` : '',
+    'Rules: use tools to look things up, then finish by calling `answer`. Use only ids returned by tools or listed above. Prefer components over prose: any prose is at most two sentences. Never invent facts: every reason must come from tool results. If the graph has little to say, say so honestly in one sentence.',
+    'Pick blocks: a single person or "intro me to X" -> intro (call shared_history first). "who should I team with / meet" -> people with a reason each. "who can get me to X" -> path (and door if X is a place/event/company). "who can get me in/hired at <place>" -> door. Schedule questions -> schedule. To go somewhere on the map -> flyTo. Adding an event link or open-web research -> confirm block. Message requests -> draft.',
+    'Always give up to 3 followUps that fit what you showed.',
+  ].filter(Boolean).join('\n\n');
+}
+
+export async function runChat(a: { sessionId: string; text: string; chips: NodeRef[] }, emit: Emit): Promise<void> {
+  const step = (s: Step) => emit('step', s);
+  step({ tool: 'graph', label: 'Reading your graph', nodes: [] });
+  const g = await loadGraph(a.sessionId);
+  const text = a.text.trim();
+
+  // A pasted link skips the model.
+  if (/^https?:\/\/\S+$/.test(text)) {
+    const spec = classifyEventUrl(text);
+    const answer: Answer = spec
+      ? { blocks: [{ type: 'confirm', action: 'add_event', label: `Add ${text.replace(/^https?:\/\/(www\.)?/, '').slice(0, 60)} to your world?`, payload: { url: text } }], followUps: [] }
+      : { blocks: [{ type: 'text', text: 'That does not look like an event link.' }], followUps: [] };
+    emit('answer', answer); emit('done', {}); return;
+  }
+
+  const drafts = new Map<string, Draft>();
+  const ctx = { g, sessionId: a.sessionId, drafts };
+  const messages: OpenAI.Chat.ChatCompletionMessageParam[] = [
+    { role: 'system', content: systemPrompt(g, a.chips) },
+    { role: 'user', content: text || (a.chips.length === 2 ? 'How do these two connect?' : 'Tell me about this.') },
+  ];
+  const model = process.env.OPENROUTER_MODEL ?? 'anthropic/claude-sonnet-5.5';
+  let final: unknown = null;
+
+  for (let i = 0; i < MAX_STEPS && !final; i++) {
+    const last = i === MAX_STEPS - 1;
+    const res = await frontier().chat.completions.create({
+      model, messages, tools: TOOLS, temperature: 0.2, max_tokens: 1500,
+      tool_choice: last ? { type: 'function', function: { name: 'answer' } } : 'auto',
+    });
+    const msg = res.choices[0]?.message;
+    if (!msg) break;
+    messages.push(msg);
+    if (!msg.tool_calls?.length) { final = { blocks: [{ type: 'text', text: msg.content ?? '' }], followUps: [] }; break; }
+    const results = await Promise.all(msg.tool_calls.map(async (tc) => {
+      if (tc.type !== 'function') return { id: tc.id, out: '{}' };
+      let args: Record<string, any> = {}; // eslint-disable-line @typescript-eslint/no-explicit-any
+      try { args = JSON.parse(tc.function.arguments || '{}'); } catch { /* empty args */ }
+      if (tc.function.name === 'answer') { final = args; return { id: tc.id, out: 'ok' }; }
+      try {
+        const { out, label, nodes } = await runTool(ctx, tc.function.name, args);
+        step({ tool: tc.function.name, label, nodes });
+        return { id: tc.id, out: JSON.stringify(out).slice(0, 9000) };
+      } catch (e) {
+        return { id: tc.id, out: JSON.stringify({ error: String(e) }) };
+      }
+    }));
+    for (const r of results) messages.push({ role: 'tool', tool_call_id: r.id, content: r.out });
+  }
+
+  const answer = await buildAnswer(ctx, final);
+  emit('answer', answer);
+  emit('done', {});
+}
+
+type Ctx = { g: Graph; sessionId: string; drafts: Map<string, Draft> };
+
+async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ out: unknown; label: string; nodes: NodeRef[] }> { // eslint-disable-line @typescript-eslint/no-explicit-any
+  const { g } = c;
+  const known = knows(g);
+  const P = (id: string) => g.people[id];
+  const person = (id: string): NodeRef => ({ kind: 'person', id });
+  switch (name) {
+    case 'find_people': {
+      const q = String(a.query ?? '').toLowerCase();
+      const hits = Object.values(g.people).filter((p) => p.id !== g.meId && [p.name, p.headline, p.publicRole, p.devpost, p.github].some((f) => f?.toLowerCase().includes(q))).slice(0, 12);
+      return { out: hits.map((p) => ({ id: p.id, name: p.name, headline: p.headline, publicRole: p.publicRole, known: known.has(p.id) })), label: `Looking for "${a.query}" in your network`, nodes: hits.map((p) => person(p.id)) };
+    }
+    case 'get_node': {
+      const r = { kind: a.kind, id: a.id } as NodeRef;
+      if (!inGraph(g, r)) return { out: { error: 'not in graph' }, label: 'Checking the graph', nodes: [] };
+      const edges = g.edges.filter((e) => (e.src.id === r.id || e.dst.id === r.id)).slice(0, 10).map((e) => ({ kind: e.kind, evidence: e.evidence, sourceUrl: e.sourceUrl }));
+      const node = r.kind === 'person' ? g.people[r.id] : r.kind === 'event' ? g.events[r.id] : g.places[r.id];
+      return { out: { node, connections: edges }, label: `Reading ${nameOf(g, r)}`, nodes: [r] };
+    }
+    case 'people_at': {
+      const ev = g.events[a.eventId];
+      if (!ev) return { out: { error: 'unknown event' }, label: 'Checking the event', nodes: [] };
+      const rows = new Map<string, string>();
+      for (const e of g.edges) if (e.dst.kind === 'event' && e.dst.id === ev.id && (e.kind === 'attended' || e.kind === 'hosted') && e.src.id !== g.meId) rows.set(e.src.id, e.kind === 'hosted' ? 'host' : 'attendee');
+      const list = [...rows].map(([id, role]) => ({ id, name: P(id)?.name, headline: P(id)?.headline, role, known: known.has(id), sharedEventsWithMe: sharedHistory(g, g.meId, id).events.length })).filter((r) => r.name)
+        .sort((x, y) => Number(y.known) - Number(x.known) || y.sharedEventsWithMe - x.sharedEventsWithMe).slice(0, 30);
+      return { out: { event: ev.name, startsAt: ev.startsAt, total: rows.size, people: list }, label: `Checking who is at ${ev.name}`, nodes: [{ kind: 'event', id: ev.id }, ...list.slice(0, 8).map((p) => person(p.id))] };
+    }
+    case 'path_between': {
+      const steps = pathBetween(g, a.fromId, a.toId);
+      return { out: steps ? steps.map((s) => ({ personId: s.personId, name: P(s.personId)?.name, evidence: s.evidence, sourceUrl: s.sourceUrl })) : { path: null }, label: `Tracing a route to ${P(a.toId)?.name ?? 'them'}`, nodes: (steps ?? []).map((s) => person(s.personId)) };
+    }
+    case 'door': {
+      const t = a.target as NodeRef;
+      if (!inGraph(g, t)) return { out: { error: 'target not in graph' }, label: 'Checking the door', nodes: [] };
+      const d = computeDoor(g, t);
+      const row = (r: (typeof d.known)[number]) => ({ personId: r.personId, name: P(r.personId)?.name, role: P(r.personId)?.publicRole, via: r.via ? P(r.via)?.name : null, evidence: r.evidence.map((e) => e.text).slice(0, 3) });
+      return { out: { known: d.known.map(row), oneHop: d.oneHop.map(row), outside: d.outside.map(row) }, label: `Checking who can open ${nameOf(g, t)}`, nodes: [t, ...[...d.known, ...d.oneHop, ...d.outside].slice(0, 8).map((r) => person(r.personId))] };
+    }
+    case 'upcoming_events': {
+      const now = Date.now();
+      const evs = Object.values(g.events).filter((e) => Date.parse(e.endsAt ?? e.startsAt ?? '') >= now - 12 * 3600_000).sort((x, y) => (x.startsAt ?? '').localeCompare(y.startsAt ?? ''));
+      const out = evs.map((e) => ({ id: e.id, name: e.name, startsAt: e.startsAt, place: g.places[e.placeId ?? '']?.name ?? null, people: peopleAt(g, e.id, known).slice(0, 8).map((id) => ({ id, name: P(id)?.name })) }));
+      return { out, label: 'Checking your upcoming events', nodes: evs.map((e) => ({ kind: 'event' as const, id: e.id })) };
+    }
+    case 'search_sources': {
+      const rows = await sql()`select url, title, ts_headline('english', left(coalesce(markdown, ''), 20000), plainto_tsquery('english', ${String(a.query)}), 'MaxFragments=1,MaxWords=30') as snip
+        from sources where search @@ plainto_tsquery('english', ${String(a.query)}) order by ts_rank(search, plainto_tsquery('english', ${String(a.query)})) desc limit 5`;
+      return { out: rows, label: `Searching the pages we read for "${a.query}"`, nodes: [] };
+    }
+    case 'shared_history': {
+      const h = sharedHistory(g, g.meId, a.personId);
+      return { out: h, label: `Reading your shared events with ${firstName(P(a.personId)?.name ?? 'them')}`, nodes: [person(a.personId), ...h.events.map((e) => ({ kind: 'event' as const, id: e.eventId }))] };
+    }
+    case 'draft_message': {
+      const d = await getDraft(c, a.toId, a.aboutId ?? null, a.target ?? null, a.channel ?? null);
+      return { out: d, label: `Drafting a message to ${firstName(P(a.toId)?.name ?? 'them')}`, nodes: [person(a.toId)] };
+    }
+    case 'research':
+      return { out: { needsConfirmation: true, hint: 'Finish with a confirm block: {type:"confirm",action:"research",label,payload:{question}}' }, label: 'Preparing a web search', nodes: [] };
+    case 'add_event':
+      return { out: { needsConfirmation: true, hint: 'Finish with a confirm block: {type:"confirm",action:"add_event",label,payload:{url}}' }, label: 'Preparing to add the event', nodes: [] };
+    default:
+      return { out: { error: `unknown tool ${name}` }, label: 'Thinking', nodes: [] };
+  }
+}
+
+function peopleAt(g: Graph, eventId: string, known: Set<string>): string[] {
+  const ids = new Set<string>();
+  for (const e of g.edges) if (e.dst.kind === 'event' && e.dst.id === eventId && (e.kind === 'attended' || e.kind === 'hosted') && e.src.id in g.people) ids.add(e.src.id);
+  return [...ids].sort((x, y) => Number(known.has(y)) - Number(known.has(x)));
+}
+
+async function getDraft(c: Ctx, toId: string, aboutId: string | null, target: NodeRef | null, channel: Channel | null): Promise<Draft> {
+  const { g } = c;
+  const to = g.people[toId], me = g.people[g.meId];
+  if (!to || !me) throw new Error('unknown person');
+  const t = target && inGraph(g, target) ? target : aboutId && g.people[aboutId] ? ({ kind: 'person', id: aboutId } as NodeRef) : ({ kind: 'person', id: toId } as NodeRef);
+  const ch = channel ?? pickChannel(to, 'in');
+  const key = [toId, aboutId, t.kind, t.id, ch].join('|');
+  const hit = c.drafts.get(key);
+  if (hit) return hit;
+  const d = await draftMessage({
+    me, to, about: aboutId ? g.people[aboutId] ?? null : null, target: t, targetName: nameOf(g, t),
+    evidence: g.edges.filter((e) => e.src.id === toId || e.dst.id === toId).slice(0, 5).map((e) => e.evidence), channel: ch, moments: momentsBetween(g, g.meId, toId),
+  });
+  c.drafts.set(key, d);
+  return d;
+}
+
+/** Validates the model's blocks, drops anything referring to ids outside the graph, and attaches server-computed data. */
+export async function buildAnswer(c: Ctx, raw: unknown): Promise<Answer> {
+  const { g } = c;
+  const parsed = answerArgs.safeParse(raw);
+  const blocksIn = parsed.success ? parsed.data.blocks : [];
+  const known = knows(g);
+  const out: (Block | Promise<Block | null>)[] = [];
+  for (const b of blocksIn) {
+    const m = modelBlock.safeParse(b);
+    if (!m.success) continue;
+    const x = m.data;
+    switch (x.type) {
+      case 'text': if (x.text.trim()) out.push({ type: 'text', text: twoSentences(x.text) }); break;
+      case 'people': {
+        const people = x.people.filter((p) => g.people[p.personId] && p.personId !== g.meId).slice(0, 8).map((p) => ({ personId: p.personId, reason: p.reason, sourceUrl: bestSource(g, p.personId) }));
+        if (people.length) out.push({ type: 'people', title: x.title, people });
+        break;
+      }
+      case 'intro': {
+        if (!g.people[x.personId] || x.personId === g.meId) break;
+        const path = pathBetween(g, g.meId, x.personId);
+        out.push({ type: 'intro', personId: x.personId, why: x.why, history: sharedHistory(g, g.meId, x.personId), path: path && path.length > 1 ? path : null });
+        break;
+      }
+      case 'path': {
+        const steps = g.people[x.toId] ? pathBetween(g, g.meId, x.toId) : null;
+        if (steps) out.push({ type: 'path', toId: x.toId, steps });
+        break;
+      }
+      case 'event': if (g.events[x.eventId]) out.push({ type: 'event', eventId: x.eventId, note: x.note ?? null }); break;
+      case 'schedule': {
+        const items = x.eventIds.filter((id) => g.events[id]).sort((p, q) => (g.events[p].startsAt ?? '').localeCompare(g.events[q].startsAt ?? ''))
+          .map((eventId) => ({ eventId, peopleIds: peopleAt(g, eventId, known).filter((id) => id !== g.meId).slice(0, 8) }));
+        if (items.length) out.push({ type: 'schedule', title: x.title, items });
+        break;
+      }
+      case 'place': if (g.places[x.placeId]) out.push({ type: 'place', placeId: x.placeId, note: x.note ?? null }); break;
+      case 'door': {
+        if (!inGraph(g, x.target)) break;
+        let researching = false;
+        if (x.target.kind === 'place')
+          researching = ['queued', 'attached'].includes(await enqueue(new PgJobStore(), c.sessionId, { kind: 'place_research', key: x.target.id, payload: { placeId: x.target.id } }, 0).catch(() => 'capped'));
+        out.push({ type: 'door', door: buildDoorResponse(g, x.target, researching) });
+        break;
+      }
+      case 'draft': {
+        if (!g.people[x.toId]) break;
+        const aboutId = x.aboutId && g.people[x.aboutId] ? x.aboutId : null;
+        const target = x.target && inGraph(g, x.target) ? (x.target as NodeRef) : null;
+        out.push(getDraft(c, x.toId, aboutId, target, x.channel ?? null).then((d): Block => ({ type: 'draft', toId: x.toId, aboutId, target, draft: { channel: d.channel, subject: d.subject, body: d.body, blurb: d.blurb } })).catch(() => null));
+        break;
+      }
+      case 'flyTo': if (inGraph(g, x.ref)) out.push({ type: 'flyTo', ref: x.ref as NodeRef }); break;
+      case 'confirm': {
+        if (x.action === 'add_event' && !(typeof x.payload.url === 'string' && classifyEventUrl(x.payload.url))) break;
+        if (x.action === 'research' && typeof x.payload.question !== 'string') break;
+        out.push({ type: 'confirm', action: x.action, label: x.label, payload: x.payload });
+        break;
+      }
+    }
+  }
+  const blocks = (await Promise.all(out)).filter((b): b is Block => b !== null);
+  if (!blocks.length) blocks.push({ type: 'text', text: 'I could not find that in your graph yet.' });
+  const followUps = (parsed.success ? parsed.data.followUps ?? [] : []).filter((s) => s.trim()).slice(0, 3);
+  return { blocks, followUps };
+}
+
+// ---------------------------------------------------------------- confirm
+
+/** Performs a confirmed action. add_event: queue the page and mark the user as attending. research: search, queue up to 5 pages, wait up to 20 s. */
+export async function performConfirm(sessionId: string, action: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  if (action === 'add_event') {
+    const r = typeof payload.url === 'string' ? await addEventUrl(sessionId, payload.url) : null;
+    return r ? { ok: true, ...r } : { ok: false, error: 'That does not look like an event link.' };
+  }
+  if (action === 'research' && typeof payload.question === 'string') {
+    const hits = (await searchWeb(payload.question, 5)).filter((h) => /^https?:/.test(h.url)).slice(0, 5);
+    const store = new PgJobStore();
+    for (const h of hits) await enqueue(store, sessionId, { kind: 'web_page', key: h.url, payload: { url: h.url } }, 0);
+    const deadline = Date.now() + 20_000;
+    let finished = 0;
+    while (Date.now() < deadline) {
+      const jobs = await Promise.all(hits.map((h) => store.find(`web_page:${h.url}`)));
+      finished = jobs.filter((j) => j && (j.status === 'done' || j.status === 'dead')).length;
+      if (finished === hits.length) break;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    return { ok: true, queued: hits.length, finished, pages: hits.map((h) => ({ url: h.url, title: h.title })) };
+  }
+  return { ok: false, error: 'unknown action' };
+}

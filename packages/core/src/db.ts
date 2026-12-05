@@ -80,14 +80,15 @@ export async function upsertPerson(incoming: Partial<Person> & { name: string },
  */
 export async function upsertEvent(e: Omit<Event, 'id'>): Promise<Event> {
   const db = sql();
-  if (e.startsAt && e.lat != null && e.lng != null) {
+  if (e.startsAt) {
     const [same] = await db`select * from events where url <> ${e.url}
       and not exists (select 1 from events x where x.url = ${e.url})
       and starts_at between ${e.startsAt}::timestamptz - interval '36 hours' and ${e.startsAt}::timestamptz + interval '36 hours'
-      and abs(lat - ${e.lat}) < 0.01 and abs(lng - ${e.lng}) < 0.014
+      and (lat is null or ${e.lat}::float8 is null or (abs(lat - ${e.lat}::float8) < 0.01 and abs(lng - ${e.lng}::float8) < 0.014))
       and left(regexp_replace(lower(name), '[^a-z0-9]', '', 'g'), 6) = left(regexp_replace(lower(${e.name}), '[^a-z0-9]', '', 'g'), 6) order by created_at limit 1`;
     if (same) {
-      const [r] = await db`update events set ends_at = coalesce(ends_at, ${e.endsAt}), place_id = coalesce(place_id, ${e.placeId}) where id = ${same.id} returning *`;
+      const [r] = await db`update events set ends_at = coalesce(ends_at, ${e.endsAt}), place_id = coalesce(${e.placeId}::uuid, place_id),
+        lat = coalesce(lat, ${e.lat}::float8), lng = coalesce(lng, ${e.lng}::float8) where id = ${same.id} returning *`;
       return eventOf(r);
     }
   }
@@ -98,9 +99,9 @@ export async function upsertEvent(e: Omit<Event, 'id'>): Promise<Event> {
       kind = case when events.kind = 'other' then excluded.kind else events.kind end,
       starts_at = coalesce(events.starts_at, excluded.starts_at),
       ends_at = coalesce(events.ends_at, excluded.ends_at),
-      lat = coalesce(events.lat, excluded.lat),
-      lng = coalesce(events.lng, excluded.lng),
-      place_id = coalesce(events.place_id, excluded.place_id)
+      lat = coalesce(excluded.lat, events.lat),
+      lng = coalesce(excluded.lng, events.lng),
+      place_id = coalesce(excluded.place_id, events.place_id)
     returning *`;
   return eventOf(r);
 }

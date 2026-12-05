@@ -54,7 +54,14 @@ export async function draftMessage(a: DraftArgs, model: ModelCall = defaultModel
     sharedMoments: a.moments ?? [], evidence: a.evidence.slice(0, 5), channel: a.channel,
   });
   let j: { subject?: string | null; body?: string; blurb?: string } = {};
-  try { j = JSON.parse((await model(system, user)).replace(/^```(?:json)?|```$/g, '').trim()); } catch { /* fall back below */ }
+  const rawOut = await model(system, user);
+  try {
+    const m = rawOut.match(/\{[\s\S]*\}/);
+    j = JSON.parse(m ? m[0] : rawOut);
+  } catch {
+    // Not JSON: if the model wrote a plain message, use it as the body.
+    if (rawOut.trim() && !/^\s*[\[{]/.test(rawOut)) j = { body: rawOut.trim() };
+  }
   let body = (j.body ?? '').trim();
   if (!body) body = `Hi ${a.to.name.split(' ')[0]}, ${a.moments?.[0] ?? 'hope you are well'}. Could you introduce me to ${a.targetName}?`;
   if (chat && body.length > 280) body = body.slice(0, 277).trimEnd() + '...';

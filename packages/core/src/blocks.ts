@@ -1,0 +1,47 @@
+import { computeDoor, type DoorRow, type PathStep, type SharedHistory } from './graph';
+import type { Channel } from './draft';
+import type { Graph, NodeRef, Person } from './types';
+
+// ---------------------------------------------------------------- the answer contract (front end relies on this)
+
+export type Block =
+  | { type: 'text'; text: string } // max two sentences
+  | { type: 'people'; title: string; people: { personId: string; reason: string; sourceUrl: string | null }[] }
+  | { type: 'intro'; personId: string; why: string; history: SharedHistory; path: PathStep[] | null }
+  | { type: 'path'; toId: string; steps: PathStep[] }
+  | { type: 'event'; eventId: string; note: string | null }
+  | { type: 'schedule'; title: string; items: { eventId: string; peopleIds: string[] }[] }
+  | { type: 'place'; placeId: string; note: string | null }
+  | { type: 'door'; door: DoorResponse } // same shape /api/door returns
+  | { type: 'draft'; toId: string; aboutId: string | null; target: NodeRef | null; draft: { channel: Channel; subject: string | null; body: string; blurb: string } }
+  | { type: 'flyTo'; ref: NodeRef }
+  | { type: 'confirm'; action: 'add_event' | 'research'; label: string; payload: Record<string, unknown> };
+
+export interface Answer { blocks: Block[]; followUps: string[] } // up to 3 follow-ups
+export interface Step { tool: string; label: string; nodes: NodeRef[] }
+
+export interface DoorRowOut extends DoorRow { person: Person; viaPerson: Person | null }
+export interface DoorResponse {
+  target: NodeRef;
+  known: DoorRowOut[];
+  oneHop: DoorRowOut[];
+  outside: DoorRowOut[];
+  researching: boolean;
+}
+
+export function buildDoorResponse(g: Graph, target: NodeRef, researching: boolean): DoorResponse {
+  const d = computeDoor(g, target);
+  const dress = (rows: DoorRow[]): DoorRowOut[] =>
+    rows.filter((r) => g.people[r.personId]).map((r) => ({ ...r, person: g.people[r.personId], viaPerson: r.via ? g.people[r.via] ?? null : null }));
+  return { target, known: dress(d.known), oneHop: dress(d.oneHop), outside: dress(d.outside), researching };
+}
+
+export const inGraph = (g: Graph, r: NodeRef | null | undefined): boolean =>
+  !!r && (r.kind === 'person' ? r.id in g.people : r.kind === 'event' ? r.id in g.events : r.id in g.places);
+
+/** The best source URL for a person: their strongest edge, preferring confirmed ones. */
+export function bestSource(g: Graph, personId: string): string | null {
+  const es = g.edges.filter((e) => (e.src.id === personId || e.dst.id === personId) && /^https?:/.test(e.sourceUrl));
+  es.sort((a, b) => Number(b.confirmed) - Number(a.confirmed) || b.confidence - a.confidence);
+  return es[0]?.sourceUrl ?? null;
+}
