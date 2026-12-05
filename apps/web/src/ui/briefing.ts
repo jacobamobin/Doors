@@ -20,6 +20,12 @@ export interface BriefDoor {
   tier: DoorTier;
   ask: string;
   ref?: NodeRef;
+  /** the server's button label ("Ask Aathithya for the intro") */
+  action?: string;
+  /** "On now", "Dec 15" */
+  when?: string | null;
+  /** a StreetPass sample pass (demo data): marked in the UI */
+  sample?: boolean;
 }
 
 export interface Briefing {
@@ -28,6 +34,8 @@ export interface Briefing {
   /** answer blocks the server may add under the lead (rendered by the catalog when present) */
   blocks: unknown[];
   chips: { label: string; ask: string }[];
+  /** the companion's second line, from the server ("138 agents read 16 sources and found …") */
+  stats?: string | null;
   /** where it came from: the server, or built here from the graph */
   source: 'server' | 'local';
 }
@@ -59,15 +67,19 @@ export function normalizeBriefing(raw: unknown): Briefing | null {
       tier: TIERS.includes(o.tier as DoorTier) ? (o.tier as DoorTier) : 'outside',
       ask,
       ...(ref && str(ref.id) && REF_KINDS.includes(ref.kind as string) ? { ref: { kind: ref.kind as NodeRef['kind'], id: str(ref.id)! } } : {}),
+      ...(str(o.action) ? { action: str(o.action)! } : {}),
+      ...(str(o.when) ? { when: str(o.when) } : {}),
+      ...(o.sample === true ? { sample: true } : {}),
     });
   }
   const chips = (Array.isArray(r.chips) ? r.chips : [])
     .map((c) => (c && typeof c === 'object' ? { label: str((c as Record<string, unknown>).label), ask: str((c as Record<string, unknown>).ask) } : null))
-    .filter((c): c is { label: string; ask: string } => !!c?.label && !!c.ask)
-    .slice(0, 4);
+    .filter((c): c is { label: string; ask: string } => !!c?.label && !!c.ask);
   const lead = str(r.lead);
   if (!lead && !doors.length) return null;
-  return { lead: lead ?? 'Here are the doors you are closest to.', doors: doors.slice(0, 6), blocks: Array.isArray(r.blocks) ? r.blocks : [], chips, source: 'server' };
+  // a chip that only repeats a door's own question is left out (the tile already asks it)
+  const asks = new Set(doors.map((d) => d.ask));
+  return { lead: lead ?? 'Here are the doors you are closest to.', doors: doors.slice(0, 6), blocks: Array.isArray(r.blocks) ? r.blocks : [], chips: chips.filter((c) => !asks.has(c.ask)).slice(0, 4), stats: str(r.stats), source: 'server' };
 }
 
 const first = (n: string) => n.split(/\s+/)[0];

@@ -1352,3 +1352,19 @@ a.att-row:hover, button.att-row:hover { background: rgba(255,255,255,0.8); }
 }
 .door-tile { padding: 10px 12px; }
 .door-list { gap: var(--s-1); }
+
+/* contract additions: when, sample, action, stats; answer cards get the full column */
+.cp-say { display: flex; flex-direction: column; gap: 6px; }
+.cp-stats { margin: 0; font-size: var(--t-sm); line-height: 1.45; color: var(--muted); text-wrap: pretty; }
+.dt-top { display: flex; align-items: baseline; gap: var(--s-2); min-width: 0; }
+.dt-top .dt-title { min-width: 0; }
+.dt-when { flex: none; font-size: var(--t-xs); font-weight: 600; color: var(--accent-ink); }
+.dt-top .sp-tag { margin-left: 0; flex: none; }
+.dt-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); margin-top: 2px; }
+.dt-act { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font-size: var(--t-sm); font-weight: 500; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.door-tile:hover .dt-act { color: var(--accent-ink); }
+.companion.answering .cp-hd { height: 38px; }
+.companion.answering .cp-ask { padding-top: 8px; }
+@media (max-height: 780px) {
+  .companion { zoom: 0.81; height: calc((100vh - 32px) / 0.81); top: calc(16px / 0.81); left: calc(16px / 0.81); }
+}

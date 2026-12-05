@@ -66,6 +66,10 @@ test('server briefing: bad fields are dropped, missing ones defaulted', () => {
   assert.deepEqual(b.doors[0].ref, { kind: 'event', id: 'x' });
   assert.deepEqual(b.chips, [{ label: 'b', ask: 'b?' }]);
   assert.equal(normalizeBriefing({ doors: [] }), null);
+  const full = normalizeBriefing({ lead: 'L', stats: '138 agents read 16 sources.', doors: [{ id: 'pass:p', slot: 'pass', kind: 'pass', title: 'Sam', why: 'w', tier: 'outside', ask: 'Draft a follow-up to Sam', action: 'Follow up with Sam', when: 'Today', sample: true, ref: { kind: 'person', id: 'p' } }], chips: [{ label: 'Follow up with Sam', ask: 'Draft a follow-up to Sam' }, { label: 'More', ask: 'What else?' }] });
+  assert.equal(full?.stats, '138 agents read 16 sources.');
+  assert.deepEqual([full?.doors[0].action, full?.doors[0].when, full?.doors[0].sample], ['Follow up with Sam', 'Today', true]);
+  assert.deepEqual(full?.chips, [{ label: 'More', ask: 'What else?' }]);
   assert.equal(normalizeBriefing('nope'), null);
 });
 
