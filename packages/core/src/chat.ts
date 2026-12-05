@@ -117,16 +117,16 @@ const leaded = (d: unknown, g?: Graph): unknown => {
   const a = d as { blocks?: Block[] } | null;
   return a && Array.isArray(a.blocks) && a.blocks.length ? { ...a, blocks: ensureLead(a.blocks, g) } : d;
 };
-export async function runChat(a: { sessionId: string; text: string; chips: NodeRef[]; signal?: AbortSignal }, emitRaw: Emit): Promise<void> {
+export async function runChat(a: { sessionId: string; text: string; chips: NodeRef[]; signal?: AbortSignal; demo?: boolean }, emitRaw: Emit): Promise<void> {
   // Redacted placeholder titles never reach the user, whatever code or model wrote the text.
   let leadGraph: Graph | undefined;
   // Composable blocks are validated here, whoever wrote them: an invalid one is dropped, never sent.
   // the companion's next door closes every answer (from the cached briefing; never waits for it)
-  void briefingFor(a.sessionId).catch(() => null);
+  void briefingFor(a.sessionId, undefined, !!a.demo).catch(() => null);
   const nextDoor = (d: unknown): unknown => {
     const x = d as Answer | null;
     if (!x || !Array.isArray(x.blocks) || !x.blocks.length || x.blocks.some((b) => b.type === 'chips' || b.type === 'doors')) return d;
-    const chips = nextDoorChips(cachedBriefing(a.sessionId), a.text, x.blocks);
+    const chips = nextDoorChips(cachedBriefing(a.sessionId, !!a.demo), a.text, x.blocks);
     return chips ? { ...x, blocks: [...x.blocks, chips] } : d;
   };
   const emit: Emit = (ev, d) => emitRaw(ev, ev === 'answer' ? leaded(sanitizeBlocks(scrubRedacted(nextDoor(d)), leadGraph), leadGraph) : ev === 'lead' ? scrubRedacted(d) : d);
@@ -149,7 +149,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   }
 
   // StreetPass: "Who did I meet today?", "Who did I cross paths with?", "Draft a follow-up to <name>" (the only answers that see sample passes).
-  const sp = await streetPassAnswer(g, text, step).catch((e) => { console.error('streetpass answer failed', String(e)); return null; });
+  const sp = await streetPassAnswer(g, text, step, Date.now(), !!a.demo).catch((e) => { console.error('streetpass answer failed', String(e)); return null; });
   if (sp) { emit('answer', { ...sp, blocks: insertAfter(sp.blocks, 'text', passStats(sp.blocks)) } satisfies Answer); emit('done', {}); return; }
 
   // "Who have I built the most with?": teammate edges grouped by person, counted in code (no model, no invented figures).

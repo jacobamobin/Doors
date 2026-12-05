@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from './sql';
-import { gpu, GpuDown, gpuConfigured, type Lane } from './gpu';
+import { gpu, GpuDown, gpuConfigured, gpuLabel, gpuModel, gpuStats, type Lane } from './gpu';
 import { Frontier, taskKey, type Task } from './frontier';
 import { SpendGuard, LIVE_CAPS } from './toolagent';
 import type { Page } from './fetch';
@@ -60,7 +60,9 @@ export interface RunStats { tasks: number; failed: number; tokens: number; ties:
  * At the deadline in-flight calls finish and nothing new starts. Each lane's work is recorded as agent_runs rows (slot 1..width).
  */
 /** What a live run reports about its width: real numbers from the limiter, never the nominal maximum. */
-export interface RunWidth { maxWidth: number; width: number; inUse: number; peak: number; limiterWidth: number; inflightAll: number; clampedFor: string | null; at: string }
+export interface RunWidth { maxWidth: number; width: number; inUse: number; peak: number; limiterWidth: number; inflightAll: number; clampedFor: string | null; at: string;
+  /** The model id exactly as the endpoint reports it in its responses; tokens of this run's finished agents. */
+  model: string; gpuLabel: string; tokens: number }
 
 export async function runSwarm(o: { runId: string; sessionId: string | null; personId: string; lane: Lane; seconds: number; width: number; spend?: SpendGuard; log?: (s: string) => void; onWidth?: (w: RunWidth) => void }): Promise<RunStats & { peak?: number }> {
   const f = new Frontier();
@@ -87,7 +89,7 @@ export async function runSwarm(o: { runId: string; sessionId: string | null; per
   if (o.lane !== 'batch') gpu.live(1);
   let peak = 0;
   const report = () => o.onWidth?.({ maxWidth: o.width, width: Math.min(o.width, o.lane === 'batch' ? gpu.width : gpu.runWidth(o.width)), inUse: busy, peak, limiterWidth: gpu.width,
-    inflightAll: gpu.inflight, clampedFor: gpu.clampedFor, at: new Date().toISOString() });
+    inflightAll: gpu.inflight, clampedFor: gpu.clampedFor, at: new Date().toISOString(), model: gpuStats.model ?? gpuModel(), gpuLabel: gpuLabel(), tokens: stats.tokens });
   const ticker = setInterval(report, 2000);
   report();
   try {

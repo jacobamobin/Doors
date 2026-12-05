@@ -105,7 +105,9 @@ export const gpuModel = model;
 export const gpuConfigured = () => !!process.env.QWEN_BASE_URL;
 
 /** Process-wide token and call counters (printed by the batch and the bench). */
-export const gpuStats = { calls: 0, failed: 0, busy: 0, promptTokens: 0, completionTokens: 0 };
+export const gpuStats = { calls: 0, failed: 0, busy: 0, promptTokens: 0, completionTokens: 0, model: null as string | null };
+/** What the launch screen says about the hardware (config, not measured). */
+export const gpuLabel = () => process.env.SWARM_GPU_LABEL ?? '2× NVIDIA H200, Canada (TELUS)';
 
 function parseJson(text: string): unknown {
   const t = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
@@ -148,6 +150,7 @@ export async function gpuCall<T>(schema: z.ZodType<T>, instruction: string, text
   lim.ok(ms);
   const promptTokens = j?.usage?.prompt_tokens ?? 0, completionTokens = j?.usage?.completion_tokens ?? 0;
   gpuStats.calls++; gpuStats.promptTokens += promptTokens; gpuStats.completionTokens += completionTokens;
+  if (j?.model) gpuStats.model = j.model;
   const content = j?.choices?.[0]?.message?.content ?? '';
   let parsed: z.SafeParseReturnType<unknown, T>;
   try { parsed = schema.safeParse(parseJson(content)); } catch { gpuStats.failed++; throw Object.assign(new Error('model output was not JSON'), { promptTokens, completionTokens }); }

@@ -53,11 +53,12 @@ function scopeOf(text: string, passes: PassOut[], now = Date.now()): { label: st
   return { label: '', keep: () => true };
 }
 
-export async function streetPassAnswer(g0: Graph, text: string, step: (s: Step) => void, now = Date.now()): Promise<Answer | null> {
+export async function streetPassAnswer(g0: Graph, text: string, step: (s: Step) => void, now = Date.now(), demo = false): Promise<Answer | null> {
   const fu = FOLLOWUP_RE.exec(text);
   if (!fu && !STREETPASS_RE.test(text)) return null;
   if (!g0.meId) return null;
-  const { passes } = await withAllPasses(g0);
+  // Real passes first; sample passes only in demo mode (?demo=1) when there are no real ones.
+  const { passes } = await withAllPasses(g0, demo);
   const [opt] = await sql()`select enabled from streetpass_optin where person_id = ${g0.meId}`;
   const on = !!opt?.enabled;
 

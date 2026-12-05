@@ -27,6 +27,8 @@ let _extractor: { client: OpenAI; model: string; local: boolean } | null = null;
 function extractor() {
   if (_extractor) return _extractor;
   const base = process.env.QWEN_BASE_URL;
+  // Page text is enriched only on the TELUS GPU. The OpenRouter fallback is off unless explicitly allowed (EXTRACT_ALLOW_OPENROUTER=1).
+  if (!base && process.env.EXTRACT_ALLOW_OPENROUTER !== '1') throw new Error('extract: QWEN_BASE_URL is not set (page text is only sent to the TELUS GPU; set EXTRACT_ALLOW_OPENROUTER=1 to allow OpenRouter)');
   _extractor = base
     ? { client: new OpenAI({ baseURL: base, apiKey: process.env.QWEN_API_KEY ?? 'local', maxRetries: 0, timeout: 120_000 }), model: process.env.QWEN_MODEL ?? 'qwen', local: true }
     : { client: new OpenAI({ baseURL: 'https://openrouter.ai/api/v1', apiKey: process.env.OPENROUTER_API_KEY ?? 'missing', maxRetries: 1, timeout: 120_000 }),

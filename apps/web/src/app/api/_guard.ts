@@ -24,3 +24,19 @@ export function allow(key: string, limit = 20, windowMs = 5 * 60_000): boolean {
   if (hits.size > 5000) for (const k of hits.keys()) { hits.delete(k); if (hits.size < 2500) break; }
   return true;
 }
+
+/** Demo mode (?demo=1): on the API URL, in the body (demo: true), or on the page that made the call (same-origin Referer). Only shows sample data. */
+export function isDemo(req: Request, body?: { demo?: unknown } | null): boolean {
+  if (body?.demo === true) return true;
+  try { if (new URL(req.url).searchParams.get('demo') === '1') return true; } catch { /* no url */ }
+  try { const r = req.headers.get('referer'); return !!r && new URL(r).searchParams.get('demo') === '1'; } catch { return false; }
+}
+
+/**
+ * Dev-only: the StreetPass test token. Only when ROOMS_TEST_TOKEN is set on the server and the request sends the same value in the
+ * x-rooms-test-token header. It lets test sessions record pings and set a fake position. Without the env var it is never on.
+ */
+export function hasTestToken(req: Request): boolean {
+  const want = process.env.ROOMS_TEST_TOKEN;
+  return !!want && want.length >= 16 && req.headers.get('x-rooms-test-token') === want;
+}

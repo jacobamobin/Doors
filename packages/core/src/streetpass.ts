@@ -1,6 +1,7 @@
 // StreetPass: opt-in "who did I cross paths with". Pings ride on the session's location call while StreetPass is on; each ping is matched
 // against other opted-in people's pings in one query (about 40 m and 5 minutes apart, or both at the same small event that is on now).
-// Pings are kept 48 hours. Encounters are kept until the person asks to forget them. See README "StreetPass and privacy".
+// A ping stores only the person, a coarse position (rounded to 4 decimals, about 11 m) and the time; pings are kept 24 hours. The derived
+// encounter is kept until the person asks to forget it ("Forget my passes" deletes both). See README "StreetPass and privacy".
 import { sql } from './sql';
 import { getSession } from './sessions';
 import { forgetGraphs } from './db';
@@ -29,7 +30,25 @@ export interface PassOut {
 export interface StreetPassState { enabled: boolean; since: string | null; encounters: PassOut[] }
 
 /** Pings older than this are deleted. */
-export const PING_RETENTION_HOURS = 48;
+export const PING_RETENTION_HOURS = 24;
+/** Stored positions are rounded to this many decimals (about 11 m): enough for the 40 m rule, no finer. */
+export const PING_DECIMALS = 4;
+export const coarse = (v: number) => Math.round(v * 10 ** PING_DECIMALS) / 10 ** PING_DECIMALS;
+/** A ping this old is expired (deleted on the next ping anywhere). */
+export const pingExpired = (at: Date | string, now = Date.now()) => now - new Date(at).getTime() > PING_RETENTION_HOURS * 3600_000;
+
+const metres = (aLat: number, aLng: number, bLat: number, bLng: number) =>
+  6371000 * 2 * Math.asin(Math.sqrt(Math.sin(((bLat - aLat) * Math.PI) / 360) ** 2 + Math.cos((aLat * Math.PI) / 180) * Math.cos((bLat * Math.PI) / 180) * Math.sin(((bLng - aLng) * Math.PI) / 360) ** 2));
+/**
+ * The pass rule, as recordPing's SQL applies it (pure, for tests): two opted-in people's pings are a pass when they are within PASS_METRES
+ * (40 m) and PASS_MINUTES (5 min) of each other, or both are at the same small event (60 registered or fewer) that is on now.
+ * Dwell then sets the strength (passrule.strengthOf): under 3 min brief, 3-20 min talked, over 20 min or 3+ separate times hung out.
+ */
+export function isPass(a: { lat: number; lng: number; at: number; eventId?: string | null }, b: { lat: number; lng: number; at: number; eventId?: string | null }, smallEvent = false): boolean {
+  if (Math.abs(a.at - b.at) > PASS_MINUTES * 60_000) return false;
+  if (smallEvent && a.eventId && a.eventId === b.eventId) return true;
+  return metres(coarse(a.lat), coarse(a.lng), coarse(b.lat), coarse(b.lng)) <= PASS_METRES;
+}
 /** Two pings this close in metres and minutes are a pass. */
 export const PASS_METRES = 40;
 export const PASS_MINUTES = 5;
@@ -67,15 +86,15 @@ export async function setStreetPass(sessionId: string, enabled: boolean): Promis
 }
 
 /** "Forget my passes": deletes every encounter and ping of the session's person (and turns recording off). */
-export async function forgetStreetPass(sessionId: string): Promise<{ ok: true; deleted: number } | { error: string }> {
-  const o = await ownerOf(sessionId);
+export async function forgetStreetPass(sessionId: string, deps: { owner?: typeof ownerOf; db?: ReturnType<typeof sql> } = {}): Promise<{ ok: true; deleted: number } | { error: string }> {
+  const o = await (deps.owner ?? ownerOf)(sessionId);
   if (!o) return { error: 'unknown session' };
   if (!o.personId) return { ok: true, deleted: 0 };
-  const db = sql();
+  const db = deps.db ?? sql();
   const gone = await db`delete from streetpass_encounters where a_person = ${o.personId} or b_person = ${o.personId} returning id`;
   await db`delete from streetpass_pings where person_id = ${o.personId}`;
   await db`update streetpass_optin set enabled = false, since = now() where person_id = ${o.personId}`;
-  forgetGraphs();
+  if (!deps.db) forgetGraphs();
   return { ok: true, deleted: gone.length };
 }
 
@@ -102,12 +121,19 @@ export async function listPasses(personId: string, opts: { demo: boolean; limit?
   });
 }
 
-export async function streetPassState(sessionId: string): Promise<StreetPassState | null> {
+/** Real passes first; sample (demo) passes only in demo mode (?demo=1) and only when the person has no real ones. */
+export async function passesFor(personId: string, demo = false): Promise<PassOut[]> {
+  const all = await listPasses(personId, { demo });
+  const real = all.filter((p) => !p.demo);
+  return real.length || !demo ? real : all;
+}
+
+export async function streetPassState(sessionId: string, demo = false): Promise<StreetPassState | null> {
   const o = await ownerOf(sessionId);
   if (!o) return null;
   if (!o.personId) return { enabled: false, since: null, encounters: [] };
   const [opt] = await sql()`select enabled, since from streetpass_optin where person_id = ${o.personId}`;
-  return { enabled: !!opt?.enabled, since: opt?.since ? iso(opt.since) : null, encounters: await listPasses(o.personId, { demo: true }) };
+  return { enabled: !!opt?.enabled, since: opt?.since ? iso(opt.since) : null, encounters: await passesFor(o.personId, demo) };
 }
 
 export const toGraphPass = (p: PassOut): GraphPass => ({
@@ -118,9 +144,9 @@ export const toGraphPass = (p: PassOut): GraphPass => ({
  * The graph as StreetPass answers see it: every pass of the owner, sample ones included, and the people in them. Only used inside
  * StreetPass answers, so sample passes never change door tiers, routes or answers anywhere else.
  */
-export async function withAllPasses(g: Graph): Promise<{ g: Graph; passes: PassOut[] }> {
+export async function withAllPasses(g: Graph, demo = false): Promise<{ g: Graph; passes: PassOut[] }> {
   if (!g.meId) return { g, passes: [] };
-  const passes = await listPasses(g.meId, { demo: true });
+  const passes = await passesFor(g.meId, demo);
   const people = { ...g.people };
   if (passes.some((p) => !people[p.personId])) {
     const { personOf } = await import('./db');
@@ -136,9 +162,11 @@ export async function withAllPasses(g: Graph): Promise<{ g: Graph; passes: PassO
  * the day: pings minutes apart add the time between them; a gap over 10 minutes is a new meeting (count + 1).
  * Returns the people newly met by this ping. Test sessions record nothing.
  */
-export async function recordPing(sessionId: string, lat: number, lng: number): Promise<{ personId: string; fresh: boolean }[]> {
+export async function recordPing(sessionId: string, latIn: number, lngIn: number, opts: { testToken?: boolean } = {}): Promise<{ personId: string; fresh: boolean }[]> {
   const o = await ownerOf(sessionId);
-  if (!o?.personId || o.test || !(await streetPassEnabled(o.personId))) return [];
+  // Test sessions record nothing, unless the caller proved the dev test token (two test browsers at a fake position).
+  if (!o?.personId || (o.test && !opts.testToken) || !(await streetPassEnabled(o.personId))) return [];
+  const lat = coarse(latIn), lng = coarse(lngIn);
   const db = sql();
   const dLat = PASS_METRES / 111_000, dLng = PASS_METRES / (111_000 * Math.cos((lat * Math.PI) / 180));
   const rows = await db`with here as (

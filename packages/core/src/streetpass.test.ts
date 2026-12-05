@@ -95,3 +95,39 @@ describe('StreetPass chat', () => {
     expect(brief).toMatch(/crossed paths at HackAI today/);
   });
 });
+
+describe('StreetPass rule, expiry and forget (real passes)', () => {
+  const t = Date.parse('2026-12-05T15:00:00Z');
+  const here = { lat: 43.64461, lng: -79.39513, at: t };
+  test('a pass needs 40 m and 5 minutes (or the same small event)', async () => {
+    const { isPass, PASS_METRES, PASS_MINUTES } = await import('./streetpass');
+    expect([PASS_METRES, PASS_MINUTES]).toEqual([40, 5]);
+    expect(isPass(here, { ...here, lat: here.lat + 0.0002 })).toBe(true); // about 22 m
+    expect(isPass(here, { ...here, lat: here.lat + 0.0006 })).toBe(false); // about 67 m
+    expect(isPass(here, { ...here, at: t + 4 * 60_000 })).toBe(true);
+    expect(isPass(here, { ...here, at: t + 6 * 60_000 })).toBe(false);
+    expect(isPass({ ...here, eventId: 'e' }, { ...here, lat: here.lat + 0.01, eventId: 'e' }, true)).toBe(true);
+    expect(isPass({ ...here, eventId: 'e' }, { ...here, lat: here.lat + 0.01, eventId: 'e' }, false)).toBe(false);
+  });
+  test('dwell sets the tier: brief, talked, hung out', async () => {
+    const { strengthOf } = await import('./passrule');
+    expect([strengthOf(2, 1), strengthOf(10, 1), strengthOf(25, 1), strengthOf(6, 3)]).toEqual(['brief', 'talked', 'hung out', 'hung out']);
+  });
+  test('stores a coarse position and expires pings after 24 h', async () => {
+    const { coarse, pingExpired, PING_RETENTION_HOURS } = await import('./streetpass');
+    expect(coarse(43.6446123456)).toBe(43.6446);
+    expect(PING_RETENTION_HOURS).toBe(24);
+    expect(pingExpired(new Date(t - 23 * 3600_000), t)).toBe(false);
+    expect(pingExpired(new Date(t - 25 * 3600_000), t)).toBe(true);
+  });
+  test('"Forget my passes" deletes encounters and pings and turns recording off', async () => {
+    const { forgetStreetPass } = await import('./streetpass');
+    const ran: string[] = [];
+    const db = ((parts: TemplateStringsArray) => { const q = parts.join('?').replace(/\s+/g, ' ').trim(); ran.push(q); return Promise.resolve(q.startsWith('delete from streetpass_encounters') ? [{ id: 1 }, { id: 2 }] : []); }) as never;
+    const r = await forgetStreetPass('s', { owner: async () => ({ personId: 'p', test: false }), db });
+    expect(r).toEqual({ ok: true, deleted: 2 });
+    expect(ran.some((q) => q.startsWith('delete from streetpass_encounters where a_person = ? or b_person = ?'))).toBe(true);
+    expect(ran.some((q) => q.startsWith('delete from streetpass_pings where person_id = ?'))).toBe(true);
+    expect(ran.some((q) => q.startsWith('update streetpass_optin set enabled = false'))).toBe(true);
+  });
+});
