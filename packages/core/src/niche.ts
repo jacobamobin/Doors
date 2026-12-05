@@ -44,6 +44,17 @@ export function nicheJsRegex(n: Niche): RegExp {
   return new RegExp('\\b(?:' + n.terms.map((t) => (t.endsWith('$') ? `${esc(t.slice(0, -1))}\\b` : esc(t))).join('|') + ')', 'i');
 }
 
+/**
+ * Upcoming events worth listing for a niche: the niche must be in the title as a whole word (a term
+ * may take an "s" or "ics"), and the event must be a tech event type (a hackathon, meetup, workshop
+ * and the like), so a talk that only mentions robots in passing is left out.
+ */
+export function nicheEventMatch(n: Niche, e: { name: string; hackathon?: boolean }): boolean {
+  const word = new RegExp('\\b(?:' + n.terms.map((t) => (t.endsWith('$') ? esc(t.slice(0, -1)) : esc(t))).join('|') + ')(?:s|ics)?\\b', 'i');
+  const techType = !!e.hackathon || /\b(?:hack\w*|meet-?ups?|workshops?|build(?:athon|ers?| night| club)|demo day|dev(?:eloper)? day|tech talks?|conference|summit|bootcamp|office hours|study jam|gdg|code (?:club|night))\b/i.test(e.name);
+  return techType && word.test(e.name);
+}
+
 /** Postgres regex (case-insensitive) for a niche's terms. */
 export function nicheRegex(n: Niche): string {
   return '\\m(?:' + n.terms.map((t) => t.toLowerCase()).map((t) => (t.endsWith('$') ? `${esc(t.slice(0, -1))}\\M` : esc(t))).join('|') + ')';

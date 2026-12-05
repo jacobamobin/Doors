@@ -58,6 +58,9 @@ export function areaOf(lat: number | null, lng: number | null): string | null {
 export const isHackathon = (name: string, source?: string | null) =>
   source === 'devpost' || (/hack|buildathon|\b\w+-?a-?thon\b/i.test(name) && !/hack[\s-]?nights?\b|hack[\s-]?(lab|space|house|club)\b/i.test(name));
 /** Titles that say the row is not a real event page. */
+/** A ticket tier listed as its own event ("HackerX - Toronto (AI) - Employer Ticket - 12/17"): never an upcoming event. */
+export const isTicketSku = (name: string) => /\bemployer ticket\b/i.test(name);
+
 export const isJunkTitle = (name: string) => /\[redacted\]|do not use|don'?t use|\(old\b|old devpost|cancel+ed|\btest event\b|\(test\)|\[test\]|^test\b|^internal/i.test(name);
 
 const TECH = /\b(ai|a\.i\.|artificial intelligence|ml|machine learning|llms?|gpt|agents?|agentic|hack(?:athon|athons|er|ers|s|ing)?|tech|technology|software|developers?|dev|devops|engineers?|engineering|coding|code|programming|python|rust|javascript|typescript|react|data|analytics|cloud|aws|gcp|azure|kubernetes|cyber(?:security)?|security|infosec|blockchain|crypto|web3|startups?|founders?|vc|venture|saas|product|ux|ui|robot(?:ics)?|quantum|gpu|open ?source|api|fintech|biotech|deeptech|demo day|pitch|buildathon|build club|gdg|cs|computer science|vibe|cursor|claude|openai|gemini|grok|xai|nvidia|vllm|hardware|iot|embedded|vr|game dev|no-?code|makers?|techto|spacexsi|praktikai|devpost|tinkerers?|founder)\b/i;

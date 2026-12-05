@@ -28,8 +28,9 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
   const [focus, setFocus] = useState<string | null>(null);
   const [more, setMore] = useState<Tier | null>(null);
   const rows = useMemo(() => {
-    // only rows whose people are on this map can draw arcs; the server may know a few more
-    const ok = (r: DoorResponseRow) => !!g?.people[r.personId] && (!r.via || !!g?.people[r.via]);
+    // rows whose people are on this map draw arcs; people the server knows who are not on the map
+    // (people at a company, say) still show as rows when the server sent who they are
+    const ok = (r: DoorResponseRow) => (!!g?.people[r.personId] || (!!r.person && !r.via)) && (!r.via || !!g?.people[r.via]);
     // each person once, under the closest tier they reach
     const seen = new Set<string>();
     const once = (r: DoorResponseRow) => ok(r) && !seen.has(r.personId) && !!seen.add(r.personId);
@@ -57,6 +58,7 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
       for (const r of shown[t.id]) {
         const f = open ?? focus;
         if (f && f !== r.personId) continue;
+        if (!g.people[r.personId]) continue;
         const p = P(r.personId);
         nodes.push(p);
         const tie = r.evidence[0];
@@ -75,9 +77,10 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
 
   if (!g) return null;
   const empty = !shown.known.length && !shown.oneHop.length && !shown.outside.length;
-  const name = nodeName(g, target);
+  const name = door.name ?? nodeName(g, target);
   const row = (t: Tier, r: DoorResponseRow) => {
-    const p = g.people[r.personId];
+    const onMap = !!g.people[r.personId];
+    const p = g.people[r.personId] ?? r.person;
     if (!p) return null;
     const via = r.via ? g.people[r.via] : null;
     const isOpen = open === r.personId;
@@ -86,7 +89,7 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
     return (
       <div key={r.personId} className={`drow ${focus === r.personId ? 'hl' : ''} ${isOpen ? 'open' : ''}`} onPointerEnter={() => setFocus(r.personId)} onPointerLeave={() => setFocus(null)}>
         <div className="dline">
-          <Avatar name={p.name} photoUrl={p.photoUrl} size={34} refNode={P(r.personId)} kind={t === 'known' ? 'known' : t === 'outside' ? 'outside' : undefined} onClick={() => world()?.flyTo(P(r.personId))} />
+          <Avatar name={p.name} photoUrl={p.photoUrl} size={34} refNode={onMap ? P(r.personId) : undefined} kind={t === 'known' ? 'known' : t === 'outside' ? 'outside' : undefined} onClick={onMap ? () => world()?.flyTo(P(r.personId)) : undefined} />
           <div className="bd">
             <div className="nm2"><span className="nmx" title={p.name}>{p.name}</span><small title={metaLine(p)}>{p.publicRole ?? p.role ?? p.headline?.split(' · ')[0] ?? p.school ?? null}</small></div>
             <div className="evd">
@@ -95,9 +98,9 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
               {ev?.sourceUrl && <a className="srci" href={ev.sourceUrl} target="_blank" rel="noreferrer" title={`Open ${hostOf(ev.sourceUrl)}`} onPointerDown={(e) => e.stopPropagation()}>↗</a>}
             </div>
           </div>
-          <button className={`btn xs ${isOpen ? '' : 'ghost'}`} onClick={() => setOpen(isOpen ? null : r.personId)} aria-label={`Draft a message to ${to}`} title={`Draft a message to ${to}`}>
+          {onMap && <button className={`btn xs ${isOpen ? '' : 'ghost'}`} onClick={() => setOpen(isOpen ? null : r.personId)} aria-label={`Draft a message to ${to}`} title={`Draft a message to ${to}`}>
             {isOpen ? 'Close' : <>Draft<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M1.5 6h8M6.5 2.5 10 6l-3.5 3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg></>}
-          </button>
+          </button>}
         </div>
         {isOpen && <MessagePreview toId={via ? via.id : r.personId} aboutId={via ? r.personId : null} target={target} mode={mode} />}
       </div>

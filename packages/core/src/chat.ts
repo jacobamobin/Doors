@@ -8,7 +8,7 @@ import { sql } from './sql';
 import { loadGraph, projectsOf, HERE_NOW } from './db';
 import { eventDetails, hackathonsOfPerson, techUsers, topJudges } from './hackq';
 import { companyById, companyDoor, findCompany } from './companydb';
-import { nicheQuestion, nicheSearch, nicheLead, nicheJsRegex } from './niche';
+import { nicheQuestion, nicheSearch, nicheLead, nicheJsRegex, nicheEventMatch } from './niche';
 import { routeOf, JOB_RE, INTRO_RE, CONNECT_RE, DOOR_RE, TEAM_RE, COMING_UP_RE, BUILT_MOST_RE } from './route';
 import { parseCityQuestion, torontoDate, torontoDateTime, upcomingOnly } from './cityq';
 import { findEventsByWords, listAttendees, listCityEvents, listPosts } from './citydb';
@@ -28,6 +28,7 @@ import { streetPassAnswer } from './chatstreetpass';
 import { POST_PRESENCE } from './social';
 import { composeAnswer, composeLayout, compareTwo, doorStats, insertAfter, passStats, rankBars, sanitizeBlocks, sharedTimeline, teamUpChips } from './genui';
 import { topTech } from './genfacts';
+import { attendeeOthers, companyLead } from './answerparts';
 
 /** `lead` (model answers only): the lead sentence, sent while the card is still being composed. */
 export type Emit = (event: 'step' | 'lead' | 'answer' | 'done', data: unknown) => void;
@@ -99,6 +100,7 @@ function systemPrompt(g: Graph, chips: NodeRef[]): string {
     'Skill questions ("who is good at X"): call search_sources 2-3 times IN THE SAME STEP (parallel tool calls), e.g. "computer vision", "opencv OR yolo OR image recognition"); each hit lists the people tied to that page. Answer with a people block of those people (known ones first), each reason naming the project title from the hit. Never answer with text alone when hits have people.',
     'Event names are loose: "HackAI" means "HackAI Toronto @ StanHQ". For any question about an event by name, call find_event first. Never say you cannot find an event without calling find_event. If it is on now, say so.',
     'Team-up questions ("I\'m at X, who should I team with"): call people_at on the event that is on now; rank people marked here:true first, then by projects/hackathonsEntered/shared history; every reason names a concrete project, hackathon or shared event from the tool result, one line each.',
+    'Never state hours or days spent together (event lengths are not time together); say how many events you shared, e.g. "2 events together".',
     'Never use gendered pronouns (he, she, him, her) unless a source says so: use the person\'s first name or "they". Never state that anyone has agreed to, accepted or is passing on an introduction.',
     'Always give up to 3 followUps that fit what you showed.',
   ].filter(Boolean).join('\n\n');
@@ -234,7 +236,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
       const parts = [count('host') ? `${count('host')} host${count('host') === 1 ? '' : 's'}` : '', count('judge') ? `${count('judge')} judge${count('judge') === 1 ? '' : 's'}` : '', count('participant') + count('guest') ? `${count('participant') + count('guest')} with a project, on the public guest list${list.attendees.some((x) => POST_PRESENCE.test(x.evidence)) ? ' or in a public post' : ''}` : ''].filter(Boolean);
       const reg = list.registeredCount ? ` ${list.registeredCount} are registered in total; the full registration list is not public.` : '';
       const answer: Answer = list.total
-        ? { blocks: [{ type: 'text', text: `${list.total} ${list.total === 1 ? 'person is' : 'people are'} tied to ${ev.name} publicly: ${parts.join(', ')}.${reg}` }, ...(shown.length ? [{ type: 'people' as const, title: `At ${ev.name}`, people: shown.map((x) => ({ personId: x.personId, reason: why(x), sourceUrl: x.source })) }] : [])], followUps: [`Who can get me into ${ev.name}?`, `Who should I team up with at ${ev.name}?`, "What's on in Toronto this week?"] }
+        ? { blocks: [{ type: 'text', text: `${list.total} ${list.total === 1 ? 'person is' : 'people are'} tied to ${ev.name} publicly: ${parts.join(', ')}.${reg}` }, ...(shown.length ? [{ type: 'people' as const, title: `At ${ev.name}`, people: shown.map((x) => ({ personId: x.personId, reason: why(x), sourceUrl: x.source })) }] : []), ...[attendeeOthers(list.attendees, new Set(shown.map((x) => x.personId)), g.meId, list.total)].filter((b): b is Block => !!b)], followUps: [`Who can get me into ${ev.name}?`, `Who should I team up with at ${ev.name}?`, "What's on in Toronto this week?"] }
         : { blocks: [{ type: 'text', text: `I don't have a public list of people for ${ev.name}.${reg}` }], followUps: [`What are people posting from ${ev.name}?`, "What's on in Toronto this week?"] };
       emit('answer', answer); emit('done', {}); return;
     }
@@ -294,7 +296,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
       step({ tool: 'niche', label: `Finding people into ${niche.label}`, nodes: rows.filter((x) => g.people[x.personId]).map((x) => ({ kind: 'person' as const, id: x.personId })) });
       const nowMs = Date.now();
       const re = nicheJsRegex(niche);
-      const upcoming = r.counts.people ? (await listCityEvents({ from: new Date(nowMs).toISOString(), to: new Date(nowMs + 120 * 86400_000).toISOString(), sessionId: a.sessionId }).catch(() => [])).filter((e) => re.test(e.name)).slice(0, 5) : [];
+      const upcoming = r.counts.people ? (await listCityEvents({ from: new Date(nowMs).toISOString(), to: new Date(nowMs + 120 * 86400_000).toISOString(), sessionId: a.sessionId }).catch(() => [])).filter((e) => re.test(e.name) && nicheEventMatch(niche, e)).slice(0, 5) : [];
       const first1 = r.door.known[0] ?? r.door.oneHop[0] ?? r.door.outside[0];
       const blocks: Block[] = [{ type: 'text', text: nicheLead(r) }];
       if (rows.length) blocks.push({ type: 'door', door: r.door });
@@ -315,9 +317,9 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
     if (co && door) {
       step({ tool: 'door', label: `Checking who can open ${co.name}`, nodes: [] });
       const n = door.known.length + door.oneHop.length + door.outside.length;
-      const lead = n ? `${co.name}: ${door.known.length} ${door.known.length === 1 ? 'person' : 'people'} you know, ${door.oneHop.length} one hop away, ${door.outside.length} more there.` : `I have no one linked to ${co.name} yet.`;
+      const lead = companyLead(co.name, door);
       const first1 = door.known[0] ?? door.oneHop[0] ?? door.outside[0];
-      emit('answer', { blocks: [{ type: 'text', text: lead }, ...(n ? [doorStats(door)] : []), { type: 'door', door }], followUps: first1 ? [`Draft a message to ${first1.viaPerson?.name ?? first1.person.name} about a job at ${co.name}`, "What's coming up?"] : ["What's coming up?"] } satisfies Answer); emit('done', {}); return;
+      emit('answer', { blocks: [{ type: 'text', text: lead }, ...[n ? doorStats(door) : null].filter((b): b is Block => !!b), { type: 'door', door: { ...door, name: co.name } }], followUps: first1 ? [`Draft a message to ${first1.viaPerson?.name ?? first1.person.name} about a job at ${co.name}`, "What's coming up?"] : ["What's coming up?"] } satisfies Answer); emit('done', {}); return;
     }
   }
   const doorQ = DOOR_RE.exec(text);
@@ -345,7 +347,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
       const answer: Answer = {
         blocks: [
           { type: 'text', text: n ? `Here is who can open ${nm}${reading ? ' so far. I am still reading this event, so the list may grow' : ''}.` : reading ? `I am reading ${nm} now, so nobody is listed yet.` : `Nobody in your graph is tied to ${nm} yet${researching ? ', so I am looking into it' : ''}.` },
-          ...(n ? [doorStats(door)] : []),
+          ...[n ? doorStats(door) : null].filter((b): b is Block => !!b),
           { type: 'door', door },
         ],
         followUps: n ? [`Draft a message to ${door.known[0] ? nameOf(g, { kind: 'person', id: door.known[0].personId }) : door.oneHop[0] ? nameOf(g, { kind: 'person', id: door.oneHop[0].via ?? door.oneHop[0].personId }) : 'them'}`, `Who else is tied to ${nm}?`, 'Who should I meet next?'] : ['Add an event link', 'Who is at HackAI Toronto?', 'Who should I meet next?'],
@@ -529,7 +531,10 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
     }
     case 'shared_history': {
       const h = sharedHistory(g, g.meId, a.personId);
-      return { out: h, label: `Reading your shared events with ${firstName(P(a.personId)?.name ?? 'them')}`, nodes: [person(a.personId), ...h.events.map((e) => ({ kind: 'event' as const, id: e.eventId }))] };
+      // event lengths are not time spent together: the model gets events and projects, never hours
+      const { totalHours: _t, totalLabel: _l, ...rest } = h;
+      const out = { ...rest, events: h.events.map(({ hours: _h, ...e }) => e), eventsTogether: h.events.length };
+      return { out, label: `Reading your shared events with ${firstName(P(a.personId)?.name ?? 'them')}`, nodes: [person(a.personId), ...h.events.map((e) => ({ kind: 'event' as const, id: e.eventId }))] };
     }
     case 'draft_message': {
       const d = await getDraft(c, a.toId, a.aboutId ?? null, a.target ?? null, a.channel ?? null);
@@ -642,6 +647,13 @@ export async function buildAnswer(c: Ctx, raw: unknown): Promise<Answer> {
       return people.length ? [{ ...b, people }] : [];
     });
   }
+  // a person with their own intro card is not listed again in a people list
+  const carded = new Set(blocks.flatMap((b) => (b.type === 'intro' ? [b.personId] : [])));
+  if (carded.size) blocks = blocks.flatMap((b): Block[] => {
+    if (b.type !== 'people') return [b];
+    const people = b.people.filter((p) => !carded.has(p.personId));
+    return people.length ? [{ ...b, people }] : [];
+  });
   if (!blocks.length) blocks.push({ type: 'text', text: 'I could not find that in your graph yet.' });
   const followUps = (parsed.success ? parsed.data.followUps ?? [] : []).filter((s) => s.trim()).slice(0, 3);
   return { blocks, followUps };
