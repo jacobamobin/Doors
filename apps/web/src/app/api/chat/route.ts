@@ -21,7 +21,7 @@ export async function POST(req: Request) {
   if (err) return err;
   if (!allow(`chat:${b.sessionId}`)) return bad('Slow down a little', 429);
   const enc = new TextEncoder();
-  const chips = (Array.isArray(b.chips) ? b.chips : []).filter((c) => c && typeof c.id === 'string' && ['person', 'event', 'place'].includes(c.kind)).slice(0, 4);
+  const chips = (Array.isArray(b.chips) ? b.chips : []).filter((c) => c && typeof c.id === 'string' && ['person', 'event', 'place', 'company'].includes(c.kind)).slice(0, 4);
   const stream = new ReadableStream({
     async start(controller) {
       let closed = false;
