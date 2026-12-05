@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { buildDoorResponse, bestSource, inGraph, type Answer, type Block, type Step } from './blocks';
 import { sql } from './sql';
 import { loadGraph, projectsOf, HERE_NOW } from './db';
-import { draftMessage, momentsBetween, pickChannel, type Channel, type Draft } from './draft';
+import { draftMessage, draftFacts, momentsBetween, pickChannel, type Channel, type Draft } from './draft';
 import { computeDoor, knows, pathBetween, sharedHistory } from './graph';
 import { searchWeb } from './fetch';
 import { frontier } from './llm';
@@ -315,7 +315,7 @@ async function getDraft(c: Ctx, toId: string, aboutId: string | null, target: No
   if (hit) return hit;
   const d = await draftMessage({
     me, to, about: aboutId ? g.people[aboutId] ?? null : null, target: t, targetName: nameOf(g, t),
-    evidence: g.edges.filter((e) => e.src.id === toId || e.dst.id === toId).slice(0, 5).map((e) => e.evidence), channel: ch, moments: momentsBetween(g, g.meId, toId),
+    evidence: g.edges.filter((e) => e.src.id === toId || e.dst.id === toId).slice(0, 5).map((e) => e.evidence), channel: ch, moments: momentsBetween(g, g.meId, toId), facts: draftFacts(g, g.meId, toId, aboutId && g.people[aboutId] ? aboutId : null),
   });
   c.drafts.set(key, d);
   return d;

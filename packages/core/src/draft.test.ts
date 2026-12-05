@@ -1,0 +1,28 @@
+import { describe, expect, it } from 'vitest';
+import { draftMessage, roleProblem, type DraftArgs } from './draft';
+import type { Person } from './types';
+
+const P = (id: string, name: string): Person => ({ id, name, confidence: 1 } as Person);
+const me = P('m', 'Jacob Mobin'), to = P('a', 'Aathithya Ananth'), about = P('i', 'Isabella Zhong');
+const args: DraftArgs = {
+  me, to, about, target: { kind: 'event', id: 'e' }, targetName: 'Hack the Valley X', evidence: [], channel: 'instagram',
+  facts: { meTo: { projects: ['Bin Buddy'], events: ['SolutionHacks'] }, toAbout: { projects: ['JustAStartUp'], events: [] }, meAbout: { projects: [], events: [] } },
+};
+
+describe('draft roles', () => {
+  it('rejects a greeting to the target and a blurb that pairs the wrong person with a project', () => {
+    expect(roleProblem(args, 'Hey Isabella, it\'s Jacob. Could you introduce me to someone there?', 'x')).toMatch(/greeting/);
+    const body = 'Hey Aathithya, it\'s Jacob. Could you introduce me to Isabella Zhong at Hack the Valley X? You two built JustAStartUp.';
+    expect(roleProblem(args, body, 'Jacob Mobin built Bin Buddy with Isabella Zhong.')).toMatch(/wrong person/);
+    expect(roleProblem(args, body, 'Jacob Mobin wants to meet Isabella Zhong at Hack the Valley X.')).toBeNull();
+  });
+  it('falls back to the template when the model mixes up roles', async () => {
+    const bad = async () => JSON.stringify({ body: 'Hey Isabella, it\'s Jacob, I need an intro to someone there.', blurb: 'Jacob built Bin Buddy with the recipient.' });
+    const d = await draftMessage(args, bad);
+    expect(d.body).toContain('Hey Aathithya');
+    expect(d.body).toContain('Isabella Zhong');
+    expect(d.body).toContain('Hack the Valley X');
+    expect(d.body).toContain('JustAStartUp');
+    expect(d.blurb).not.toMatch(/Bin Buddy|recipient/);
+  });
+});
