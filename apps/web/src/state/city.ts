@@ -110,6 +110,8 @@ export interface CityState {
   setOn(on: boolean): void;
   setCalendar(on: boolean): void;
   load(force?: boolean): Promise<void>;
+  /** the city view's visible area: fetched when nothing loaded so far covers it */
+  setViewport(b: BBox): void;
   /** events matching `q` from the server (the calendar search); resolves to the list */
   search(q: string): Promise<CityEvent[]>;
   openEvent(e: CityEvent | null): void;
@@ -117,7 +119,17 @@ export interface CityState {
   loadPosts(eventId: string): Promise<void>;
 }
 
-async function fetchEvents(q = ''): Promise<CityEvent[]> {
+/** west, south, east, north */
+export type BBox = [number, number, number, number];
+/** The whole GTA and the towns at its edge (the opening frame of the city view). */
+export const GTA_BBOX: BBox = [-80.6, 43.0, -78.3, 44.5];
+const LIMIT = 1500;
+/** The API's `category` for a layer filter ('' is everything). */
+export function categoryFor(f: CityLayerFilter): string {
+  return f === 'hackathons' ? 'hackathon' : f === 'tech' ? 'hackathon,tech,ai,ml,startup,founders,data,developer,web,web3,design,security,robotics,hardware,product' : '';
+}
+
+async function fetchEvents(q = '', bbox: BBox = GTA_BBOX, category = ''): Promise<CityEvent[]> {
   const now = Date.now();
   const from = new Date(now - 366 * DAY).toISOString(), to = new Date(now + 200 * DAY).toISOString();
   if (cityFixture()) {
@@ -129,8 +141,10 @@ async function fetchEvents(q = ''): Promise<CityEvent[]> {
   const sid = useRooms.getState().sessionId;
   const u = new URLSearchParams({ from, to });
   if (q.trim()) u.set('q', q.trim());
-  // the whole GTA plus the towns at its edge; per-viewport requests come once the API takes bbox
-  u.set('bbox', '-80.6,43.0,-78.3,44.5');
+  // by area and kind; events with no venue always come back, so the calendar can list them
+  u.set('bbox', bbox.map((v) => v.toFixed(4)).join(','));
+  if (category) u.set('category', category);
+  u.set('limit', String(LIMIT));
   if (sid) u.set('sessionId', sid);
   const res = await fetch(`/api/city/events?${u}`);
   if (!res.ok) throw new Error(`city events ${res.status}`);
@@ -150,11 +164,41 @@ export async function fetchPosts(eventId: string): Promise<Post[]> {
   return body.posts ?? [];
 }
 
+/** Areas already fetched, by category: a view inside one (that was not cut at the limit) needs nothing. */
+const loaded: { cat: string; b: BBox; full: boolean }[] = [];
+let view: BBox | null = null;
+let viewTimer: ReturnType<typeof setTimeout> | null = null;
+const inside = (a: BBox, b: BBox) => a[0] >= b[0] && a[1] >= b[1] && a[2] <= b[2] && a[3] <= b[3];
+const area = (b: BBox) => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
+const pending = new Map<string, Promise<void>>();
+/** Fetch the events in `b` of category `cat` unless they are already here; merged by id. */
+async function need(b: BBox, cat: string, strict = false): Promise<void> {
+  // everything ('') covers any category; a result cut at the limit only covers views much like it
+  const covered = loaded.some((l) => (l.cat === cat || l.cat === '') && inside(b, l.b) && (l.full || area(l.b) <= area(b) * 4));
+  if (covered) return;
+  const key = `${cat}|${b.join(',')}`;
+  const p = pending.get(key) ?? (async () => {
+    try {
+      const got = await fetchEvents('', b, cat);
+      loaded.push({ cat, b, full: got.length < LIMIT });
+      const byId = new Map(useCity.getState().events.map((e) => [e.id, e] as const));
+      let changed = false;
+      for (const e of got) { const o = byId.get(e.id); if (!o || o !== e) { byId.set(e.id, e); changed = true; } }
+      if (changed) useCity.setState({ events: [...byId.values()].sort((x, y) => x.startsAt.localeCompare(y.startsAt)) });
+    } catch (e) {
+      if (strict) throw e;
+      console.warn('city events (area) unavailable', e);
+    } finally { pending.delete(key); }
+  })();
+  pending.set(key, p);
+  return p;
+}
+
 export const useCity = create<CityState>((set, get) => ({
   on: param('city'),
   calendar: false,
   filter: 'hackathons',
-  setFilter(filter) { set({ filter }); },
+  setFilter(filter) { set({ filter }); void need(view ?? GTA_BBOX, categoryFor(filter)); },
   events: [],
   status: 'idle',
   open: null,
@@ -173,19 +217,27 @@ export const useCity = create<CityState>((set, get) => ({
   },
   setCalendar(calendar) {
     set({ calendar });
-    if (calendar) void get().load();
+    if (calendar) void get().load().then(() => need(GTA_BBOX, ''));
   },
   async load(force = false) {
     const s = get();
     if (!force && (s.status === 'loading' || s.status === 'ready')) return;
     set({ status: 'loading' });
     try {
-      const events = await fetchEvents();
-      set({ events, status: 'ready' });
+      if (force) loaded.length = 0;
+      await need(GTA_BBOX, categoryFor(get().filter), true);
+      // the calendar lists every kind
+      if (get().calendar) await need(GTA_BBOX, '');
+      set({ status: 'ready' });
     } catch (e) {
       console.warn('city events unavailable', e);
       set({ status: 'error' });
     }
+  },
+  setViewport(b) {
+    view = b;
+    if (viewTimer) clearTimeout(viewTimer);
+    viewTimer = setTimeout(() => { if (get().status === 'ready') void need(b, categoryFor(get().filter)); }, 350);
   },
   async search(q) {
     if (!q.trim()) return get().events;
