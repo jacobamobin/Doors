@@ -91,6 +91,9 @@ export class CameraRig {
 
   update(dt: number) {
     if (this.flight) {
+      // the idle orbit must not keep turning under a flight, or the two settle in a tug of war and
+      // the flight never lands
+      this.controls.autoRotate = false;
       const { to, k } = this.flight;
       const c = 2 * Math.sqrt(k); // critical damping
       const target = this.controls.target;

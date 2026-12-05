@@ -51,6 +51,8 @@ export interface StreamHandlers {
   status?(s: BuildStatus): void;
   /** the candidate search finished (sent once, while the session is choosing) */
   candidates?(c: { status: 'ready' | 'pending'; candidates: Candidate[] }): void;
+  /** the whole graph, sent once when `ready` first flips true */
+  graph?(g: Graph): void;
 }
 
 export interface RoomsApi {
@@ -104,6 +106,7 @@ const live: RoomsApi = {
         retry = 500;
         h.item(i);
       });
+      es.addEventListener('graph', (m) => h.graph?.(JSON.parse((m as MessageEvent).data) as Graph));
       es.addEventListener('candidates', (m) => h.candidates?.(JSON.parse((m as MessageEvent).data)));
       es.addEventListener('status', (m) => h.status?.(JSON.parse((m as MessageEvent).data) as BuildStatus));
       es.onerror = () => {

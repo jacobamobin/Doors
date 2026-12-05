@@ -90,7 +90,9 @@ export const useRooms = create<RoomsState>((set, get) => {
   const refetch = async () => {
     const id = get().sessionId;
     if (!id) return;
-    const raw = await (await api()).graph(id);
+    applyGraph(await (await api()).graph(id));
+  };
+  const applyGraph = (raw: Graph) => {
     const g = visible(raw);
     const { revealed, phase } = get();
     // New nodes join the reveal queue: events and places first so people have somewhere to rise from.
@@ -142,16 +144,25 @@ export const useRooms = create<RoomsState>((set, get) => {
         set({ agentEvents: [...get().agentEvents, e] });
       },
       item: () => scheduleRefetch(),
+      graph: (raw) => {
+        applyGraph(raw);
+        firmReady = true;
+        readySyncing = false;
+      },
       candidates: (c) => {
         if (c.status === 'ready' && get().sessionId === id && get().phase === 'candidates' && !get().candidates) set({ candidates: c.candidates });
       },
       status: (st) => {
         // the server's own ready beat (depth 0-1 done) wins; anything after it is a quiet addition
         if (st.ready != null) hasReady = true;
-        // the ready beat waits for a fresh graph, so the world lands with everyone the server has
+        // the ready beat lands with the graph the stream sends alongside it; if that never comes,
+        // fetch it after a short grace
         if (st.ready && !firmReady && !readySyncing) {
           readySyncing = true;
-          refetch().catch(() => {}).finally(() => { firmReady = true; readySyncing = false; });
+          clock.after(1.5, () => {
+            if (firmReady) return;
+            refetch().catch(() => {}).finally(() => { firmReady = true; readySyncing = false; });
+          });
         }
         buildDone = st.settled ?? (st.pending + st.running === 0 && st.done + st.dead > 0);
         if (st.pagesRead != null) set({ totals: { pagesRead: st.pagesRead, sourcesSearched: st.sourcesSearched ?? 0, peopleFound: st.peopleFound ?? 0, eventsFound: st.eventsFound ?? 0, linksFound: st.linksFound ?? 0 } });

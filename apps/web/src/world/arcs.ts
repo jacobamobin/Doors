@@ -29,15 +29,40 @@ const SAMPLES = 28;
 export class Arcs {
   private live = new Map<string, Live>();
   private tip: HTMLDivElement;
+  private tipKey: string | null = null;
+  private off: () => void;
 
   constructor(private svg: SVGSVGElement, host: HTMLElement) {
     this.tip = document.createElement('div');
     this.tip.className = 'arc-tip';
     host.appendChild(this.tip);
+    // the tip never outlives the hover: any click, scroll, key or camera move clears it
+    const hide = () => this.hideTip();
+    window.addEventListener('pointerdown', hide, true);
+    window.addEventListener('wheel', hide, { passive: true });
+    window.addEventListener('keydown', hide);
+    window.addEventListener('blur', hide);
+    this.off = () => {
+      window.removeEventListener('pointerdown', hide, true);
+      window.removeEventListener('wheel', hide);
+      window.removeEventListener('keydown', hide);
+      window.removeEventListener('blur', hide);
+      this.tip.remove();
+    };
+  }
+
+  hideTip() {
+    this.tipKey = null;
+    this.tip.classList.remove('on');
+  }
+
+  dispose() {
+    this.off();
   }
 
   set(specs: ArcSpec[], now: number) {
     const keep = new Set(specs.map((s) => s.key));
+    if (this.tipKey && !keep.has(this.tipKey)) this.hideTip();
     for (const [k, l] of this.live) if (!keep.has(k) && l.dying == null) l.dying = now;
     specs.forEach((spec, i) => {
       const have = this.live.get(spec.key);
@@ -53,8 +78,8 @@ export class Arcs {
       hit.setAttribute('class', 'arc-hit');
       hit.addEventListener('pointerenter', (e) => this.showTip(spec, e));
       hit.addEventListener('pointermove', (e) => this.moveTip(e));
-      hit.addEventListener('pointerleave', () => this.tip.classList.remove('on'));
-      hit.addEventListener('click', () => spec.sourceUrl && window.open(spec.sourceUrl, '_blank', 'noopener'));
+      hit.addEventListener('pointerleave', () => this.hideTip());
+      hit.addEventListener('click', () => { this.hideTip(); if (spec.sourceUrl) window.open(spec.sourceUrl, '_blank', 'noopener'); });
       let pulse: SVGPathElement | null = null;
       if (spec.strength !== 'weak' && spec.strength !== 'net') {
         pulse = document.createElementNS(NS, 'path');
@@ -80,6 +105,7 @@ export class Arcs {
     b.textContent = host ? `${host} · click to open` : '';
     this.tip.append(a, b);
     this.tip.classList.add('on');
+    this.tipKey = spec.key;
     this.moveTip(e);
   }
 
