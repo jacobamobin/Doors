@@ -36,6 +36,22 @@ export class Semaphore {
 /** At most 6 Qwen requests in flight from these scripts. */
 export const qwen = new Semaphore(6);
 
+/**
+ * The demo's priority people: everyone in Jacob Mobin's graph, everyone at the three Stan events, and the judges and teams of
+ * Hack the Valley X and UofTHacks 13 (any visible edge to those events, including merged rows).
+ */
+export async function priorityIds(): Promise<string[]> {
+  const rows = await db<{ id: string }[]>`
+    with jacob as (select distinct i.node_id as id from session_items i join sessions s on s.id = i.session_id join people p on p.id = s.person_id
+        where lower(p.devpost) = 'jacobamobin' and not s.test and i.kind = 'person'),
+      evs as (select id from events where rtrim(url, '/') in ('https://luma.com/hackaistan', 'https://soon-hackathon.devpost.com', 'https://soon-hackathon-f26.devpost.com',
+          'https://hackai-to.devpost.com', 'https://hackai-toronto.devpost.com') or name ~* '^(hack the valley x|uofthacks 13)\s*$'),
+      ev2 as (select id from events where id in (select id from evs) or merged_into in (select id from evs)),
+      att as (select distinct src_id as id from edges where src_kind = 'person' and dst_id in (select id from ev2) and not hidden)
+    select p.id from people p where not p.hidden and p.id in (select id from jacob union select id from att)`;
+  return rows.map((r) => r.id);
+}
+
 // ---------------------------------------------------------------- Firecrawl: counted against a hard cap, every search cached
 
 export const FIRECRAWL_CAP = Number(process.env.SOCIAL_FIRECRAWL_CAP ?? 30000);
@@ -295,9 +311,9 @@ export async function handleIndex(): Promise<Index> {
 export async function linkMentions(postIds: string[]): Promise<{ linked: number; orgs: number }> {
   if (!postIds.length) return { linked: 0, orgs: 0 };
   const idx = await handleIndex();
-  const rows = await db<{ id: string; post_id: string; handle: string; platform: string; kind: string; author_name: string | null; event_id: string }[]>`
+  const rows = await db<{ id: string; post_id: string; handle: string; platform: string; kind: string; author_name: string | null; event_id: string | null }[]>`
     select m.id, m.post_id, m.handle, m.platform, m.kind, p.author_name, coalesce(e.merged_into, e.id) as event_id
-    from post_mentions m join event_posts p on p.id = m.post_id join events e on e.id = p.event_id where m.post_id = any(${postIds}::uuid[])`;
+    from post_mentions m join event_posts p on p.id = m.post_id left join events e on e.id = p.event_id where m.post_id = any(${postIds}::uuid[])`;
   const accounts = await db<{ handle: string; platform: string; event_id: string }[]>`
     select a.handle, a.platform, coalesce(e.merged_into, e.id) as event_id from event_accounts a join events e on e.id = a.event_id
     where a.handle in (select handle from post_mentions where post_id = any(${postIds}::uuid[]))`;

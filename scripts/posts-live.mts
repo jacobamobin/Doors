@@ -1,7 +1,7 @@
 // Usage: tsx --env-file=.env scripts/posts-live.mts [--hours=5] [--every=30]
 // The afternoon loop. Every 30 minutes: search for HackAI @ StanHQ posts from the last 48 hours (the SOON events once, on the first round),
 // judge, enrich, link and store previews for what is new. The time left in each round goes to the long jobs, one at a time, in order:
-// Devpost profile links, GitHub profile links, re-linking every mention, LinkedIn profiles (approved budget), then discovery for the
+// Devpost profile links, GitHub profile links, re-linking every mention, LinkedIn profiles (approved budget), people's own posts, then discovery for the
 // Toronto hackathons 2024-2026 and 2023. Only one child script runs at any moment, each with a small database share (DB_INFLIGHT=2, DB_POOL=2).
 import { spawnSync } from 'node:child_process';
 
@@ -24,6 +24,7 @@ const jobs: { name: string; args: () => string[]; done: (o: string) => boolean; 
   { name: 'profiles-harvest', args: () => ['--source=github', '--limit=30000'], done: (o) => / 0 github profiles to read/.test(o) },
   { name: 'posts-enrich', args: () => ['--relink', '--limit=0'], done: () => true },
   { name: 'linkedin-profiles', args: () => ['--limit=400'], done: (o) => / 0 LinkedIn profiles to read|is reached|cap reached/.test(o) },
+  { name: 'people-posts', args: () => ['--limit=600'], done: (o) => / 0 people with a handle to search|cap reached|share of the cap/.test(o) },
   { name: 'posts-discover', args: () => ['--series=4'], done: (o) => /this batch: ;/.test(o) || /this batch: \s*$/m.test(o) },
   { name: 'posts-enrich', args: () => ['--limit=300'], done: () => true },
   { name: 'posts-discover', args: () => ['--series=4', '--years=2023'], done: (o) => /this batch: ;/.test(o) || /this batch: \s*$/m.test(o) },
