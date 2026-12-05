@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
 import { clock } from '@/state/clock';
 import { eventTime } from '@/state/graph';
-import { useCity } from '@/state/city';
+import { inLayer, useCity } from '@/state/city';
 
 const DAY = 86400e3;
 
@@ -17,7 +17,16 @@ export function Scrubber() {
   const select = useRooms((s) => s.select);
   // with the city layer on, the scrubber also reaches forward to what is coming up
   const cityOn = useCity((s) => s.on);
-  const cityEvents = useCity((s) => s.events);
+  const allCity = useCity((s) => s.events);
+  const filter = useCity((s) => s.filter);
+  const cityEvents = useMemo(() => allCity.filter((e) => inLayer(e, filter)), [allCity, filter]);
+  // the year range the city's events span (2023 to 2027 as the data grows), for the scrubber's reach
+  const citySpan = useMemo(() => {
+    if (!cityOn || !cityEvents.length) return null;
+    let lo = Infinity, hi = -Infinity;
+    for (const e of cityEvents) { const t = Date.parse(e.startsAt); if (t < lo) lo = t; if (t > hi) hi = t; }
+    return [Math.max(lo, Date.UTC(2023, 0, 1)), Math.min(hi, Date.UTC(2027, 11, 31))] as const;
+  }, [cityOn, cityEvents]);
   const ref = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(800);
   useEffect(() => {
@@ -39,13 +48,13 @@ export function Scrubber() {
 
   const now = Date.now();
   const [t0, t1] = useMemo(() => {
-    const lo = events.length ? Math.min(events[0].t, now - 365 * DAY) : now - 2 * 365 * DAY;
-    const hi = Math.max(now + (cityOn ? 120 : 45) * DAY, events.length ? events[events.length - 1].t + 30 * DAY : 0);
+    const lo = Math.min(events.length ? Math.min(events[0].t, now - 365 * DAY) : now - 2 * 365 * DAY, citySpan ? citySpan[0] : Infinity);
+    const hi = Math.max(now + (cityOn ? 120 : 45) * DAY, events.length ? events[events.length - 1].t + 30 * DAY : 0, citySpan ? citySpan[1] + 30 * DAY : 0);
     // snap to quarters so the range (and the year labels) only moves when it really must
     const q = (t: number, up: boolean) => { const d = new Date(t); const m = Math.floor(d.getUTCMonth() / 3) * 3 + (up ? 3 : 0); return Date.UTC(d.getUTCFullYear(), m, 1); };
     return [q(lo - 30 * DAY, false), q(hi, true)];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [events.length ? events[0].t : 0, events.length ? events[events.length - 1].t : 0, cityOn]);
+  }, [events.length ? events[0].t : 0, events.length ? events[events.length - 1].t : 0, cityOn, citySpan?.[0], citySpan?.[1]]);
   const H = 60, pad = 6, B = H - 18; // B: the axis; year labels sit below it, clear of the curve
   const x = (t: number) => pad + ((t - t0) / (t1 - t0)) * (w - pad * 2);
   const tOf = (px: number) => t0 + ((px - pad) / (w - pad * 2)) * (t1 - t0);

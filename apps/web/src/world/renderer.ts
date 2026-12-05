@@ -24,7 +24,7 @@ import { clearWorld, setWorld, type WorldApi } from './instance';
 import { NetworkLayout } from './network';
 import { CityLayer } from './city';
 import { GtaMap } from './gta';
-import { useCity, type CityEvent } from '@/state/city';
+import { inLayer, useCity, type CityEvent } from '@/state/city';
 
 const EXTENT = 1600;
 const PERSON_Y = 18;
@@ -163,11 +163,11 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     // events already standing as your rooms keep their own pillar
     const skip = new Set<string>();
     if (s.graph) for (const e of Object.values(s.graph.events)) if (e.url) skip.add(e.url);
-    cityLayer.setEvents(c.events, origin, wet, skip);
+    cityLayer.setEvents(c.filter === 'all' ? c.events : c.events.filter((e) => inLayer(e, c.filter)), origin, wet, skip);
     cityLayer.setTime(s.timeCursor);
   }
   const unsubCity = useCity.subscribe((c, prev) => {
-    if (c.events !== prev.events) cityDirty = true;
+    if (c.events !== prev.events || c.filter !== prev.filter) cityDirty = true;
     if (c.hovered !== prev.hovered) cityLayer.hovered = c.hovered;
   });
 
