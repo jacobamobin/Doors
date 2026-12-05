@@ -7,7 +7,7 @@ import { nodeName } from '@/state/graph';
 import { Avatar } from '@/ui/Avatar';
 import { CHANNELS, draftLocal, openUrl, pickChannel, type Channel, type Draft } from './draft';
 import { introUrl } from './intro';
-import { fetchDraft, isFixture } from '@/state/api';
+import { fetchDraft, isFixture, watchDraft } from '@/state/api';
 
 /** The whole type-in, from the moment a draft is shown (waiting for the server's text included), in ms. */
 const TYPE_BUDGET_MS = 2000;
@@ -38,8 +38,9 @@ function useTyped(text: string, deadline: number) {
   return { shown: text.slice(0, n), typing: n < text.length };
 }
 
-function Screen({ d, to, pending, deadline }: { d: Draft; to: Person; pending?: boolean; deadline: number }) {
-  const typed = useTyped(pending ? '' : d.body, deadline);
+function Screen({ d, to, pending, deadline, live }: { d: Draft; to: Person; pending?: boolean; deadline: number; live?: boolean }) {
+  // streamed text is already arriving at reading speed: show it as it comes, no type-in
+  const typed = useTyped(pending ? '' : d.body, live ? 0 : deadline);
   // the full text is laid out invisibly underneath, so the bubble has its final size from the first
   // letter and nothing below it moves while it types
   // while the server writes, the local draft holds the space invisibly and a quiet typing indicator
@@ -95,6 +96,8 @@ export function MessagePreview({ toId, aboutId, target, mode, initial }: { toId:
   const [copied, setCopied] = useState<string | null>(null);
   // drafts written by the server, per channel; `initial` came with the answer
   const [server, setServer] = useState<Partial<Record<Channel, Draft | 'loading' | 'failed'>>>(() => (initial ? { [initial.channel]: initial } : {}));
+  // the email as it streams in, per channel, and which channels were streamed (their final text shows without a type-in)
+  const [part, setPart] = useState<Partial<Record<Channel, Draft>>>({});
   const tm = useRef<ReturnType<typeof setTimeout> | null>(null);
   const useServer = !isFixture() && !!sessionId && mode !== 'hi';
   const got = server[channel];
@@ -104,15 +107,19 @@ export function MessagePreview({ toId, aboutId, target, mode, initial }: { toId:
     if (!useServer || got) return;
     setServer((m) => ({ ...m, [channel]: 'loading' }));
     let live = true;
-    fetchDraft({ sessionId: sessionId!, toId, aboutId, target, mode, channel })
+    const req = { sessionId: sessionId!, toId, aboutId, target, mode: mode as 'in' | 'hired', channel };
+    const stop = watchDraft(req, (p) => live && p.body && setPart((m) => ({ ...m, [channel]: { ...p, channel } })));
+    fetchDraft(req)
       .then((d) => live && setServer((m) => ({ ...m, [channel]: { ...d, channel } })))
       .catch(() => live && setServer((m) => ({ ...m, [channel]: 'failed' })));
-    return () => { live = false; };
+    return () => { live = false; stop(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [channel, useServer]);
   const local = useMemo(() => (g && to ? draftLocal({ g, to: toId, about: aboutId, targetName: nodeName(g, target), mode, channel }) : null), [g, to, toId, aboutId, target, mode, channel]);
-  const pending = got === 'loading';
-  const d = got && typeof got === 'object' ? got : local;
+  const streaming = got === 'loading' ? part[channel] : undefined;
+  const pending = got === 'loading' && !streaming;
+  const d = got && typeof got === 'object' ? got : streaming ?? local;
+  const live = !!part[channel];
   if (!g || !to || !d) return null;
   const copy = async (text: string, what: string) => {
     try { await navigator.clipboard.writeText(text); } catch { /* clipboard may be blocked */ }
@@ -130,11 +137,11 @@ export function MessagePreview({ toId, aboutId, target, mode, initial }: { toId:
           ))}
         </div>
       </div>
-      <Screen d={d} to={to} pending={pending} deadline={deadline} key={d.channel + (pending ? '…' : d.body)} />
-      <div className={`acts ${pending ? 'wait' : ''}`}>
+      <Screen d={d} to={to} pending={pending} deadline={deadline} live={live} key={d.channel + (pending ? '…' : live ? 'live' : d.body)} />
+      <div className={`acts ${pending || streaming ? 'wait' : ''}`}>
         <button className="btn sm" onClick={() => copy(d.subject ? `${d.subject}\n\n${d.body}` : d.body, 'msg')}>{copied === 'msg' ? 'Copied' : 'Copy'}</button>
         <a className="btn sm" href={openUrl(d, to)} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }}>Open in {CHANNELS.find((c) => c.id === d.channel)!.label}</a>
-        <span className="dtag">{pending ? 'Writing…' : 'Draft · not sent'}</span>
+        <span className="dtag">{pending || streaming ? 'Writing…' : 'Draft · not sent'}</span>
       </div>
       {d.blurb && (
         <div className={`blurb ${pending ? 'wait' : ''}`}>
