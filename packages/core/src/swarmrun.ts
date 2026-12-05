@@ -1,0 +1,287 @@
+import { randomUUID } from 'node:crypto';
+import { sql } from './sql';
+import { gpu, GpuDown, gpuConfigured, type Lane } from './gpu';
+import { Frontier, taskKey, type Task } from './frontier';
+import { SpendGuard, LIVE_CAPS } from './toolagent';
+import type { Page } from './fetch';
+import { flushAgentWrites, pageTasks, personTasks, runTask, answerOverPages, type SwarmFinding } from './agents';
+import type { StoredPage } from './agentroles';
+
+/** Seconds a live run keeps going and how many lanes it may use (docs/swarm.md). */
+export const SWARM_SECONDS = Number(process.env.SWARM_SECONDS ?? 120);
+export const SWARM_WIDTH = Number(process.env.SWARM_WIDTH ?? 128);
+const MAX_HOP = 3;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Keys from `tasks` that an agent already finished in any earlier run. */
+async function doneKeys(tasks: Task[]): Promise<Set<string>> {
+  if (!tasks.length) return new Set();
+  const keys = [...new Set(tasks.map((t) => `agent_${t.role}:${t.target}`))];
+  const rows = await sql()`select dedupe_key from jobs where status = 'done' and dedupe_key = any(${keys}::text[])`;
+  return new Set(rows.map((r) => (r.dedupe_key as string).replace(/^agent_([a-z]+):/, '$1|')));
+}
+async function pushAll(f: Frontier, tasks: Task[]): Promise<number> {
+  const fresh = tasks.filter((t) => !f.has(t));
+  f.markDone(await doneKeys(fresh));
+  let n = 0;
+  for (const t of fresh) if (f.push(t)) n++;
+  return n;
+}
+
+/** People and pages around a set of people: their own pages, their teammates (with tie counts), and their events. */
+async function around(personIds: string[], hop: number, seen: Set<string>): Promise<{ tasks: Task[]; people: string[] }> {
+  if (!personIds.length) return { tasks: [], people: [] };
+  const db = sql();
+  const tasks: Task[] = [];
+  const pages = await db`select distinct source_url from edges where (src_id = any(${personIds}::uuid[]) or dst_id = any(${personIds}::uuid[])) and not hidden and source_url like 'http%' limit 400`;
+  for (const r of pages) tasks.push(...pageTasks((r.source_url as string).replace(/#.*$/, ''), hop));
+  const mates = await db`select other, count(*)::int ties from (
+      select dst_id as other from edges where kind = 'teammate' and not hidden and src_id = any(${personIds}::uuid[])
+      union all select src_id from edges where kind = 'teammate' and not hidden and dst_id = any(${personIds}::uuid[])) x
+    join people p on p.id = x.other where not p.hidden group by other order by ties desc limit 300`;
+  const people: string[] = mates.map((m) => m.other as string).filter((id) => !seen.has(id));
+  for (const m of mates) if (!seen.has(m.other as string)) tasks.push(...personTasks(m.other as string, hop + 1, m.ties as number));
+  // Then the people they shared events with (most shared events first): the session's wider world.
+  const co = await db`select x.src_id as other, count(distinct x.dst_id)::int as shared from edges me join edges x on x.dst_id = me.dst_id and x.dst_kind = 'event'
+      join people p on p.id = x.src_id
+    where me.src_id = any(${personIds}::uuid[]) and me.dst_kind = 'event' and not me.hidden and not x.hidden and not p.hidden
+      and x.src_id <> all(${personIds}::uuid[]) and x.evidence <> all(${["You added this event", "You're here now"]}::text[])
+    group by 1 order by 2 desc limit 400`;
+  for (const c of co) if (!seen.has(c.other as string) && !people.includes(c.other as string)) { people.push(c.other as string); tasks.push(...personTasks(c.other as string, hop + 1, 0)); }
+  const evs = await db`select distinct ev.url from edges e join events ev on ev.id = e.dst_id where e.src_id = any(${personIds}::uuid[]) and e.dst_kind = 'event' and not e.hidden and ev.merged_into is null and ev.url like 'http%' limit 60`;
+  for (const e of evs) tasks.push(...pageTasks(e.url as string, hop + 1));
+  return { tasks, people };
+}
+
+export interface RunStats { tasks: number; failed: number; tokens: number; ties: number; roles: number; toolCalls?: number; pages?: number; searches?: number; scrapes?: number; endedBy: string }
+
+/**
+ * Runs a swarm: `width` lanes pull from the frontier until the deadline or until it is empty at the widest hop.
+ * At the deadline in-flight calls finish and nothing new starts. Each lane's work is recorded as agent_runs rows (slot 1..width).
+ */
+export async function runSwarm(o: { runId: string; sessionId: string | null; personId: string; lane: Lane; seconds: number; width: number; spend?: SpendGuard; log?: (s: string) => void }): Promise<RunStats> {
+  const f = new Frontier();
+  const spend = o.spend ?? new SpendGuard(LIVE_CAPS);
+  const claims = new Map<string, Promise<Page | null>>();
+  const deadline = Date.now() + o.seconds * 1000;
+  const seen = new Set<string>([o.personId]);
+  let ring = [o.personId];
+  let hop = 0;
+  await pushAll(f, [...personTasks(o.personId, 0, 99), ...(await around([o.personId], 0, seen)).tasks.filter((t) => t.hop === 0)]);
+  const stats: RunStats = { tasks: 0, failed: 0, tokens: 0, ties: 0, roles: 0, endedBy: 'deadline' };
+  let down = false, busy = 0, widening: Promise<void> | null = null;
+  const widen = () => widening ??= (async () => {
+    // The frontier ran dry: step one hop further out (people around the last ring).
+    while (!f.size && hop < MAX_HOP && Date.now() < deadline) {
+      const next = await around(ring, hop, seen);
+      for (const p of next.people) seen.add(p);
+      ring = next.people.length ? next.people : ring;
+      hop++;
+      await pushAll(f, next.tasks);
+      if (!next.people.length && !next.tasks.length) { hop = MAX_HOP; break; }
+    }
+  })().finally(() => { widening = null; });
+  if (o.lane !== 'batch') gpu.live(1);
+  try {
+    await Promise.all(Array.from({ length: o.width }, async (_, i) => {
+      const slot = i + 1;
+      while (!down && Date.now() < deadline) {
+        // Fair share and the fallback ladder: lanes above the current width wait.
+        if (slot > (o.lane === 'batch' ? gpu.width : gpu.runWidth(o.width))) { await sleep(250); continue; }
+        const t = f.pop();
+        if (!t) {
+          // Empty: step a hop further out; at the widest hop, wait only while other lanes may still hand on follow-ups.
+          if (hop < MAX_HOP) { await widen(); if (!f.size) await sleep(150); continue; }
+          if (busy === 0) break;
+          await sleep(150); continue;
+        }
+        busy++;
+        try {
+          const r = await runTask(t, { runId: o.runId, sessionId: o.sessionId, slot, lane: o.lane, spend, claims, deadline });
+          stats.tasks++; stats.tokens += r.tokens;
+          stats.ties += Number(r.found.ties ?? 0); stats.roles += Number(r.found.roles ?? 0);
+          stats.toolCalls = (stats.toolCalls ?? 0) + Number(r.found.toolCalls ?? 0); stats.pages = (stats.pages ?? 0) + Number(r.found.pages ?? 0);
+          const ups = r.followUps.filter((u) => u.hop <= MAX_HOP);
+          if (ups.length) await pushAll(f, ups);
+        } catch (e) {
+          stats.failed++;
+          if (e instanceof GpuDown) { down = true; stats.endedBy = 'endpoint unreachable'; }
+        } finally { busy--; }
+      }
+    }));
+  } finally {
+    if (o.lane !== 'batch') gpu.live(-1);
+    await flushAgentWrites();
+  }
+  if (!down && Date.now() < deadline) stats.endedBy = 'frontier empty';
+  stats.searches = spend.searches; stats.scrapes = spend.scrapes;
+  return stats;
+}
+
+// ---------------------------------------------------------------- live runs (one per picked session)
+
+/** Claims the live run for a session (one per session, ever; a jobs row swarm_run:<session>) and runs it. Null when another process took it. */
+export async function startLiveRun(sessionId: string, personId: string, log = console.log): Promise<RunStats | null> {
+  if (!gpuConfigured()) return null;
+  const db = sql();
+  const [run] = await db`insert into jobs (kind, dedupe_key, payload, status, locked_at) values ('swarm_run', ${'swarm_run:' + sessionId}, ${db.json({ sessionId, personId, seconds: SWARM_SECONDS, width: SWARM_WIDTH } as never)}, 'running', now())
+    on conflict (dedupe_key) do nothing returning id`;
+  if (!run) return null;
+  const stats = await runSwarm({ runId: run.id as string, sessionId, personId, lane: 'live', seconds: SWARM_SECONDS, width: SWARM_WIDTH }).catch((e) => { log('swarm run failed', String(e)); return null; });
+  await db`update jobs set status = 'done', finished_at = now(), result = ${db.json({ nodes: [], next: [], summary: '', data: stats } as never)} where id = ${run.id}`;
+  return stats;
+}
+
+/** Sessions picked in the last few minutes that have no live run yet (real users first, oldest first). */
+export async function sessionsNeedingRun(): Promise<{ id: string; person_id: string }[]> {
+  return sql()<{ id: string; person_id: string }[]>`select s.id, s.person_id from sessions s
+    where s.person_id is not null and s.status <> 'prewarm' and s.created_at > now() - interval '5 minutes'
+      and not exists (select 1 from jobs j where j.dedupe_key = 'swarm_run:' || s.id::text)
+    order by s.test, s.created_at limit 8`;
+}
+
+// ---------------------------------------------------------------- the overnight batch (seed sets, then the whole corpus)
+
+/** Next batch of work: the given seed people first (their pages and person agents), then stored pages no agent read, then people. */
+export async function nextBatchTasks(limit: number, seeds: string[]): Promise<Task[]> {
+  const db = sql();
+  if (seeds.length) {
+    const ids = seeds.splice(0, Math.ceil(limit / 6));
+    const tasks = ids.flatMap((id) => personTasks(id, 0));
+    const pages = await db`select distinct source_url from edges where (src_id = any(${ids}::uuid[]) or dst_id = any(${ids}::uuid[])) and not hidden and source_url like 'http%'`;
+    for (const r of pages) tasks.push(...pageTasks((r.source_url as string).replace(/#.*$/, ''), 0));
+    return tasks;
+  }
+  const pages = await db`select s.url from sources s where length(coalesce(s.markdown, '')) > 300
+      and (s.url like 'https://devpost.com/software/%' or s.url ~ '^https://[a-z0-9-]+\\.devpost\\.com/?$' or s.url like 'https://luma.com/%' or s.url like 'https://lu.ma/%')
+      and not exists (select 1 from jobs j where j.dedupe_key in ('agent_relationship:' || s.url, 'agent_event:' || s.url) and j.status = 'done')
+    order by (s.url like 'https://devpost.com/software/%') desc, s.fetched_at desc limit ${limit}`;
+  if (pages.length) return pages.flatMap((r) => pageTasks(r.url as string, 0));
+  const people = await db`select p.id from people p where not p.hidden and (p.devpost is not null or p.github is not null)
+      and not exists (select 1 from jobs j where j.dedupe_key = 'agent_profile:person:' || p.id::text and j.status = 'done')
+    order by p.confidence desc limit ${Math.ceil(limit / 3)}`;
+  return people.flatMap((p) => personTasks(p.id as string, 0));
+}
+
+/** The batch: lanes take whatever live runs leave (the limiter gives batch a slot only when no live run is going). */
+export async function runBatch(runId: string, width: number, seeds: string[], shouldStop: () => Promise<boolean>, log = console.log, spend = new SpendGuard({ searches: 2000, scrapes: 20_000, exaUsd: 10 })): Promise<RunStats> {
+  const f = new Frontier();
+  const claims = new Map<string, Promise<Page | null>>();
+  const stats: RunStats = { tasks: 0, failed: 0, tokens: 0, ties: 0, roles: 0, endedBy: 'done' };
+  let refilling: Promise<void> | null = null, exhausted = false, stop = false, down = false;
+  const refill = () => refilling ??= (async () => {
+    const tasks = await nextBatchTasks(width * 4, seeds);
+    if (!tasks.length) { exhausted = true; return; }
+    await pushAll(f, tasks);
+  })().catch((e) => log('batch refill failed', String(e))).finally(() => { refilling = null; });
+  const stopper = setInterval(async () => { try { if (await shouldStop()) stop = true; } catch { /* keep going */ } }, 5000);
+  try {
+    await Promise.all(Array.from({ length: width }, async (_, i) => {
+      const slot = i + 1;
+      while (!stop && !down) {
+        if (slot > gpu.width) { await sleep(500); continue; }
+        if (f.size < width) void refill();
+        const t = f.pop();
+        if (!t) { if (exhausted && !refilling) break; await (refilling ?? sleep(300)); continue; }
+        try {
+          const r = await runTask(t, { runId, sessionId: null, slot, lane: 'batch', spend, claims, deadline: Date.now() + 90_000 });
+          if (claims.size > 20_000) claims.clear();
+          stats.tasks++; stats.tokens += r.tokens; stats.ties += Number(r.found.ties ?? 0); stats.roles += Number(r.found.roles ?? 0);
+          // The batch reads one hop past the seeds (people and pages the agents found), never further.
+          const ups = r.followUps.filter((u) => u.hop <= 1);
+          if (ups.length) await pushAll(f, ups);
+        } catch (e) {
+          stats.failed++;
+          if (e instanceof GpuDown) { down = true; stats.endedBy = 'endpoint unreachable'; }
+        }
+      }
+    }));
+  } finally { clearInterval(stopper); await flushAgentWrites(); }
+  if (stop) stats.endedBy = 'stopped';
+  return stats;
+}
+
+// ---------------------------------------------------------------- chat questions (ask_swarm)
+
+/** Candidate pages for a question: full-text over the session's world first, then over everything stored. */
+export async function pagesForQuestion(question: string, sessionId: string | null, max = 64): Promise<StoredPage[]> {
+  const db = sql();
+  const q = question.replace(/[^\p{L}\p{N}\s'-]/gu, ' ').trim();
+  if (!q) return [];
+  const local = sessionId ? await db<StoredPage[]>`
+    with urls as (select distinct e.source_url as u from session_items i join edges e on e.src_id = i.node_id or e.dst_id = i.node_id where i.session_id = ${sessionId} and not e.hidden)
+    select s.url, coalesce(s.title, '') as title, left(coalesce(s.markdown, ''), 8000) as markdown from sources s join urls on urls.u = s.url
+    where s.search @@ websearch_to_tsquery('english', ${q}) order by ts_rank(s.search, websearch_to_tsquery('english', ${q})) desc limit ${max}` : [];
+  if (local.length >= max) return local;
+  const have = new Set(local.map((p) => p.url));
+  const global = await db<StoredPage[]>`select url, coalesce(title, '') as title, left(coalesce(markdown, ''), 8000) as markdown from sources
+    where search @@ plainto_tsquery('english', ${q}) order by ts_rank(search, plainto_tsquery('english', ${q})) desc limit ${max}`;
+  return [...local, ...global.filter((p) => !have.has(p.url))].slice(0, max);
+}
+
+/** Answers one chat question on the GPU host (the swarm_ask job handler). */
+export async function answerAsk(askId: string, sessionId: string | null, question: string, width = 64, ms = 4000): Promise<{ findings: SwarmFinding[]; agents: number; tokens: number }> {
+  const pages = (await pagesForQuestion(question, sessionId, width)).slice(0, Math.min(width, gpu.runWidth(width)));
+  return pages.length ? answerOverPages(question, pages, { runId: askId, sessionId, slot: null, lane: 'answer' }, ms) : { findings: [], agents: 0, tokens: 0 };
+}
+
+/**
+ * Web side of ask_swarm: the question becomes a swarm_ask job (no session link, so it never touches ready) that the worker on the GPU host
+ * claims ahead of deeper work; this waits for its result within the time box plus a little.
+ */
+export async function askSwarm(question: string, sessionId: string | null, waitMs = 6500): Promise<{ findings: SwarmFinding[]; agents: number; tokens: number } | null> {
+  const db = sql();
+  const askId = randomUUID();
+  const [a] = await db`insert into jobs (kind, dedupe_key, payload) values ('swarm_ask', ${'swarm_ask:' + askId}, ${db.json({ askId, sessionId, question: question.slice(0, 400) } as never)}) returning id`;
+  const end = Date.now() + waitMs;
+  while (Date.now() < end) {
+    await sleep(200);
+    const [r] = await db`select status, result from jobs where id = ${a.id}`;
+    if (r?.status === 'done') return (r.result?.data ?? null) as never;
+    if (r?.status === 'dead') return null;
+  }
+  // Nobody answered in time (no GPU host running): withdraw the question so it is not answered later for nobody.
+  await db`update jobs set status = 'done', finished_at = now(), result = ${db.json({ nodes: [], next: [], summary: '', data: null } as never)} where id = ${a.id} and status = 'pending'`;
+  return null;
+}
+
+// ---------------------------------------------------------------- counters
+
+const TOTALS = new Map<string, { at: number; p: Promise<AgentTotals> }>();
+export type AgentTotals = Awaited<ReturnType<typeof loadTotals>>;
+/** Global and per-session agent counters, straight from the database (real numbers only). Global ones are cached for 20 s. */
+export function agentTotals(sessionId?: string): Promise<AgentTotals> {
+  const k = sessionId ?? '*';
+  const hit = TOTALS.get(k);
+  if (hit && Date.now() - hit.at < (sessionId ? 1500 : 20_000)) return hit.p;
+  const p = loadTotals(sessionId).catch((e) => { TOTALS.delete(k); throw e; });
+  TOTALS.set(k, { at: Date.now(), p });
+  if (TOTALS.size > 300) TOTALS.delete(TOTALS.keys().next().value!);
+  return p;
+}
+async function loadTotals(sessionId?: string) {
+  const db = sql();
+  const sid = sessionId ?? null;
+  const [r] = await db`select count(*) filter (where j.status = 'done')::int as runs, count(*) filter (where j.status = 'running')::int as running,
+      count(*) filter (where j.status = 'dead')::int as failed,
+      count(distinct j.result->'data'->>'url') filter (where j.status = 'done' and j.kind <> 'agent_verifier')::int as pages,
+      coalesce(sum(coalesce((j.result->'data'->>'promptTokens')::bigint, 0) + coalesce((j.result->'data'->>'completionTokens')::bigint, 0)), 0)::bigint as tokens,
+      count(*) filter (where j.kind = 'agent_verifier' and j.status = 'done')::int as checked,
+      count(*) filter (where j.kind = 'agent_verifier' and j.result->'data'->'found'->>'supported' = '0')::int as rejected
+    from jobs j where j.kind like 'agent\\_%' and (${sid}::uuid is null or j.id in (select job_id from session_jobs where session_id = ${sid}::uuid))`;
+  const byRole = await db`select substr(j.kind, 7) as role, count(*)::int n from jobs j where j.kind like 'agent\\_%' and j.status = 'done' and (${sid}::uuid is null or j.id in (select job_id from session_jobs where session_id = ${sid}::uuid)) group by 1`;
+  const facts = await db`select f->>'kind' as kind, count(*) filter (where (f->>'written')::boolean)::int as written
+    from jobs j, jsonb_array_elements(case when jsonb_typeof(j.result->'data'->'facts') = 'array' then j.result->'data'->'facts' else '[]' end) f
+    where j.kind like 'agent\\_%' and j.kind <> 'agent_verifier' and j.status = 'done' and (${sid}::uuid is null or j.id in (select job_id from session_jobs where session_id = ${sid}::uuid)) group by 1`;
+  const w = (k: string) => (facts.find((x) => x.kind === k)?.written as number) ?? 0;
+  const [rev] = sessionId ? await db`select coalesce(max(seq), 0)::bigint as v from agent_events where session_id = ${sessionId}` : [{ v: r.runs }];
+  return {
+    agentRuns: r.runs as number, running: r.running as number, failed: r.failed as number, pagesRead: r.pages as number, tokensOnTelus: Number(r.tokens),
+    byRole: Object.fromEntries(byRole.map((x) => [x.role as string, x.n as number])) as Record<string, number>,
+    tiesAdded: w('tie'), rolesAdded: w('role'), eventRolesAdded: w('event_person'), sponsorsAdded: w('sponsor'),
+    verifierChecked: r.checked as number, verifierRejected: r.rejected as number,
+    verifierRejectionRate: r.checked ? Math.round(((r.rejected as number) / (r.checked as number)) * 1000) / 1000 : null,
+    revision: Number(rev.v), ranOn: 'TELUS GPU', model: process.env.QWEN_MODEL ?? null,
+  };
+}
+export { taskKey };

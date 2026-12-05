@@ -1,4 +1,4 @@
-import { sessionSwarm } from '@rooms/core';
+import { agentTotals, sessionSwarm } from '@rooms/core';
 import { bad, checkSession } from '../../../_guard';
 
 export const dynamic = 'force-dynamic';
@@ -14,13 +14,18 @@ export const dynamic = 'force-dynamic';
  * (people and events are distinct ids across all results). ready and settled are the same as GET /status (settled: the person is
  * picked, nothing is queued, running or still delivering, and the session has been quiet briefly).
  * Poll-safe: one lean query per call, shared by callers within 300 ms; a settled swarm is served from memory for 5 s.
+ * Additive (docs/swarm.md): each agent may carry url, title, recalled (read from a stored copy; ms is null for those) and, for GPU agents,
+ * gpu = { role, slot 1..128, goal, steps: [{ tool, arg, ms, bytes, ok, note? }], model, ranOn: 'TELUS GPU', promptTokens, completionTokens, found };
+ * totals.pages = distinct pages read. gpu = { session: AgentTotals, global: AgentTotals } (agentRuns, pagesRead, tokensOnTelus, byRole,
+ * tiesAdded, rolesAdded, verifierChecked/Rejected/RejectionRate) and revision (grows whenever an agent writes; refresh when it changes).
  */
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const err = await checkSession(id);
   if (err) return err;
   try {
-    return Response.json(await sessionSwarm(id), { headers: { 'Cache-Control': 'no-store' } });
+    const [swarm, session, global] = await Promise.all([sessionSwarm(id), agentTotals(id).catch(() => null), agentTotals().catch(() => null)]);
+    return Response.json({ ...swarm, gpu: { session, global }, revision: session?.revision ?? 0 }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (e) {
     console.error('swarm failed', String(e));
     return bad('Temporarily unavailable', 503);
