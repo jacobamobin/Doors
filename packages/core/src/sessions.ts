@@ -160,3 +160,21 @@ export async function startSessionForDevpost(name: string, devpost: string, test
   await enqueue(store(), sessionId, { kind: 'devpost_profile', key: devpost.toLowerCase(), payload: { username: devpost } }, 0);
   return sessionId;
 }
+
+/**
+ * The client's location signal for a session. With coordinates: store them and check presence now. With null (location turned off):
+ * forget the coordinates and hide this person's "You're here now" edges so nothing says they are somewhere.
+ */
+export async function setSessionLocation(sessionId: string, lat: number | null, lng: number | null): Promise<boolean> {
+  const s = await getSession(sessionId);
+  if (!s) return false;
+  const db = sql();
+  const on = lat != null && lng != null;
+  await db`update sessions set lat = ${on ? lat : null}, lng = ${on ? lng : null} where id = ${sessionId}`;
+  if (s.person_id) {
+    if (on) await markPresence(sessionId, s.person_id as string, lat, lng, !!s.test).catch((e) => console.error('presence failed', String(e)));
+    else await db`update edges set hidden = true where src_id = ${s.person_id} and evidence = ${HERE_NOW} and not hidden`;
+    forgetGraphs();
+  }
+  return true;
+}
