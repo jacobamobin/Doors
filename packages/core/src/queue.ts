@@ -44,6 +44,7 @@ export interface JobStore {
   attach(sessionId: string, jobId: string, depth: number): Promise<boolean>;
   sessionsOf(jobId: string): Promise<{ sessionId: string; depth: number }[]>;
   countForSession(sessionId: string): Promise<number>;
+  countAtDepth(sessionId: string, depth: number): Promise<number>;
   addItems(sessionId: string, nodes: NodeRef[]): Promise<void>;
   addEvent(sessionId: string, e: SessionEvent): Promise<void>;
   /** Takes the oldest pending job and marks it running, or returns null. */
@@ -61,6 +62,8 @@ export interface JobStore {
 
 export const MAX_DEPTH = 2;
 export const MAX_JOBS_PER_SESSION = 150;
+/** Depth-2 jobs are background enrichment: at most this many per session so the first graph appears quickly. */
+export const MAX_DEEP_JOBS_PER_SESSION = 40;
 export const MAX_ATTEMPTS = 3;
 export const REUSE_MS = 7 * 24 * 3600 * 1000;
 export const DEAD_RETRY_MS = 3600 * 1000;
@@ -78,6 +81,7 @@ export async function enqueue(store: JobStore, sessionId: string, spec: JobSpec,
     return job.status === 'done' || job.status === 'dead' ? 'reused' : 'attached';
   }
   if ((await store.countForSession(sessionId)) >= MAX_JOBS_PER_SESSION) return 'capped';
+  if (depth >= MAX_DEPTH && (await store.countAtDepth(sessionId, MAX_DEPTH)) >= MAX_DEEP_JOBS_PER_SESSION) return 'capped';
 
   if (job?.status === 'dead' && now - (job.finishedAt ?? 0) < DEAD_RETRY_MS) return 'reused';
   let fresh = false;
@@ -196,6 +200,7 @@ export class MemoryJobStore implements JobStore {
   }
   async sessionsOf(jobId: string) { return this.links.filter((l) => l.jobId === jobId).map(({ sessionId, depth }) => ({ sessionId, depth })); }
   async countForSession(sessionId: string) { return this.links.filter((l) => l.sessionId === sessionId).length; }
+  async countAtDepth(sessionId: string, depth: number) { return this.links.filter((l) => l.sessionId === sessionId && l.depth >= depth).length; }
   async addItems(sessionId: string, nodes: NodeRef[]) {
     const cur = this.items.get(sessionId) ?? [];
     for (const n of nodes) if (!cur.some((c) => c.kind === n.kind && c.id === n.id)) cur.push(n);
