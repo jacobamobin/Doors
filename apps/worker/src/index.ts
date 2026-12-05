@@ -2,7 +2,14 @@ import { PgJobStore, gpu, gpuStats, gpuConfigured, runJob, sessionsNeedingRun, s
 import { handlers } from './handlers/index';
 
 const db = sql();
-const [{ now }] = await db`select now()`;
+// A database restart or a dropped connection must not end the worker: log it and keep going (claims retry with backoff below).
+const transient = (e: unknown) => /CONNECTION_|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|57P0[13]|terminating connection|Connection terminated|socket hang up|getaddrinfo/i.test(String((e as Error)?.message ?? e) + String((e as { code?: string })?.code ?? ''));
+process.on('unhandledRejection', (e) => { console.error(transient(e) ? 'database blip (kept running):' : 'unhandled rejection (kept running):', String(e).slice(0, 200)); });
+process.on('uncaughtException', (e) => { if (transient(e)) { console.error('database blip (kept running):', String(e).slice(0, 200)); return; } console.error('fatal', e); process.exit(1); });
+let now: unknown;
+for (let wait = 1000; ; wait = Math.min(wait * 2, 30_000)) {
+  try { [{ now }] = await db`select now()`; break; } catch (e) { console.error(`database not reachable, retrying in ${wait / 1000} s:`, String(e).slice(0, 120)); await new Promise((r) => setTimeout(r, wait)); }
+}
 const concurrency = Number(process.env.WORKER_CONCURRENCY ?? 32);
 console.log('worker up', now, `concurrency=${concurrency}`);
 
@@ -13,6 +20,7 @@ process.on('SIGINT', () => (stopping = true));
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let running = 0;
+let claimFails = 0;
 let ran = 0;
 
 const reaper = setInterval(async () => {
@@ -52,10 +60,14 @@ while (!stopping) {
     claimed = await runOneDetached();
   } catch (e) {
     running--;
-    console.error('claim failed', String(e));
-    await sleep(2000);
+    // Back off while the database is away (a restart takes a minute or two), then pick up where the queue is.
+    claimFails++;
+    const wait = Math.min(30_000, 1000 * 2 ** Math.min(claimFails, 5));
+    console.error(`claim failed (${claimFails}), retrying in ${wait / 1000} s:`, String(e).slice(0, 160));
+    await sleep(wait);
     continue;
   }
+  claimFails = 0;
   if (!claimed) await sleep(400);
 }
 
