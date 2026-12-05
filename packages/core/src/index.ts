@@ -46,3 +46,4 @@ export * from './frontier';
 export * from './agents';
 export * from './swarmrun';
 export * from './prewarm';
+export * from './toolagent';

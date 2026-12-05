@@ -198,4 +198,3 @@ export function precheck(f: Finding, pageText: string, ownPage = false): string 
   return null;
 }
 export const asTie = (r: string | null | undefined): TieType => ((TIE_TYPES as readonly string[]).includes(String(r)) ? r : 'built_together') as TieType;
-export { cleanQuote, RAN_ON };
