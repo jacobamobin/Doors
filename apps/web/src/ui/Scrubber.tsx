@@ -122,7 +122,7 @@ export function Scrubber() {
   const cx = cursor == null ? x(now) : x(cursor);
   return (
     <>
-      <div className="scrub" ref={ref} onPointerDown={onDown} onDoubleClick={() => setTime(null)}>
+      <div className="scrub" ref={ref} onPointerDown={onDown} onDoubleClick={() => { stopReplay?.(); stopReplay = null; setTime(null); }}>
         <svg>
           <defs>
             <linearGradient id="densityFill" x1="0" y1="0" x2="0" y2="1">
@@ -147,7 +147,7 @@ export function Scrubber() {
           {cursor != null && <circle className="handle" cx={cx} cy={B} r={5} />}
         </svg>
       </div>
-      <button type="button" className="scrub-date" onClick={() => setTime(null)} title={cursor == null ? 'Showing now' : 'Back to now'} aria-label={cursor == null ? 'Showing now' : 'Back to now'}>{cursor == null ? 'Now' : new Date(cursor).toLocaleDateString('en-CA', { month: 'short', year: 'numeric' })}</button>
+      <button type="button" className="scrub-date" onPointerDown={(e) => e.stopPropagation()} onClick={() => { stopReplay?.(); stopReplay = null; setTime(null); }} title={cursor == null ? 'Showing now' : 'Back to now'} aria-label={cursor == null ? 'Showing now' : 'Back to now'}>{cursor == null ? 'Now' : new Date(cursor).toLocaleDateString('en-CA', { month: 'short', year: 'numeric' })}</button>
       <button className="btn" onClick={() => replay(t0, setTime)}>Replay</button>
     </>
   );

@@ -145,29 +145,59 @@ export function AskBar() {
   const [sel, setSel] = useState(0);
   const [closed, setClosed] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  /** a demo key pressed before the map was ready: it fires (and its Enter with it) once the map is */
+  const pending = useRef<{ n: number; go: boolean } | null>(null);
+  const [waiting, setWaiting] = useState(false);
   useEffect(() => {
     if (!isDemo()) return;
-    const k = (e: KeyboardEvent) => {
-      // the ask bar keeps focus after an answer, so an empty ask bar takes the keys too
-      const t = e.target;
-      const typing = (t instanceof HTMLInputElement && !(t === inputRef.current && t.value.trim() === '')) || t instanceof HTMLTextAreaElement || (t instanceof HTMLElement && t.isContentEditable);
-      if (typing || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
-      const n = Number(e.key);
-      if (!(n >= 1 && n <= 6) || useRooms.getState().phase !== 'ready') return;
+    const put = (n: number, go: boolean) => {
       const q = demoQuestions(useRooms.getState().graph)[n - 1];
-      if (!q) return;
-      e.preventDefault();
-      e.stopPropagation();
+      if (!q) return false;
+      if (go) { useRooms.getState().ask(q); setText(''); return true; }
       setText(q);
       setClosed(true);
       // focus now, so an Enter pressed straight after lands in the input; the caret goes to the end
       // once React has written the value
       inputRef.current?.focus();
       requestAnimationFrame(() => { const el = inputRef.current; if (el) { el.focus(); el.setSelectionRange(q.length, q.length); } });
+      return true;
+    };
+    const k = (e: KeyboardEvent) => {
+      // the ask bar keeps focus after an answer, so an empty ask bar takes the keys too
+      const t = e.target;
+      const typing = (t instanceof HTMLInputElement && !(t === inputRef.current && t.value.trim() === '')) || t instanceof HTMLTextAreaElement || (t instanceof HTMLElement && t.isContentEditable);
+      // Enter straight after an early key: it waits with the key
+      if (pending.current && e.key === 'Enter' && !typing) { e.preventDefault(); e.stopPropagation(); pending.current.go = true; return; }
+      if (typing || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+      const n = Number(e.key);
+      if (!(n >= 1 && n <= 6)) return;
+      const ph = useRooms.getState().phase;
+      if (ph !== 'ready') {
+        // too early (the map is still loading): hold the key and say so on the ask bar
+        // (a ?s= link starts on the entry screen while its session loads: that counts as loading too)
+        if ((ph === 'enter' || ph === 'candidates') && !new URLSearchParams(window.location.search).has('s')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        pending.current = { n, go: false };
+        setWaiting(true);
+        return;
+      }
+      if (!demoQuestions(useRooms.getState().graph)[n - 1]) return;
+      e.preventDefault();
+      e.stopPropagation();
+      put(n, false);
     };
     // capture phase: decided before the focused ask bar can take the digit as text
     window.addEventListener('keydown', k, true);
-    return () => window.removeEventListener('keydown', k, true);
+    const off = useRooms.subscribe((s) => {
+      if (s.phase !== 'ready' || !s.graph || !pending.current) return;
+      const p = pending.current;
+      pending.current = null;
+      setWaiting(false);
+      // after the landing has started, so the question does not race the first frame
+      setTimeout(() => put(p.n, p.go), 120);
+    });
+    return () => { window.removeEventListener('keydown', k, true); off(); };
   }, []);
   const { hits, searching, typed } = useTypeahead(text, graph, origin, phase === 'ready' && view === 'map' && !/^https?:/i.test(text.trim()));
   // the list opens as soon as a name is being typed: own-map matches, then a shimmer row while the web
@@ -241,7 +271,7 @@ export function AskBar() {
           ))}
         </div>
       )}
-      <form className={`ask glass glass-strong ${phase === 'ready' ? 'pulse' : ''}`} data-drop="ask" onSubmit={(e) => { e.preventDefault(); submit(); }} key={phase === 'ready' ? 'r' : 'b'}>
+      <form className={`ask glass glass-strong ${phase === 'ready' ? 'pulse' : ''} ${waiting ? 'waiting' : ''}`} data-drop="ask" onSubmit={(e) => { e.preventDefault(); submit(); }} key={phase === 'ready' ? 'r' : 'b'}>
         {chips.length > 0 && (
           <div className="chips">
             {chips.map((c) => {
@@ -266,7 +296,7 @@ export function AskBar() {
             else if (e.key === 'Escape') setClosed(true);
             else if (hits.length && (e.key === 'Tab' || (e.key === 'Enter' && sel > 0))) { e.preventDefault(); choose(hits[sel]); }
           }}
-          onBlur={() => setClosed(true)} onFocus={() => setClosed(false)} placeholder={view === 'network' && !chips.length ? 'Type to filter everyone you know' : linkHint && !chips.length ? 'Paste a Luma or Devpost link for the event you are at' : placeholder} aria-label="Ask Rooms" />
+          onBlur={() => setClosed(true)} onFocus={() => setClosed(false)} placeholder={waiting ? 'Loading your map…' : view === 'network' && !chips.length ? 'Type to filter everyone you know' : linkHint && !chips.length ? 'Paste a Luma or Devpost link for the event you are at' : placeholder} aria-label="Ask Rooms" />
         <button className="go" type="submit" aria-label="Ask">
           <svg width="17" height="17" viewBox="0 0 16 16" fill="none"><path d="M3 8h9M8.5 4.5 12 8l-3.5 3.5" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </button>

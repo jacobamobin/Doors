@@ -3,7 +3,7 @@
  *  side may send these before the typed contract knows them, so both read their input defensively. */
 import { useEffect } from 'react';
 import { useRooms } from '@/state/store';
-import { useCity, type CityEvent, type Post } from '@/state/city';
+import { timeOf, useCity, type CityEvent, type Post } from '@/state/city';
 import { world } from '@/world/instance';
 import { PostStrip } from '@/ui/Posts';
 
@@ -41,8 +41,8 @@ export function CityBlock({ block }: { block: object }) {
       {b.title && <div className="sect">{b.title}</div>}
       {list.slice(0, 12).map((e) => (
         <button key={e.id} className="ag" onClick={() => open(e)}>
-          <span className="ag-t"><b>{new Date(e.startsAt).toLocaleDateString('en-CA', { weekday: 'short', day: 'numeric' })}</b>{new Date(e.startsAt).toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit' })}</span>
-          <span className="ag-bd"><b>{e.name}</b><small>{e.placeName ?? 'Venue to be announced'}{e.attendeeCount != null ? ` · ${e.attendeeCount} going` : ''}</small></span>
+          <span className="ag-t"><b>{new Date(e.startsAt).toLocaleDateString('en-CA', { weekday: 'short', day: 'numeric' })}</b>{timeOf(e)}</span>
+          <span className="ag-bd"><b>{e.name}</b><small>{e.placeName ?? 'Venue to be announced'}{e.area ? ` · ${e.area}` : ''}{e.attendeeCount != null ? ` · ${e.attendeeCount} going` : ''}</small></span>
         </button>
       ))}
     </div>
