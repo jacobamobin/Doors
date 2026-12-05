@@ -9,7 +9,7 @@ import { BudgetSpent, creditsUsed, FIRECRAWL_CAP, priorityIds, Semaphore } from 
 
 const arg = (k: string, d: string) => process.argv.find((a) => a.startsWith(`--${k}=`))?.split('=')[1] ?? d;
 const max = Number(arg('max', '1200')), limit = Number(arg('limit', '60')), deadline = Date.now() + Number(arg('minutes', '8')) * 60_000;
-export const LINKEDIN_CAP = Number(process.env.SOCIAL_LINKEDIN_CAP ?? 6000);
+export const LINKEDIN_CAP = Number(process.env.SOCIAL_LINKEDIN_CAP ?? 12000);
 const db = sql();
 // --set=priority: only the demo's priority people (posts-lib priorityIds).
 const only = process.argv.includes('--set=priority') ? await priorityIds() : null;
