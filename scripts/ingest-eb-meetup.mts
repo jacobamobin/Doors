@@ -30,14 +30,20 @@ function torontoMidnight(d: string): string {
   for (const off of ['-04:00', '-05:00']) { const t = new Date(`${d}T00:00:00${off}`); const h = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto', hour: '2-digit', hourCycle: 'h23' }).format(t); if (h === '00') return t.toISOString(); }
   return new Date(`${d}T05:00:00Z`).toISOString();
 }
+const TECHWORD = /tech|devfest|developers?|\bdevs?\b|devops|software|engineer|coding|\bcode\b|programming|python|javascript|typescript|\brust\b|react|golang|\bjava\b|(?:^|[^a-z])ai\b|torontoai|toronto ai|\bml\b|llm|\bgpt|agentic|\bagents?\b|\bdata\b|cloud|kubernetes|security|cyber|blockchain|web3|crypto|startups?|founders?|saas|\bproduct\b|\bux\b|\bqa\b|testers?|testing|\bhack|robot|\biot\b|\bapi\b|open ?source|linux|\baws\b|\bgcp\b|azure|figma/i;
 const stats: Record<string, number> = { eventbrite: 0, meetup: 0, skippedDuplicate: 0, skippedNotTech: 0, skippedOutside: 0, noVenue: 0 };
 const byYear: Record<string, number> = {};
+const samples: { kept: string[]; dropped: string[] } = { kept: [], dropped: [] };
+const note = (list: string[], tag: string, name: string) => { if (list.length < 60) list.push(`${tag}: ${name}`); };
 async function store(source: string, e: { name: string; url: string; startsAt: string; endsAt: string | null; lat: number; lng: number; venue: string | null; address: string | null; image: string | null; host: string | null; count: number | null; description: string | null }) {
   if (isJunkTitle(e.name)) return;
-  if (!keepArea(e.lat, e.lng, isHackathon(e.name))) { stats.skippedOutside++; return; }
+  if (!keepArea(e.lat, e.lng, isHackathon(e.name))) { stats.skippedOutside++; note(samples.dropped, 'outside', e.name); return; }
   const l = { apiId: `${source}:${e.url}`, name: e.name, url: e.url, startsAt: e.startsAt, endsAt: e.endsAt, lat: e.lat, lng: e.lng, venueName: e.venue, address: e.address, placeExternalId: null, hosts: e.host ? [{ name: e.host, url: null, lumaId: null, instagram: null, x: null, headline: null, photoUrl: null }] : [], attendeeCount: e.count, featuredGuests: [], calendarId: null, calendarName: null, calendarDesc: null, calendarCity: null, virtual: false, coverUrl: e.image } as LumaListing;
-  if (classifyTech(l) === 'no') { stats.skippedNotTech++; return; }
-  if (await seenElsewhere(e.name, e.startsAt)) { stats.skippedDuplicate++; return; }
+  // Meetup groups include business and social groups: an 'unclear' title needs a clear tech word of its own.
+  const verdict = classifyTech(l);
+  if (verdict === 'no' || (source === 'meetup' && verdict !== 'tech' && !TECHWORD.test(e.name))) { stats.skippedNotTech++; note(samples.dropped, 'not tech', e.name); return; }
+  if (await seenElsewhere(e.name, e.startsAt)) { stats.skippedDuplicate++; note(samples.dropped, 'duplicate', e.name); return; }
+  note(samples.kept, source, `${e.name} (${e.startsAt.slice(0, 10)}, ${e.venue ?? e.address ?? ''})`);
   if (dry) { stats[source]++; return; }
   const tags = tagsFor(l);
   const id = await upsertCityEvent({ ...l, tags: [...new Set([...tags, source])], kind: tags.includes('hackathon') ? 'hackathon' : 'meetup', source }, placeCache);
@@ -98,4 +104,5 @@ if (!only || only === 'meetup') {
   }
 }
 console.log('done', { ...stats }, byYear);
+console.log('KEPT SAMPLE\n' + samples.kept.slice(0, 20).join('\n') + '\nDROPPED SAMPLE\n' + samples.dropped.slice(0, 24).join('\n'));
 process.exit(0);
