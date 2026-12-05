@@ -141,8 +141,9 @@ export async function sessionTotals(sessionId: string) {
        union select j.result->>'url' from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and j.status = 'done' and j.result->>'url' is not null) x) as pages,
     (select count(distinct substring(url from '^https?://([^/]+)'))::int from agent_events where session_id = ${sessionId} and url is not null) as hosts,
     (select count(*)::int from agent_events where session_id = ${sessionId} and agent in ('resolve', 'place')) as searches,
-    (select count(*)::int from session_items where session_id = ${sessionId} and kind = 'person') as people,
-    (select count(*)::int from session_items where session_id = ${sessionId} and kind = 'event') as events,
+    (select count(distinct p.id)::int from session_items i join people p on p.id = i.node_id
+       where i.session_id = ${sessionId} and i.kind = 'person' and not p.hidden and p.confidence >= 0.6 and p.id is distinct from (select person_id from sessions where id = ${sessionId})) as people,
+    (select count(distinct coalesce(e.merged_into, e.id))::int from session_items i join events e on e.id = i.node_id where i.session_id = ${sessionId} and i.kind = 'event') as events,
     (select count(*)::int from edges e where exists (select 1 from session_items i where i.session_id = ${sessionId} and i.node_id = e.src_id)
        and exists (select 1 from session_items i where i.session_id = ${sessionId} and i.node_id = e.dst_id)) as links`;
   return { pagesRead: r.pages as number, sourcesSearched: (r.hosts as number) + (r.searches as number), peopleFound: r.people as number, eventsFound: r.events as number, linksFound: r.links as number };

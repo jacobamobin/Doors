@@ -1,4 +1,4 @@
-import { agentEventsAfter, itemsAfter, sessionStatus, getCandidates } from '@rooms/core';
+import { agentEventsAfter, itemsAfter, sessionStatus, getCandidates, loadGraph } from '@rooms/core';
 import { checkSession } from '../../../_guard';
 
 export const dynamic = 'force-dynamic';
@@ -11,6 +11,7 @@ export const maxDuration = 300;
  *   event: item        data: {seq, kind, nodeId, addedAt}
  *   event: candidates  data: {status:'ready', candidates}   (once, while the session is still choosing who it is; same shape as GET /candidates)
  *   event: status      data: {status, pending, running, done, dead, ready, settled, pagesRead, sourcesSearched, peopleFound, eventsFound, linksFound} (sent when it changes)
+ *   event: graph       data: Graph   (once, the first time `ready` flips true; same shape as GET /graph, so no extra fetch is needed)
  * ready = depth 0-1 jobs are done; settled = everything drained (the final status event, after which the stream ends with `retry: 20000` if nothing changes for 60 s).
  */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -37,6 +38,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       let lastBeat = Date.now();
       let lastChange = Date.now();
       let sentCandidates = false;
+      let sentGraph = false;
       const tick = async () => {
         if (closed) return;
         try {
@@ -46,6 +48,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
           if (!sentCandidates && stObj.status === 'candidates') {
             const c = await getCandidates(id);
             if (c?.status === 'ready') { sentCandidates = true; send(`event: candidates\ndata: ${JSON.stringify(c)}\n\n`); }
+          }
+          if (stObj.ready && !sentGraph) {
+            sentGraph = true;
+            try { send(`id: ${cursor()}\nevent: graph\ndata: ${JSON.stringify(await loadGraph(id, { fresh: true }))}\n\n`); } catch { sentGraph = false; }
           }
           const st = JSON.stringify(stObj);
           if (st !== lastStatus) { lastStatus = st; lastChange = Date.now(); send(`id: ${cursor()}\nevent: status\ndata: ${st}\n\n`); }
