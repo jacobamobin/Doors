@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { NICHES, nicheFor, nicheJsRegex, nicheLead, nicheQuestion, scoreNiche, type NicheResult } from './niche';
+import { GTA_CITY_RE, NICHES, nicheFor, nicheJsRegex, nicheLead, nicheQuestion, scoreNiche, type NicheResult } from './niche';
 import { routeOf } from './route';
 import { draftMessage, type DraftArgs } from './draft';
 import type { Person } from './types';
@@ -22,6 +22,11 @@ describe('niche question detection', () => {
   it('leaves the demo questions alone', () => {
     for (const q of ['Who have I built the most with?', 'Who should I team with at HackAI Toronto @ StanHQ?', 'Who can get me into Hack the Valley X?', 'How do I get introduced to David Vu?', 'Who can get me hired at Stan?', 'How do Ethan and Aathithya connect?', "What's coming up?", 'What hackathons are coming up?']) expect(nicheQuestion(q)).toBeNull();
   });
+});
+
+describe('GTA venue rule', () => {
+  const re = new RegExp(GTA_CITY_RE.replace(/\\m/g, '\\b').replace(/\\M/g, '\\b'), 'i');
+  it.each([['55 St George St, Toronto, ON M5S 0C9, Canada', true], ['4180 Duke of York Blvd, Mississauga, ON L5B 3W3', true], ['1280 Main St W, Hamilton, ON L8S 4L8', false], ['69 Union St, Kingston, ON K7L 2N9', false], ['Lamoureux, 100 Louis-Pasteur Private, Ottawa, ON K1N 9B2', false], ['United States', false], ['', false]])('%s -> %s', (a, ok) => expect(re.test(a)).toBe(ok));
 });
 
 describe('niche matcher', () => {
@@ -54,8 +59,9 @@ describe('niche ranking', () => {
 
 describe('niche answer lead', () => {
   const r = (c: Partial<NicheResult['counts']>): NicheResult => ({ niche: NICHES[0], door: { target: { kind: 'niche', id: 'robotics' }, known: [], oneHop: [], outside: [], researching: false }, projects: [], events: [], counts: { people: 41, gta: 41, sinceYear: 2023, oneHop: 3, known: 0, ...c } });
-  it('states real numbers', () => expect(nicheLead(r({}))).toBe('41 people have built robotics projects at Toronto-area hackathons since 2023; 0 you know, 3 are one hop from you.'));
+  it('states real numbers', () => expect(nicheLead(r({}))).toBe('41 people have built robotics projects at GTA hackathons since 2023; 0 you know, 3 are one hop from you.'));
   it('says so when nobody is stored', () => expect(nicheLead(r({ people: 0, gta: 0 }))).toMatch(/no one/));
+  it('does not claim GTA hackathons when only titles match', () => expect(nicheLead(r({ people: 4, gta: 0 }))).toMatch(/No robotics projects at GTA hackathons/));
 });
 
 describe('niche drafts by tier', () => {

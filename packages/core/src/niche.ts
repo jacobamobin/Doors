@@ -3,6 +3,7 @@ import { loadGraph, personOf } from './db';
 import { knowsWhy } from './graph';
 import { tieStrength } from './companydb';
 import type { DoorResponse, DoorRowOut } from './blocks';
+import type { Graph } from './types';
 
 /** A niche: a label and the words that put a project or a person in it. A term ending in `$` must match as a whole word (ROS, CV, AR). */
 export interface Niche { key: string; label: string; terms: string[] }
@@ -74,8 +75,6 @@ export function scoreNiche(p: Omit<NichePerson, 'score'>, thisYear = new Date().
   return p.projects * 10 + p.wins * 15 + (p.headlineHit ? 12 : 0) + recency * 2 + (p.gta ? 20 : 0);
 }
 
-const GTA = { w: -79.9, s: 43.45, e: -78.8, n: 44.1 };
-const inGta = (lat: number | null, lng: number | null) => (lat != null && lng != null && lat >= GTA.s && lat <= GTA.n && lng >= GTA.w && lng <= GTA.e);
 
 export interface NicheResult {
   niche: Niche; door: DoorResponse; projects: { title: string; subtitle: string | null; url: string | null }[];
@@ -86,15 +85,17 @@ interface Global { ranked: NichePerson[]; projects: NicheResult['projects']; peo
 const CACHE = new Map<string, Global>();
 const TTL_MS = 10 * 60_000;
 
-/** Session-independent part: who has evidence in the niche, ranked (Toronto/GTA evidence first). Cached for ten minutes. */
-async function nicheGlobal(niche: Niche): Promise<Global> {
-  const hit = CACHE.get(niche.key);
-  if (hit && Date.now() - hit.at < TTL_MS) return hit;
+/** A real GTA venue: the stated venue address (or, with none, the venue label) names a GTA city. Coordinates alone are not trusted: some out-of-town hackathons carry Toronto coordinates. */
+export const GTA_CITY_RE = '\\m(toronto|north york|east york|scarborough|etobicoke|mississauga|brampton|markham|vaughan|richmond hill|oakville|burlington|pickering|ajax|whitby|oshawa|milton|newmarket|aurora|thornhill|woodbridge)\\M|\\m(m[1-9][a-z]) ?\\d[a-z]\\d';
+
+/** Compute who has evidence in a niche from the stored projects, people and events (about a second; see niche-build.mts for the stored copy). */
+export async function computeNicheGlobal(niche: Niche): Promise<Global> {
   const db = sql();
   const re = nicheRegex(niche);
   const [projRows, headRows] = await Promise.all([
     db`with m as (select p.id, p.name, p.url, p.winner, p.event_id from projects p where projects_text(p.name, p.tagline, p.built_with) ~ ${re})
-      select m.id, m.name, m.url, m.winner, e.name event_name, e.starts_at, e.lat, e.lng, pm.person_id
+      select m.id, m.name, m.url, m.winner, e.name event_name, e.starts_at, pm.person_id,
+        (e.lat is not null and e.lng is not null and lower(coalesce(nullif(e.event_details->'venue'->>'address', ''), e.place_name, e.event_details->'venue'->>'label', '')) ~ ${GTA_CITY_RE}) as gta
       from m join events e on e.id = m.event_id and e.merged_into is null join project_members pm on pm.project_id = m.id join people pe on pe.id = pm.person_id and not pe.hidden`,
     db`select id, headline, job_title, company from people where not hidden and lower(coalesce(headline, '') || ' ' || coalesce(job_title, '')) ~ ${re} limit 1500`,
   ]);
@@ -102,25 +103,59 @@ async function nicheGlobal(niche: Niche): Promise<Global> {
   const get = (id: string) => by.get(id) ?? by.set(id, { personId: id, projects: 0, wins: 0, headlineHit: false, gta: false, latestYear: null, evidence: [], stated: null }).get(id)!;
   const proj = new Map<string, { title: string; subtitle: string | null; url: string | null; s: number }>();
   for (const r of projRows) {
-    const year = r.starts_at ? new Date(r.starts_at).getFullYear() : null, gta = inGta(r.lat, r.lng), win = !!r.winner;
-    if (!proj.has(r.id)) proj.set(r.id, { title: r.name, subtitle: `${r.event_name}${year ? `, ${year}` : ''}${win ? ', winner' : ''}`, url: r.url, s: (gta ? 20 : 0) + (win ? 15 : 0) + ((year ?? 2000) - 2000) });
-    const p = get(r.person_id); p.projects++; if (win) p.wins++; if (gta) p.gta = true; if (year && (!p.latestYear || year > p.latestYear)) p.latestYear = year;
+    const year = r.starts_at ? new Date(r.starts_at).getFullYear() : null, gta = !!r.gta, win = !!r.winner;
+    // Only projects at a real GTA venue count toward a person's Toronto evidence and the top-projects list.
+    if (gta && !proj.has(r.id)) proj.set(r.id, { title: r.name, subtitle: `${r.event_name}${year ? `, ${year}` : ''}${win ? ', winner' : ''}`, url: r.url, s: (win ? 15 : 0) + ((year ?? 2000) - 2000) });
+    if (!gta) continue;
+    const p = get(r.person_id); p.projects++; if (win) p.wins++; p.gta = true; if (year && (!p.latestYear || year > p.latestYear)) p.latestYear = year;
     p.evidence.push({ project: r.name, event: r.event_name, year, win, gta, url: r.url });
   }
   for (const r of headRows) { const p = get(r.id); p.headlineHit = true; p.stated = [r.headline, r.job_title && r.company ? `${r.job_title} at ${r.company}` : r.job_title].filter(Boolean)[0] ?? null; }
   const all = [...by.values()].map((p) => ({ ...p, score: scoreNiche(p) })).sort((a, b) => Number(b.gta) - Number(a.gta) || b.score - a.score);
   const years = all.flatMap((p) => p.evidence.map((e) => e.year).filter((y): y is number => !!y));
-  const g: Global = {
-    ranked: all.map((p) => ({ ...p, evidence: [...p.evidence].sort((a, b) => Number(b.gta) - Number(a.gta) || Number(b.win) - Number(a.win) || (b.year ?? 0) - (a.year ?? 0)).slice(0, 3) })),
+  return {
+    ranked: all.map((p) => ({ ...p, evidence: [...p.evidence].sort((a, b) => Number(b.win) - Number(a.win) || (b.year ?? 0) - (a.year ?? 0)).slice(0, 3) })),
     projects: [...proj.values()].sort((a, b) => b.s - a.s).slice(0, 8).map(({ s, ...x }) => x),
     people: all.length, gta: all.filter((p) => p.gta).length, sinceYear: years.length ? Math.min(...years) : null,
     events: [], at: Date.now(),
   };
+}
+
+/** Write one niche's computed result to niche_people / niche_meta (replacing the old rows for that niche). */
+export async function storeNiche(niche: Niche, g: Global) {
+  const db = sql();
+  await db`delete from niche_people where niche = ${niche.key}`;
+  for (let i = 0; i < g.ranked.length; i += 500) {
+    const b = g.ranked.slice(i, i + 500);
+    await db`insert into niche_people (niche, person_id, score, projects, wins, headline_hit, gta, latest_year, stated, evidence)
+      select ${niche.key}::text, t.p, t.sc, t.pr, t.w, t.h::boolean, t.g::boolean, t.y, t.st, t.ev::jsonb from unnest(${b.map((p) => p.personId)}::uuid[], ${b.map((p) => p.score)}::int[], ${b.map((p) => p.projects)}::int[], ${b.map((p) => p.wins)}::int[], ${b.map((p) => String(p.headlineHit))}::text[], ${b.map((p) => String(p.gta))}::text[], ${b.map((p) => p.latestYear)}::int[], ${b.map((p) => p.stated)}::text[], ${b.map((p) => JSON.stringify(p.evidence))}::text[]) as t(p, sc, pr, w, h, g, y, st, ev)`;
+  }
+  await db`insert into niche_meta (niche, people, gta_people, since_year, projects, computed_at) values (${niche.key}, ${g.people}, ${g.gta}, ${g.sinceYear}, ${JSON.stringify(g.projects)}::jsonb, now())
+    on conflict (niche) do update set people = excluded.people, gta_people = excluded.gta_people, since_year = excluded.since_year, projects = excluded.projects, computed_at = now()`;
+}
+
+const asJson = <T,>(v: unknown): T => (typeof v === 'string' ? JSON.parse(v) : v) as T;
+
+async function loadStored(niche: Niche): Promise<Global | null> {
+  const db = sql();
+  const [meta] = await db`select people, gta_people, since_year, projects from niche_meta where niche = ${niche.key}`;
+  if (!meta) return null;
+  const rows = await db`select person_id, score, projects, wins, headline_hit, gta, latest_year, stated from niche_people where niche = ${niche.key} order by gta desc, score desc`;
+  return {
+    ranked: rows.map((r) => ({ personId: r.person_id, score: r.score, projects: r.projects, wins: r.wins, headlineHit: r.headline_hit, gta: r.gta, latestYear: r.latest_year, stated: r.stated, evidence: [] })),
+    projects: asJson(meta.projects), people: meta.people, gta: meta.gta_people, sinceYear: meta.since_year, events: [], at: Date.now(),
+  };
+}
+
+/** Session-independent part: who has evidence in the niche, ranked. From the stored table when built (fast), else computed live; cached ten minutes. */
+async function nicheGlobal(niche: Niche): Promise<Global> {
+  const hit = CACHE.get(niche.key);
+  if (hit && Date.now() - hit.at < TTL_MS) return hit;
+  const g = (await loadStored(niche).catch(() => null)) ?? (await computeNicheGlobal(niche));
   CACHE.set(niche.key, g);
   return g;
 }
 
-/** Everything the chat answer needs for a niche: people ranked by evidence and split by how close they are to the asker. */
 let warmed = false;
 /** Fill the cache for the common niches in the background, one at a time, after the first niche question. */
 function warmOthers(skip: string) {
@@ -128,9 +163,9 @@ function warmOthers(skip: string) {
   void (async () => { for (const n of NICHES) { if (n.key === skip) continue; await new Promise((r) => setTimeout(r, 5000)); await nicheGlobal(n).catch(() => null); } })();
 }
 
-export async function nicheSearch(sessionId: string, niche: Niche): Promise<NicheResult> {
+export async function nicheSearch(sessionId: string, niche: Niche, graph?: Graph): Promise<NicheResult> {
   const db = sql();
-  const [glob, g] = await Promise.all([nicheGlobal(niche), loadGraph(sessionId)]);
+  const [glob, g] = await Promise.all([nicheGlobal(niche), graph ? Promise.resolve(graph) : loadGraph(sessionId)]);
   warmOthers(niche.key);
   const ranked = glob.ranked.filter((p) => p.personId !== g.meId);
   const why = knowsWhy(g);
@@ -146,6 +181,9 @@ export async function nicheSearch(sessionId: string, niche: Niche): Promise<Nich
   const kP = ranked.filter((p) => why.has(p.personId)), oP = ranked.filter((p) => !why.has(p.personId) && viaOf.has(p.personId) && g.people[viaOf.get(p.personId)!.via]);
   const xP = ranked.filter((p) => !why.has(p.personId) && !oP.includes(p));
   const pick = [...kP.slice(0, 8), ...oP.slice(0, 8), ...xP.slice(0, 8)];
+  // Stored rows are light; the few evidence lines needed come for just the people shown.
+  const needEv = pick.filter((p) => !p.evidence.length && p.projects > 0);
+  if (needEv.length) for (const r of await db`select person_id, evidence from niche_people where niche = ${niche.key} and person_id = any(${needEv.map((p) => p.personId)}::uuid[])`) { const p = pick.find((x) => x.personId === r.person_id); if (p) p.evidence = asJson(r.evidence); }
   const prows = pick.length ? await db`select * from people where id = any(${pick.map((p) => p.personId)}::uuid[])` : [];
   const persons = new Map(prows.map((r) => [r.id as string, g.people[r.id as string] ?? personOf(r)]));
   const evText = (p: NichePerson) => { const e = p.evidence[0]; return e ? { text: `${e.project} at ${e.event}${e.year ? `, ${e.year}` : ''}${e.win ? ' (winner)' : ''}${p.projects > 1 ? `, and ${p.projects - 1} more ${niche.label} project${p.projects > 2 ? 's' : ''}` : ''}`, sourceUrl: e.url ?? '' } : { text: p.stated ?? `Stated ${niche.label} on their profile`, sourceUrl: '' }; };
@@ -161,10 +199,10 @@ export async function nicheSearch(sessionId: string, niche: Niche): Promise<Nich
   };
 }
 
-/** The one lead sentence with real numbers. */
+/** The one lead sentence with real numbers. Counts only people with a project at a real GTA venue. */
 export function nicheLead(r: NicheResult): string {
   const { counts: c, niche } = r;
-  if (!c.people) return `I have no one with stored ${niche.label} projects or a ${niche.label} title yet.`;
-  const where = c.gta ? `${c.gta} ${c.gta === 1 ? 'person has' : 'people have'} built ${niche.label} projects at Toronto-area hackathons${c.sinceYear ? ` since ${c.sinceYear}` : ''}` : `${c.people} ${c.people === 1 ? 'person has' : 'people have'} ${niche.label} projects or titles on record${c.sinceYear ? ` since ${c.sinceYear}` : ''}`;
-  return `${where}; ${c.known} you know, ${c.oneHop} ${c.oneHop === 1 ? 'is' : 'are'} one hop from you.`;
+  if (!c.gta && !c.people) return `I have no one with stored ${niche.label} projects or a ${niche.label} title yet.`;
+  if (!c.gta) return `No ${niche.label} projects at GTA hackathons are stored yet; ${c.people} ${c.people === 1 ? 'person has' : 'people have'} a ${niche.label} title.`;
+  return `${c.gta} ${c.gta === 1 ? 'person has' : 'people have'} built ${niche.label} projects at GTA hackathons${c.sinceYear ? ` since ${c.sinceYear}` : ''}; ${c.known} you know, ${c.oneHop} ${c.oneHop === 1 ? 'is' : 'are'} one hop from you.`;
 }
