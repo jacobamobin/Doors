@@ -88,6 +88,9 @@ let buildDone: boolean | null = null;
 let firmReady = false;
 let hasReady = false;
 let readySyncing = false;
+/** when the server's ready last turned on (null while it is off): a ready that flaps off again right
+ * after a pick (before the build's jobs are queued) must not end the build */
+let readySince: number | null = null;
 let answerId = 1;
 
 export const useRooms = create<RoomsState>((set, get) => {
@@ -161,6 +164,8 @@ export const useRooms = create<RoomsState>((set, get) => {
       status: (st) => {
         // the server's own ready beat (depth 0-1 done) wins; anything after it is a quiet addition
         if (st.ready != null) hasReady = true;
+        if (st.ready) readySince ??= clock.now;
+        else if (st.ready === false) { readySince = null; firmReady = false; }
         // the ready beat lands with the graph the stream sends alongside it; if that never comes,
         // fetch it after a short grace
         if (st.ready && !firmReady && !readySyncing) {
@@ -185,7 +190,7 @@ export const useRooms = create<RoomsState>((set, get) => {
         // done when the server says the queue is empty (or, without status, after 5 s of quiet),
         // the reveal queue has drained, and the build has been on screen a few seconds
         const settled = buildDone ?? quietFor > 5;
-        const beat = hasReady ? firmReady : settled && quietFor > 1.5;
+        const beat = hasReady ? firmReady && readySince != null && clock.now - readySince > 1.2 : settled && quietFor > 1.5;
         if ((beat && !queue.length && elapsed > 3) || elapsed > 90) goReady();
         else clock.after(0.5, check);
       };
@@ -262,6 +267,7 @@ export const useRooms = create<RoomsState>((set, get) => {
       buildDone = null;
       firmReady = false;
       hasReady = false;
+      readySince = null;
       const a = await api();
       // the stream starts at once; the pick reply can be slow while the server queues the first jobs
       a.pick(id, candidateId)
@@ -295,7 +301,7 @@ export const useRooms = create<RoomsState>((set, get) => {
         if (!raw?.meId || !raw.people[raw.meId]) throw new Error('no world yet');
         set({ sessionId: id, name: raw.people[raw.meId].name, origin: loc ? { lat: loc.lat, lng: loc.lng } : { lat: 43.6453, lng: -79.3806 }, located: loc?.located ?? true, phase: 'building', builtAt: clock.now, pickedEmpty: false });
         lastAgentAt = clock.now;
-        buildDone = null; firmReady = false; hasReady = false;
+        buildDone = null; firmReady = false; hasReady = false; readySince = null;
         openStream(a, id);
         await refetch();
         // a world you have already watched build comes back whole
