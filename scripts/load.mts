@@ -1,5 +1,5 @@
 // Usage: tsx scripts/load.mts [n=20]   Starts n sessions for distinct real Devpost usernames from the cache and checks they all finish.
-import { sql, startSessionForDevpost, sessionStatus } from '../packages/core/src/index';
+import { sql, startSessionForDevpost } from '../packages/core/src/index';
 const n = Number(process.argv[2] ?? 20);
 const db = sql();
 const rows = await db`select name, devpost from people where devpost is not null and hidden = false and confidence >= 0.8
@@ -13,11 +13,14 @@ const ready = new Map<string, number>();
 while (Date.now() - t0 < 3 * 60_000 && ready.size < ids.length) {
   for (const id of ids) {
     if (ready.has(id)) continue;
-    const st = await sessionStatus(id);
-    if (st.pending === 0 && st.running === 0) ready.set(id, Math.round((Date.now() - t0) / 1000));
+    // ready = nothing left to do at depth 0-1 (the owner's own profile, teammates, hackathons); depth 2 is background enrichment
+    const [o] = await db`select count(*)::int c from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${id} and sj.depth <= 1 and j.status in ('pending','running')`;
+    if (o.c === 0) ready.set(id, Math.round((Date.now() - t0) / 1000));
   }
   await new Promise((r) => setTimeout(r, 3000));
 }
+const [bg] = await db`select count(*)::int c from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = any(${ids}::uuid[]) and j.status in ('pending','running')`;
+console.log(`background jobs still open: ${bg.c}`);
 console.log(`ready ${ready.size}/${ids.length} within ${Math.round((Date.now() - t0) / 1000)}s; times`, [...ready.values()].sort((a, b) => a - b).join(','));
 const [stuck] = await db`select count(*)::int c from jobs where status = 'running' and locked_at < now() - interval '3 minutes'`;
 const [run] = await db`select count(*)::int c from jobs where status = 'running'`;

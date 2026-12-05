@@ -65,7 +65,7 @@ export class PgJobStore implements JobStore {
   async claim() {
     const rows = await this.db<Row[]>`
       update jobs set status = 'running', locked_at = now()
-      where id = (select id from jobs where status = 'pending' order by created_at for update skip locked limit 1)
+      where id = (select id from jobs where status = 'pending' order by coalesce((select min(depth) from session_jobs sj where sj.job_id = jobs.id), 0), created_at for update skip locked limit 1)
       returning id, kind, dedupe_key, payload, status, attempts, finished_at, result, error`;
     return rows[0] ? toJob(rows[0]) : null;
   }
