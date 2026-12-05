@@ -13,7 +13,6 @@ import { LinkIcons, metaLine } from './PersonMeta';
 import { CardTabs, details, HackathonSection, richEnough, useDetails, type CardTab } from './Hackathon';
 import { useLatestSwarm, type Swarm } from './swarm/data';
 import { EvidenceQuote, type Quoted } from './Evidence';
-import { hueRgb } from './swarm/Stage';
 
 /** rows per group before "+N more"; tighter when several groups share the card */
 const capFor = (groups: number) => (groups > 1 ? 4 : 6);
@@ -64,7 +63,7 @@ function FoundOn({ g, n, swarm }: { g: Graph; n: NodeRef; swarm: Swarm | null })
         const h = hostOfUrl(u), a = agentFor(u);
         return (
           <a key={u} className="fo-row" href={u} target="_blank" rel="noreferrer" title={u}>
-            <span className="dchip light"><i style={{ background: hueRgb(hosts.indexOf(h) / Math.max(1, hosts.length)) }}>{h.charAt(0).toUpperCase()}</i><span>{h}</span></span>
+            <span className="dchip light"><i>{h.charAt(0).toUpperCase()}</i><span>{h}</span></span>
             <span className="fo-p">{pathOf(u)}</span>
             <span className="fo-m">{a?.status === 'cached' ? <><em className="sw-mem">memory</em> </> : a ? 'read now · ' : ''}{k} tie{k === 1 ? '' : 's'}</span>
           </a>

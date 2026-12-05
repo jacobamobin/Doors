@@ -39,6 +39,11 @@ export interface SwarmAgent {
   tokens?: number | null;
   /** what the job read (a url, slug or handle), to match a server row to the stream's row for the same page */
   key?: string;
+  /** a GPU agent (core docs/swarm.md): its lane's goal and its tool calls so far (last 8) */
+  goal?: string | null;
+  steps?: { tool: string; arg: string; ms: number | null; ok: boolean; note: string | null }[];
+  promptTokens?: number | null;
+  completionTokens?: number | null;
 }
 export interface Swarm {
   agents: SwarmAgent[];
@@ -112,7 +117,7 @@ export function joinPages(server: Swarm, stream: Swarm | null): Swarm {
 function runOf(r: Record<string, unknown>, t: Record<string, unknown>, agents: SwarmAgent[]): Swarm['run'] {
   const o = (r.run && typeof r.run === 'object' ? r.run : {}) as Record<string, unknown>;
   const slots = agents.map((a) => a.slot).filter((x): x is number => x != null);
-  const width = num(o.width) ?? num(o.slots) ?? num(r.width) ?? num(t.width) ?? num(t.slots) ?? (slots.length ? Math.max(...slots) + 1 : null);
+  const width = num(o.width) ?? num(o.slots) ?? num(r.width) ?? num(t.width) ?? num(t.slots) ?? (slots.length ? Math.max(...slots) + (slots.includes(0) ? 1 : 0) : null);
   const tok = num(o.tokens) ?? num(t.tokens) ?? (agents.some((a) => a.tokens != null) ? agents.reduce((s, a) => s + (a.tokens ?? 0), 0) : null);
   const endsAt = tms(o.endsAt) ?? tms(r.endsAt) ?? tms(o.deadline);
   const startedAt = tms(o.startedAt) ?? tms(r.startedAt);
@@ -131,6 +136,14 @@ function normalize(raw: unknown): Swarm | null {
     const recalled = o.recalled === true || o.readNow === false || o.fromStore === true;
     const status = recalled && (o.status === 'done' || o.status === 'cached') ? 'cached' : STATUSES.includes(o.status as SwarmStatus) ? (o.status as SwarmStatus) : 'queued';
     const url = sstr(o.url) ?? sstr(o.sourceUrl) ?? (typeof o.source === 'string' && /^https?:/.test(o.source) ? o.source : null);
+    // GPU agents carry gpu = { role, slot, goal, steps, model, ranOn, promptTokens, completionTokens, found }
+    const g = o.gpu && typeof o.gpu === 'object' ? (o.gpu as Record<string, unknown>) : null;
+    const steps = Array.isArray(g?.steps) ? (g!.steps as unknown[]).flatMap((x) => {
+      const st = x && typeof x === 'object' ? (x as Record<string, unknown>) : null;
+      const tool = st ? sstr(st.tool) : null;
+      return st && tool ? [{ tool, arg: typeof st.arg === 'string' ? st.arg : '', ms: num(st.ms), ok: st.ok !== false, note: sstr(st.note) }] : [];
+    }) : undefined;
+    const pt = num(g?.promptTokens), ct = num(g?.completionTokens);
     return [{
       id: String(o.id ?? i),
       kind: typeof o.kind === 'string' ? o.kind : '',
@@ -148,10 +161,11 @@ function normalize(raw: unknown): Swarm | null {
       parentId: sstr(o.parentId),
       startedAt: tms(o.startedAt),
       finishedAt: tms(o.finishedAt),
-      slot: num(o.slot),
-      role: sstr(o.role),
-      model: sstr(o.model),
-      tokens: num(o.tokens),
+      slot: num(g?.slot) ?? num(o.slot),
+      role: sstr(g?.role) ?? sstr(o.role),
+      model: sstr(g?.model) ?? sstr(o.model),
+      tokens: num(o.tokens) ?? (pt != null || ct != null ? (pt ?? 0) + (ct ?? 0) : null),
+      ...(g ? { goal: sstr(g.goal) ?? sstr(o.goal), steps: steps ?? [], promptTokens: pt, completionTokens: ct } : {}),
     }];
   });
   const t = (r.totals && typeof r.totals === 'object' ? r.totals : {}) as Record<string, unknown>;
