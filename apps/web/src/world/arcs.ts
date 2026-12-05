@@ -2,7 +2,9 @@
  * Connection arcs: quadratic curves lifted off the ground in 3D, projected each frame into one SVG
  * overlay (crisp, cheap, and hoverable for their evidence). Each draws itself in over ~400 ms.
  */
-import type { Vector3 } from 'three/webgpu';
+import type { Color, Vector3 } from 'three/webgpu';
+import type { NodeRef } from '@rooms/core';
+import type { FlowIn } from './flow';
 
 export interface ArcSpec {
   key: string;
@@ -11,7 +13,12 @@ export interface ArcSpec {
   strength: 'strong' | 'weak' | 'path' | 'confirmed' | 'dashed' | 'net';
   evidence: string;
   sourceUrl: string;
+  /** the two ends, for the flowing light's colours */
+  ends?: [NodeRef, NodeRef];
 }
+
+/** how bright and thick a tie's flowing light runs */
+const POWER: Record<ArcSpec['strength'], number> = { confirmed: 1, strong: 0.9, path: 0.6, dashed: 0.45, weak: 0.3, net: 0 };
 
 interface Live {
   spec: ArcSpec;
@@ -19,11 +26,16 @@ interface Live {
   hit: SVGPathElement;
   /** a bright bead that travels along the arc, for the links that matter */
   pulse: SVGPathElement | null;
+  /** the bead's glow: a wide soft dash under it (a CSS drop-shadow re-rasterises every frame it moves) */
+  halo: SVGPathElement | null;
   born: number;
   dying: number | null;
+  seed: number;
 }
 
 const NS = 'http://www.w3.org/2000/svg';
+/** How high an arc of this span peaks (m): routes clear the rooftops (the tallest towers are ~300 m) and long ones rise higher. */
+export const arcLift = (span: number, net = false) => (net ? Math.min(90, 8 + span * 0.1) : span < 1500 ? 30 + span * 0.22 : Math.min(2400, 360 + (span - 1500) * 0.08));
 const SAMPLES = 28;
 
 export class Arcs {
@@ -31,16 +43,13 @@ export class Arcs {
   private tip: HTMLDivElement;
   private tipKey: string | null = null;
   private off: () => void;
+  /** this frame's flowing lights (when a GPU flow layer draws them, the SVG beads are not made) */
+  readonly flows: FlowIn[] = [];
+  private seq = 0;
 
-  constructor(private svg: SVGSVGElement, host: HTMLElement) {
+  constructor(private svg: SVGSVGElement, host: HTMLElement, private tint?: (n: NodeRef) => Color) {
     this.tip = document.createElement('div');
     this.tip.className = 'arc-tip';
-    // routes glow: a soft blur of the line under the line itself (the SVG side of the bloom)
-    if (!svg.querySelector('#arc-glow')) {
-      const defs = document.createElementNS(NS, 'defs');
-      defs.innerHTML = '<filter id="arc-glow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="3.2" result="b"/><feComponentTransfer in="b" result="g"><feFuncA type="linear" slope="0.75"/></feComponentTransfer><feMerge><feMergeNode in="g"/><feMergeNode in="SourceGraphic"/></feMerge></filter>';
-      svg.prepend(defs);
-    }
     host.appendChild(this.tip);
     // the tip never outlives the hover: any click, scroll, key or camera move clears it
     const hide = () => this.hideTip();
@@ -80,27 +89,29 @@ export class Arcs {
       const el = document.createElementNS(NS, 'path');
       el.setAttribute('class', `arc arc-${spec.strength}`);
       el.setAttribute('pathLength', '1');
-      const route = spec.strength === 'path' || spec.strength === 'confirmed';
-      if (route) el.setAttribute('filter', 'url(#arc-glow)');
       const hit = document.createElementNS(NS, 'path');
       hit.setAttribute('class', 'arc-hit');
       hit.addEventListener('pointerenter', (e) => this.showTip(spec, e));
       hit.addEventListener('pointermove', (e) => this.moveTip(e));
       hit.addEventListener('pointerleave', () => this.hideTip());
       hit.addEventListener('click', () => { this.hideTip(); if (spec.sourceUrl) window.open(spec.sourceUrl, '_blank', 'noopener'); });
-      let pulse: SVGPathElement | null = null;
-      if (spec.strength !== 'weak' && spec.strength !== 'net') {
+      let pulse: SVGPathElement | null = null, halo: SVGPathElement | null = null;
+      if (!this.tint && spec.strength !== 'weak' && spec.strength !== 'net') {
         pulse = document.createElementNS(NS, 'path');
         pulse.setAttribute('class', 'arc-pulse');
         pulse.setAttribute('pathLength', '1');
-        if (route) pulse.setAttribute('filter', 'url(#arc-glow)');
         pulse.style.animationDelay = `${-((i * 0.37) % 2.6).toFixed(2)}s`;
+        pulse.style.filter = 'none';
+        halo = pulse.cloneNode() as SVGPathElement;
+        halo.style.stroke = 'rgba(212, 85, 42, 0.32)';
+        halo.style.strokeWidth = '10';
       }
       this.svg.appendChild(el);
+      if (halo) this.svg.appendChild(halo);
       if (pulse) this.svg.appendChild(pulse);
       this.svg.appendChild(hit);
       // stagger so a fan of arcs unfurls rather than popping at once
-      this.live.set(spec.key, { spec, el, hit, pulse, born: now + Math.min(i, 24) * 0.018, dying: null });
+      this.live.set(spec.key, { spec, el, hit, pulse, halo, born: now + Math.min(i, 24) * 0.018, dying: null, seed: (this.seq++ * 0.618034) % 1 });
     });
   }
 
@@ -123,6 +134,7 @@ export class Arcs {
   }
 
   update(now: number, project: (v: Vector3) => { x: number; y: number; ok: boolean }) {
+    this.flows.length = 0;
     for (const [k, l] of this.live) {
       const a = l.spec.from(), b = l.spec.to();
       const t = Math.max(0, now - l.born);
@@ -130,12 +142,12 @@ export class Arcs {
       const grow = 1 - Math.exp(-t * 9) * (1 + t * 9);
       const fade = l.dying == null ? 1 : Math.max(0, 1 - (now - l.dying) / 0.25);
       if (fade <= 0 || !a || !b) {
-        if (fade <= 0) { l.el.remove(); l.hit.remove(); l.pulse?.remove(); this.live.delete(k); }
+        if (fade <= 0) { l.el.remove(); l.hit.remove(); l.pulse?.remove(); l.halo?.remove(); this.live.delete(k); }
         continue;
       }
       const dx = b.x - a.x, dz = b.z - a.z;
       const span = Math.hypot(dx, dz);
-      const lift = l.spec.strength === 'net' ? Math.min(90, 8 + span * 0.1) : Math.min(260, 16 + span * 0.32);
+      const lift = arcLift(span, l.spec.strength === 'net');
       const cx = (a.x + b.x) / 2, cy = Math.max(a.y, b.y) + lift, cz = (a.z + b.z) / 2;
       let d = '';
       let ok = true;
@@ -146,14 +158,20 @@ export class Arcs {
         if (!p.ok) ok = false;
         d += (i ? 'L' : 'M') + p.x.toFixed(1) + ' ' + p.y.toFixed(1);
       }
-      if (!ok) { l.el.setAttribute('d', ''); l.hit.setAttribute('d', ''); l.pulse?.setAttribute('d', ''); continue; }
+      if (!ok) { l.el.setAttribute('d', ''); l.hit.setAttribute('d', ''); l.pulse?.setAttribute('d', ''); l.halo?.setAttribute('d', ''); continue; }
       l.el.setAttribute('d', d);
       l.hit.setAttribute('d', d);
+      const power = POWER[l.spec.strength];
+      if (this.tint && power > 0 && l.spec.ends && grow > 0.9) {
+        this.flows.push({ a, c: { x: cx, y: cy, z: cz }, b, ca: this.tint(l.spec.ends[0]), cb: this.tint(l.spec.ends[1]), power, alpha: fade, seed: l.seed });
+      }
       l.el.style.strokeDashoffset = String(1 - grow);
       l.el.style.opacity = String(fade);
       if (l.pulse) {
         l.pulse.setAttribute('d', d);
         l.pulse.style.opacity = String(grow > 0.97 ? fade : 0);
+        l.halo?.setAttribute('d', d);
+        if (l.halo) l.halo.style.opacity = l.pulse.style.opacity;
       }
     }
   }

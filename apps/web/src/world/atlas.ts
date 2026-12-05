@@ -4,6 +4,7 @@ import { loadImage } from '@/ui/images';
  * texture, so every person on the map is one instanced draw.
  */
 import * as THREE from 'three/webgpu';
+import { learnColour } from './dotcolor';
 
 export const TILE = 64;
 
@@ -81,6 +82,7 @@ export class Atlas {
         if (!img || this.slots.get(id) !== i) return;
         const s = Math.min(img.naturalWidth, img.naturalHeight);
         this.ctx.drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 3, s, s, x, y, TILE, TILE);
+        learnColour(id, img);
         this.markDirty();
       });
     }
