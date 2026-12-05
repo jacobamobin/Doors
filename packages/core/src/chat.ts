@@ -73,6 +73,7 @@ function systemPrompt(g: Graph, chips: NodeRef[]): string {
     chips.length ? `The user is asking about: ${chips.map((c) => `${c.kind} ${c.id} (${nameOf(g, c)})`).join(', ')}.` : '',
     'Rules: use tools to look things up, then finish by calling `answer`. Use only ids returned by tools or listed above. Prefer components over prose: any prose is at most two sentences. Never invent facts: every reason must come from tool results. If the graph has little to say, say so honestly in one sentence.',
     'Pick blocks: a single person or "intro me to X" -> intro (call shared_history first). "who should I team with / meet" -> people with a reason each. "who can get me to X" -> path (and door if X is a place/event/company). "who can get me in/hired at <place>" -> door. Schedule questions -> schedule. To go somewhere on the map -> flyTo. Adding an event link or open-web research -> confirm block. Message requests -> draft.',
+    'Skill questions ("who is good at X"): call search_sources 2-3 times IN THE SAME STEP (parallel tool calls), e.g. "computer vision", "opencv OR yolo OR image recognition"); each hit lists the people tied to that page. Answer with a people block of those people (known ones first), each reason naming the project title from the hit. Never answer with text alone when hits have people.',
     'Team-up questions ("I\'m at X, who should I team with"): call people_at on the event that is on now; rank people marked here:true first, then by projects/hackathonsEntered/shared history; every reason names a concrete project, hackathon or shared event from the tool result, one line each.',
     'Always give up to 3 followUps that fit what you showed.',
   ].filter(Boolean).join('\n\n');
@@ -181,9 +182,20 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
       return { out, label: 'Checking your upcoming events', nodes: evs.map((e) => ({ kind: 'event' as const, id: e.id })) };
     }
     case 'search_sources': {
-      const rows = await sql()`select url, title, ts_headline('english', left(coalesce(markdown, ''), 20000), plainto_tsquery('english', ${String(a.query)}), 'MaxFragments=1,MaxWords=30') as snip
-        from sources where search @@ plainto_tsquery('english', ${String(a.query)}) order by ts_rank(search, plainto_tsquery('english', ${String(a.query)})) desc limit 5`;
-      return { out: rows, label: `Searching the pages we read for "${a.query}"`, nodes: [] };
+      const q = String(a.query);
+      const rows = await sql()`select url, title, ts_headline('english', left(coalesce(markdown, ''), 20000), websearch_to_tsquery('english', ${q}), 'MaxFragments=1,MaxWords=18') as snip
+        from sources where search @@ websearch_to_tsquery('english', ${q}) order by ts_rank(search, websearch_to_tsquery('english', ${q})) desc limit 12`;
+      // Tie each page to the people in the graph whose edges cite it, so skills questions can answer with people.
+      const out = rows.map((r) => {
+        const ids = new Set<string>();
+        for (const e of g.edges) if (e.sourceUrl === r.url) for (const x of [e.src, e.dst]) if (x.kind === 'person' && x.id !== g.meId && g.people[x.id]) ids.add(x.id);
+        const people = [...ids].slice(0, 6).map((id) => ({ id, name: P(id)?.name, known: known.has(id) }));
+        return { url: r.url, title: r.title, snippet: r.snip, people };
+      });
+      out.sort((x, y) => Number(y.people.some((p) => p.known)) - Number(x.people.some((p) => p.known)) || y.people.length - x.people.length);
+      out.splice(6);
+      const nodes = out.flatMap((r) => r.people.slice(0, 3).map((p) => person(p.id))).slice(0, 8);
+      return { out, label: `Searching the pages we read for "${q}"`, nodes };
     }
     case 'shared_history': {
       const h = sharedHistory(g, g.meId, a.personId);
