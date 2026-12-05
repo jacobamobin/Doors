@@ -56,7 +56,7 @@ export interface StreamHandlers {
 }
 
 export interface RoomsApi {
-  createSession(input: { name: string; lat: number; lng: number; acceptedTerms: boolean }): Promise<{ sessionId: string }>;
+  createSession(input: { name: string; lat?: number; lng?: number; acceptedTerms: boolean }): Promise<{ sessionId: string }>;
   candidates(sessionId: string): Promise<{ status: 'pending' | 'ready'; candidates: Candidate[] }>;
   pick(sessionId: string, candidateId: string): Promise<void>;
   graph(sessionId: string): Promise<Graph>;
