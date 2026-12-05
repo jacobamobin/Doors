@@ -5,7 +5,7 @@
  * `windows` lights a building's walls after dark: a pane per floor (3.4 m) and bay (3.2 m), about
  * two in five lit, warm with a few cool ones, averaging out to a glow from far away.
  */
-import { color, cos, dot, float, floor, fract, length, mix, positionWorld, cameraPosition, sin, smoothstep, step, uniform, vec2 } from 'three/tsl';
+import { color, cos, dot, float, floor, fract, length, mix, positionWorld, cameraPosition, sin, smoothstep, step, time, uniform, vec2 } from 'three/tsl';
 
 export const night = uniform(0);
 
@@ -43,7 +43,10 @@ export function windows(y, n, seed, tall) {
   const fy = y.div(3.4);
   const cell = vec2(floor(along), floor(fy));
   const h = fract(sin(dot(cell, vec2(12.9898, 78.233)).add(seed.mul(43.13))).mul(43758.5453));
-  const lit = step(0.74, h);
+  // a slow life: each window has its own ~25 s beat, and on some beats it switches (never a strobe)
+  const beat = floor(time.mul(0.04).add(h.mul(13.7)));
+  const turn = fract(sin(beat.mul(91.3).add(h.mul(311.7))).mul(43758.5453));
+  const lit = step(0.74, mix(h, turn, 0.16)).mul(float(0.9).add(sin(time.mul(0.5).add(h.mul(40))).mul(0.1)));
   const pane = step(0.16, fract(along)).mul(step(fract(along), 0.84)).mul(step(0.22, fract(fy))).mul(step(fract(fy), 0.82));
   // far away the panes are below a pixel: their average instead
   const dist = length(positionWorld.sub(cameraPosition));

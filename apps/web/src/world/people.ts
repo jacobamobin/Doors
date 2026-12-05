@@ -20,6 +20,13 @@ export interface PersonSprite {
   ring: number; // 0 plain, 1 known, 2 accent (selected / target), 3 me
   lift: number; // hover lift 0..1
   hidden: boolean; // being dragged: drawn by the DOM ghost instead
+  // the city map's dot (dots.ts): alpha and its target, tier ring, pull-forward, arrival
+  da: number; tda: number;
+  tier: number;
+  em: number; tem: number;
+  /** arrival start (s); -1 not yet, -2 never (you) */
+  born: number;
+  bx: number; by: number; bz: number;
   // screen cache for picking
   sx: number; sy: number; sz: number; onScreen: boolean;
 }

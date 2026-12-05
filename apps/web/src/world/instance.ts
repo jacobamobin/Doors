@@ -6,6 +6,8 @@ export interface WorldApi {
   activate(): void;
   flyTo(n: NodeRef): void;
   flyHome(): void;
+  /** People just found (a live run's arrivals): their dots fly in from the panel and land with a ripple. */
+  addPeople(ids: string[]): void;
   /** Frame a city event's venue (with you), leaving `rightPx` free for a card. */
   /** `ev`: the listing, for a venue the city layer has no bead for (one of your own events is a room) */
   flyToCity(id: string, rightPx?: number, ev?: { lat: number | null; lng: number | null; url?: string } | null): void;
