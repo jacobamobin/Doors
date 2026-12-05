@@ -4,7 +4,7 @@ export interface LumaListing {
   apiId: string; name: string; url: string; startsAt: string | null; endsAt: string | null;
   lat: number | null; lng: number | null; venueName: string | null; address: string | null; placeExternalId: string | null;
   hosts: CityHost[]; attendeeCount: number | null; featuredGuests: CityHost[]; calendarId: string | null; calendarName: string | null; calendarDesc: string | null;
-  calendarCity: string | null; virtual: boolean;
+  calendarCity: string | null; virtual: boolean; coverUrl?: string | null;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -28,7 +28,7 @@ export function parseLumaListing(json: unknown): { items: LumaListing[]; next: s
       attendeeCount: typeof en.guest_count === 'number' ? en.guest_count : null,
       featuredGuests: ev.show_guest_list ? (Array.isArray(en.featured_guests) ? en.featured_guests : []).map(host).filter((h: CityHost | null): h is CityHost => h !== null) : [],
       calendarId: en.calendar?.api_id ?? ev.calendar_api_id ?? null, calendarName: en.calendar?.name ?? null, calendarDesc: en.calendar?.description_short ?? null,
-      calendarCity: en.calendar?.location?.city ?? null, virtual: ev.location_type === 'online' || !c,
+      calendarCity: en.calendar?.location?.city ?? null, virtual: ev.location_type === 'online' || !c, coverUrl: typeof ev.cover_url === 'string' ? ev.cover_url : null,
     });
   }
   return { items, next: d?.has_more && d?.next_cursor ? String(d.next_cursor) : null };
@@ -46,13 +46,20 @@ export const inScope = (lat: number, lng: number) => km(TORONTO, { lat, lng }) <
 const TECH = /\b(ai|a\.i\.|artificial intelligence|ml|machine learning|llms?|gpt|agents?|agentic|hack(?:athon|athons|er|ers|s|ing)?|tech|technology|software|developers?|dev|devops|engineers?|engineering|coding|code|programming|python|rust|javascript|typescript|react|data|analytics|cloud|aws|gcp|azure|kubernetes|cyber(?:security)?|security|infosec|blockchain|crypto|web3|startups?|founders?|vc|venture|saas|product|ux|ui|robot(?:ics)?|quantum|gpu|open ?source|api|fintech|biotech|deeptech|demo day|pitch|buildathon|build club|gdg|cs|computer science|vibe|cursor|claude|openai|gemini|grok|xai|nvidia|vllm|hardware|iot|embedded|vr|game dev|no-?code|makers?|techto|spacexsi|praktikai|devpost|tinkerers?|founder)\b/i;
 const NON = /\b(yoga|pilates|run club|running|marathon|walk|wine|beer|brunch|dinner|cooking|baking|pottery|painting|knit|crochet|book club|poetry|dance|salsa|dj|concert|comedy|karaoke|trivia|singles|speed dating|dating|dogs?|puppy|tie-?dye|meditation|wellness|fitness|hike|ski|skating|bike|cycling|mindful|therapy|church|prayer|kids|toddler|baby|holiday party|christmas|market|craft|padel|pickleball|tennis|soccer|basketball|volleyball|yoga|sound bath|tarot|astrology)\b/i;
 
-/** Cheap tech test first. 'unclear' goes to Qwen. */
+const STRONG = /\b(ai|a\.i\.|artificial intelligence|ml|machine learning|llms?|gpt|agentic|agents?|hack(?:athon|athons|er|ers|s|ing)?|software|developers?|devops|engineers?|engineering|coding|code|programming|python|rust|javascript|typescript|react|data science|analytics|cloud|aws|kubernetes|cyber(?:security)?|infosec|blockchain|crypto|web3|startups?|founders?|saas|robot(?:ics)?|quantum|gpu|open ?source|fintech|biotech|deeptech|demo day|buildathon|gdg|computer science|vibe coding|cursor|claude|openai|grok|xai|nvidia|vllm|hardware|iot|embedded|devpost|tech|technology|product management|ux|ui)\b/i;
+const NON_STRICT = /\b(spa|skin|skincare|beauty|facial|massage|salon|nails?|hair|makeup|wellness|fitness|gym|workout|yoga|pilates|run club|running|food|foodie|restaurant|tasting|cocktail|nightlife|party|club night|dj|dating|singles|speed dating|mixer|wine|beer|brunch|dinner|dance|concert|comedy|karaoke|meditation|sound bath|tarot|astrology|market|craft|pottery|painting|fashion|thrift|skate|hike|padel|pickleball)\b/i;
+const NON_HARD = /\b(spa|skin|skincare|beauty|facial|massage|salon|nails?|hair|makeup|wellness|fitness|gym|workout|yoga|pilates|dating|singles|speed dating|tarot|astrology|meditation|sound bath|fashion|jewellery|jewelry|pottery|painting)\b/i;
+const OTHER_CITY = /\b(delhi|ncr|mumbai|bangalore|bengaluru|hyderabad|pune|chennai|london|paris|berlin|new york|nyc|san francisco|sf bay|los angeles|seattle|boston|austin|chicago|miami|vancouver|montreal|montr[eé]al|calgary|edmonton|ottawa|singapore|dubai|sydney|melbourne|tokyo|lagos|nairobi|karachi|lahore|dhaka)\b/i;
+const GTA = /\b(toronto|waterloo|kitchener|cambridge|guelph|mississauga|brampton|markham|vaughan|richmond hill|oakville|burlington|hamilton|scarborough|etobicoke|north york|ajax|pickering|oshawa|whitby|newmarket|aurora|ontario|gta|mcmaster|uoft|uofthacks|makeuoft|university of toronto|u of t|tmu|ryerson|york university|uwaterloo|laurier|sheridan|seneca|humber|centennial|george brown|ocad|conestoga|ontario tech|queens quay|bay st|king st|yonge|spadina|niagara st|peel|hack the 6ix|hackthe6ix|metropolitan|elle ?hacks)\b/i;
+
+/** True when the title or place names another city, or (for lists without coordinates) the place text is not in the GTA / Waterloo region. */
+export const wrongCity = (name: string, placeText: string | null, needGta = false) => OTHER_CITY.test(name) || (needGta && !GTA.test(placeText ?? '') && !GTA.test(name));
+
+/** Strict tech test: wellness, beauty, fitness, food, nightlife and dating are out unless the title has a clear tech term. */
 export function classifyTech(l: Pick<LumaListing, 'name' | 'calendarName' | 'calendarDesc'>): 'tech' | 'no' | 'unclear' {
-  const inName = TECH.test(l.name);
-  if (inName && !NON.test(l.name)) return 'tech';
-  if (NON.test(l.name) && !inName) return 'no';
-  if (inName) return 'tech';
-  if (TECH.test(l.calendarName ?? '') || TECH.test((l.calendarDesc ?? '').slice(0, 200))) return 'tech';
+  if (STRONG.test(l.name)) return NON_HARD.test(l.name) && !/\b(ai|hack(?:athon|s)?|software|developers?|startups?|founders?|llm|machine learning|data|code|coding|infosec|cyber(?:security)?|security)\b/i.test(l.name) ? 'no' : 'tech';
+  if (NON_STRICT.test(l.name) || NON_STRICT.test(l.calendarName ?? '')) return 'no';
+  if (STRONG.test(l.calendarName ?? '')) return 'unclear';
   return 'unclear';
 }
 

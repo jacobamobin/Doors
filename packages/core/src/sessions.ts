@@ -70,7 +70,8 @@ export async function enqueueRemembered(sessionId: string, personId: string): Pr
   const rows = await sql()`select ev.url from edges ed join events ev on ev.id = ed.dst_id
     where ed.src_id = ${personId} and ed.kind = 'attended' and ed.evidence like ${LUMA_GOING + '%'} and not ed.hidden and ev.merged_into is null`;
   const jobs = rows.map((r) => classifyEventUrl(r.url as string)).filter((x): x is NonNullable<typeof x> => x !== null);
-  await Promise.all(jobs.map((spec) => enqueue(store(), sessionId, spec, 1)));
+  // Depth 3: read after the Devpost chain (claim order is by depth) and never counted by ready.
+  await Promise.all(jobs.map((spec) => enqueue(store(), sessionId, spec, 3)));
   return jobs.length;
 }
 
@@ -95,11 +96,25 @@ export async function markPresence(sessionId: string, personId: string, lat: num
   return rows.map((r) => r.name as string);
 }
 
-export async function addEventUrl(sessionId: string, url: string): Promise<{ outcome: EnqueueOutcome; kind: string } | null> {
+export async function addEventUrl(sessionId: string, url: string): Promise<{ outcome: EnqueueOutcome; kind: string; eventId?: string } | null> {
   const spec = classifyUserEventUrl(url);
   if (!spec) return null;
+  // An event we already store (the city layer) is in the graph straight away; the page is still read for hosts and details.
+  const stored = spec.kind === 'luma_event' ? [String(spec.payload.url)] : spec.kind === 'devpost_hackathon' ? [`https://${spec.payload.subdomain}.devpost.com`, `https://${spec.payload.subdomain}.devpost.com/`] : [];
+  let eventId: string | undefined;
+  if (stored.length) {
+    const db = sql();
+    const [ev] = await db`select id, url from events where merged_into is null and url = any(${stored}) limit 1`;
+    const [s] = await db`select person_id from sessions where id = ${sessionId}`;
+    if (ev) {
+      eventId = ev.id as string;
+      await db`insert into session_items (session_id, kind, node_id) values (${sessionId}, 'event', ${ev.id}) on conflict do nothing`;
+      if (s?.person_id) await addEdge({ src: { kind: 'person', id: s.person_id }, dst: { kind: 'event', id: ev.id }, kind: 'attended', evidence: 'You added this event', sourceUrl: ev.url, confidence: 0.9 });
+      forgetGraphs();
+    }
+  }
   const outcome = await enqueue(store(), sessionId, spec, 0);
-  return { outcome, kind: spec.kind };
+  return { outcome, kind: spec.kind, ...(eventId ? { eventId } : {}) };
 }
 
 export async function hidePerson(id: string): Promise<boolean> {

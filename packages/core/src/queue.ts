@@ -45,7 +45,7 @@ export interface JobStore {
   /** Optional: a finished job's follow-ups have all been handed on for this session. */
   doneDelivering?(sessionId: string, jobId: string): Promise<void>;
   /** Optional fast path: the job for this key, whether this session already has it, and the session's job counts, in one round trip. */
-  lookup?(dedupeKey: string, sessionId: string): Promise<{ job: JobRow | null; inSession: boolean; total: number; deep: number }>;
+  lookup?(dedupeKey: string, sessionId: string): Promise<{ job: JobRow | null; inSession: boolean; total: number; deep: number; hackathons?: number }>;
   /** Optional: attach a finished job to a session and write its nodes and event in one round trip. Returns false when already attached. */
   attachDelivered?(sessionId: string, jobId: string, depth: number, delivering: boolean, nodes: NodeRef[], event: SessionEvent | null): Promise<boolean>;
   sessionsOf(jobId: string): Promise<{ sessionId: string; depth: number }[]>;
@@ -70,6 +70,8 @@ export const MAX_DEPTH = 3;
 export const MAX_JOBS_PER_SESSION = 200;
 /** Depth-2 jobs are background enrichment: at most this many per session so the first graph appears quickly. */
 export const MAX_DEEP_JOBS_PER_SESSION = 90;
+/** Hackathon pages (organisers, judges) keep their own budget so teammates' profiles and projects cannot starve them. */
+export const MAX_HACKATHON_JOBS_PER_SESSION = 30;
 export const MAX_ATTEMPTS = 3;
 export const REUSE_MS = 7 * 24 * 3600 * 1000;
 export const DEAD_RETRY_MS = 3600 * 1000;
@@ -93,7 +95,8 @@ export async function enqueue(store: JobStore, sessionId: string, spec: JobSpec,
     return job.status === 'done' || job.status === 'dead' ? 'reused' : 'attached';
   }
   if ((look ? look.total : await store.countForSession(sessionId)) >= MAX_JOBS_PER_SESSION) return 'capped';
-  if (depth >= 2 && (look ? look.deep : await store.countAtDepth(sessionId, 2)) >= MAX_DEEP_JOBS_PER_SESSION) return 'capped';
+  if (spec.kind === 'devpost_hackathon') { if (look?.hackathons != null && look.hackathons >= MAX_HACKATHON_JOBS_PER_SESSION) return 'capped'; }
+  else if (depth >= 2 && (look ? look.deep : await store.countAtDepth(sessionId, 2)) >= MAX_DEEP_JOBS_PER_SESSION) return 'capped';
 
   if (job?.status === 'dead' && now - (job.finishedAt ?? 0) < DEAD_RETRY_MS) return 'reused';
   let fresh = false;
