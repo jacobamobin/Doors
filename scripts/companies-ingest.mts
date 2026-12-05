@@ -45,66 +45,51 @@ if (run('profiles')) {
   for (const r of ppl) { const n = String(r.company).trim(); const k = normCompany(n); if (k && !NOT_A_COMPANY.test(n) && !names.has(k)) names.set(k, n); }
   const have = new Set((await db`select norm_name from companies`).map((r) => r.norm_name as string));
   const fresh = [...names].filter(([k]) => !have.has(k));
-  for (const [k, n] of fresh) await db`insert into companies (name, norm_name, source, tags) values (${n}, ${k}, 'profile', ${['profile']}) on conflict do nothing`;
+  for (let i = 0; i < fresh.length; i += 500) { const b = fresh.slice(i, i + 500); await db`insert into companies (name, norm_name, source, tags) select n, k, 'profile', array['profile'] from unnest(${b.map((x) => x[1])}::text[], ${b.map((x) => x[0])}::text[]) as t(n, k) on conflict do nothing`; }
   bump('profile_companies', names.size); bump('profile_new_rows', fresh.length);
 }
 
 if (run('sponsors')) {
+  // Batched: collect every (company, event, tier) in memory, insert new companies 500 per statement, then the links 500 per statement.
   const evs = await db`select id, event_details->'sponsors' as sp from events where merged_into is null and jsonb_typeof(event_details->'sponsors') = 'array'`;
   const have = new Map((await db`select norm_name, id from companies order by (lat is null) asc`).map((r) => [r.norm_name as string, r.id as string]));
-  let links = 0, fresh = 0;
+  const newCo = new Map<string, string>(); const pairs: { k: string; e: string; tier: string | null }[] = [];
   for (const e of evs) for (const s of e.sp as { name?: string; tier?: string | null }[]) {
     const n = (s.name ?? '').trim(); const k = normCompany(n); if (!k || NOT_A_COMPANY.test(n)) continue;
-    let id = have.get(k);
-    if (!id) { const [r] = await db`insert into companies (name, norm_name, source, tags) values (${n}, ${k}, 'sponsor', ${['sponsor']}) on conflict do nothing returning id`; if (r) { id = r.id; have.set(k, id!); fresh++; } else id = (await db`select id from companies where norm_name = ${k} limit 1`)[0]?.id; }
-    if (!id) continue;
-    await db`insert into company_sponsors (company_id, event_id, tier) values (${id}, ${e.id}, ${s.tier ?? null}) on conflict do nothing`; links++;
+    if (!have.has(k) && !newCo.has(k)) newCo.set(k, n);
+    pairs.push({ k, e: e.id as string, tier: s.tier ?? null });
   }
-  bump('sponsor_links', links); bump('sponsor_new_rows', fresh);
-}
-
-if (run('geocode')) {
-  // A profile or sponsor company: take the real office(s) from places_poi, preferring a website-domain match, else an exact normalised-name match
-  // (all offices of one company are linked to one company id); else Nominatim "<company> Toronto" (1 req/s, GTA box, name must match); else unplaced.
-  const todo = await db`select c.id, c.name, c.norm_name, c.domain from companies c where not c.hidden and c.source in ('profile', 'sponsor') and not exists (select 1 from places_poi p where p.company_id = c.id) order by c.employee_count desc`;
-  for (const c of todo) {
-    let pois = c.domain ? await db`select id from places_poi where domain = ${c.domain} and not hidden limit 20` : [];
-    if (!pois.length) pois = await db`select id from places_poi where norm_name = ${c.norm_name} and grp in ('company', 'coworking', 'school', 'other') and not hidden order by confidence desc nulls last limit 6`;
-    if (pois.length) {
-      await db`update places_poi set company_id = ${c.id} where id = any(${pois.map((x) => x.id as string)}::text[])`;
-      await db`update companies c set lat = p.lat, lng = p.lng, address = p.address, area = p.area, domain = coalesce(c.domain, p.domain), url = coalesce(c.url, p.website), tags = c.tags || ${[p.grp ?? 'company']}::text[] from (select lat, lng, address, area, domain, website, grp from places_poi where id = ${pois[0].id as string}) p where c.id = ${c.id}`;
-      bump('geocoded_from_poi'); continue;
-    }
-    const u = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=3&bounded=1&viewbox=${BBOX.w},${BBOX.n},${BBOX.e},${BBOX.s}&q=${encodeURIComponent(c.name + ' Toronto')}`;
-    const r = await fetch(u, { headers: { 'User-Agent': UA } }).catch(() => null);
-    await new Promise((x) => setTimeout(x, 1100));
-    if (!r?.ok) { bump('nominatim_failed'); continue; }
-    const hits = (await r.json()) as { lat: string; lon: string; name?: string; display_name: string }[];
-    const hit = hits.find((h) => nameMatches(c.name, h.name || h.display_name.split(',')[0]));
-    if (!hit) { bump('unplaced'); continue; }
-    const lat = Number(hit.lat), lng = Number(hit.lon);
-    if (lat < BBOX.s || lat > BBOX.n || lng < BBOX.w || lng > BBOX.e) { bump('unplaced'); continue; }
-    await db`update companies set lat = ${lat}, lng = ${lng}, address = ${hit.display_name.split(',').slice(0, 3).join(',').trim()}, area = ${areaOf(lat, lng)} where id = ${c.id}`; bump('geocoded_nominatim');
-  }
+  const fresh = [...newCo];
+  for (let i = 0; i < fresh.length; i += 500) { const b = fresh.slice(i, i + 500); await db`insert into companies (name, norm_name, source, tags) select n, k, 'sponsor', array['sponsor'] from unnest(${b.map((x) => x[1])}::text[], ${b.map((x) => x[0])}::text[]) as t(n, k) on conflict do nothing`; }
+  const ids = new Map((await db`select norm_name, id from companies order by (lat is null) asc`).reverse().map((r) => [r.norm_name as string, r.id as string]));
+  const rows = pairs.flatMap((p) => (ids.get(p.k) ? [{ c: ids.get(p.k)!, e: p.e, t: p.tier }] : []));
+  for (let i = 0; i < rows.length; i += 500) { const b = rows.slice(i, i + 500); await db`insert into company_sponsors (company_id, event_id, tier) select * from unnest(${b.map((x) => x.c)}::uuid[], ${b.map((x) => x.e)}::uuid[], ${b.map((x) => x.t)}::text[]) on conflict do nothing`; }
+  bump('sponsor_links', rows.length); bump('sponsor_new_rows', fresh.length);
 }
 
 if (run('links')) {
   const rows = await db`select p.id, p.company, p.job_title, p.linkedin, p.devpost, p.github from people p where p.company is not null and p.company <> '' and not p.hidden`;
   const co = new Map<string, string>();
   for (const r of await db`select id, norm_name, lat from companies order by (lat is null) asc`) if (!co.has(r.norm_name as string)) co.set(r.norm_name as string, r.id as string);
-  let n = 0;
+  const out: { c: string; p: string; t: string | null; r: string; ev: string; u: string | null }[] = [];
   for (const p of rows) {
     const id = co.get(normCompany(String(p.company))); if (!id || NOT_A_COMPANY.test(String(p.company))) continue;
     const evidence = p.job_title ? `${p.job_title} at ${p.company}` : `Works at ${p.company}`;
     const url = p.linkedin ? (String(p.linkedin).startsWith('http') ? p.linkedin : `https://www.linkedin.com/in/${p.linkedin}`) : p.github ? `https://github.com/${p.github}` : p.devpost ? `https://devpost.com/${p.devpost}` : null;
-    await db`insert into company_people (company_id, person_id, title, role, evidence, source_url) values (${id}, ${p.id}, ${p.job_title}, ${roleFromTitle(p.job_title)}, ${evidence}, ${url}) on conflict (company_id, person_id) do update set title = excluded.title, role = excluded.role, evidence = excluded.evidence, source_url = excluded.source_url`; n++;
+    out.push({ c: id, p: p.id as string, t: p.job_title ?? null, r: roleFromTitle(p.job_title), ev: evidence, u: url });
   }
+  for (let i = 0; i < out.length; i += 500) {
+    const b = out.slice(i, i + 500);
+    await db`insert into company_people (company_id, person_id, title, role, evidence, source_url) select * from unnest(${b.map((x) => x.c)}::uuid[], ${b.map((x) => x.p)}::uuid[], ${b.map((x) => x.t)}::text[], ${b.map((x) => x.r)}::text[], ${b.map((x) => x.ev)}::text[], ${b.map((x) => x.u)}::text[]) on conflict (company_id, person_id) do update set title = excluded.title, role = excluded.role, evidence = excluded.evidence, source_url = excluded.source_url`;
+  }
+  const n = out.length;
   await db`update companies c set employee_count = (select count(*) from company_people cp where cp.company_id = c.id)`;
   bump('person_links', n);
 }
 if (run('links')) {
   // Rank the map: pins of companies with linked people first, then sponsors, then by confidence.
-  await db`update places_poi p set rank_score = coalesce((select 1000 + least(c.employee_count, 500) from companies c where c.id = p.company_id and c.employee_count > 0), (select 500 from company_sponsors s where s.company_id = p.company_id limit 1), 0) + (coalesce(p.confidence, 0.5) * 100)::int`;
+  await db`update places_poi p set rank_score = (case when c.employee_count > 0 then 1000 + least(c.employee_count, 500) when exists (select 1 from company_sponsors s where s.company_id = c.id) then 500 else 0 end) + (coalesce(p.confidence, 0.5) * 100)::int from companies c where c.id = p.company_id`;
+  await db`update places_poi set rank_score = (coalesce(confidence, 0.5) * 100)::int where company_id is null and rank_score is distinct from (coalesce(confidence, 0.5) * 100)::int`;
   await rebuildPoiCells(); bump('cells_rebuilt');
 }
 const [placed] = await db`select count(*) filter (where lat is not null)::int placed, count(*)::int total, count(*) filter (where employee_count > 0)::int with_people, count(*) filter (where employee_count > 0 and lat is not null)::int people_placed from companies where not hidden`;
