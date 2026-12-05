@@ -11,6 +11,8 @@ export interface MapControlsUi {
   setBearing(rad: number): void;
   /** shown only where the map is (hidden in the network view and before the world is up) */
   setVisible(on: boolean): void;
+  /** stand clear of something docked bottom right (its top edge, px from the bottom) */
+  setBottom(px: number): void;
   dispose(): void;
 }
 
@@ -20,7 +22,7 @@ const surface = { background: 'rgba(255,255,255,0.96)', boxShadow: '0 1px 2px rg
 
 export function mountMapControls(host: HTMLElement, on: { mode(m: ViewMode): void; north(): void; home(): void }): MapControlsUi {
   const box = document.createElement('div');
-  Object.assign(box.style, { position: 'absolute', right: '16px', bottom: '34px', display: 'flex', alignItems: 'center', gap: '8px', zIndex: '5', pointerEvents: 'auto', transition: 'opacity 0.25s' } as Partial<CSSStyleDeclaration>);
+  Object.assign(box.style, { position: 'absolute', right: '16px', bottom: '34px', transition: 'opacity 0.25s, bottom 0.3s', display: 'flex', alignItems: 'center', gap: '8px', zIndex: '5', pointerEvents: 'auto' } as Partial<CSSStyleDeclaration>);
   box.setAttribute('role', 'toolbar');
   box.setAttribute('aria-label', 'Map controls');
   const stop = (e: Event) => e.stopPropagation();
@@ -83,6 +85,10 @@ export function mountMapControls(host: HTMLElement, on: { mode(m: ViewMode): voi
     },
     setBearing(rad) {
       needle.style.transform = `rotate(${((rad * 180) / Math.PI).toFixed(1)}deg)`;
+    },
+    setBottom(px) {
+      const v = `${Math.round(px)}px`;
+      if (box.style.bottom !== v) box.style.bottom = v;
     },
     setVisible(v) {
       box.style.opacity = v ? '1' : '0';

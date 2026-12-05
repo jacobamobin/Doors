@@ -285,7 +285,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   });
   mapUi.setMode(viewMode);
   mapUi.setVisible(false);
-  let mapUiOn = false;
+  let mapUiOn = false, dockAt = 0;
   function setViewMode(m: ViewMode) {
     if (m === viewMode) return;
     viewMode = m;
@@ -1753,6 +1753,12 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       const show = cityView && !netOn && rooms().view === 'map' && rooms().phase === 'ready';
       if (show !== mapUiOn) { mapUiOn = show; mapUi.setVisible(show); }
       if (show) mapUi.setBearing(rig.current().heading);
+      // the swarm's dock sits bottom right while agents work: stand above it
+      if (show && performance.now() - dockAt > 400) {
+        dockAt = performance.now();
+        const dock = document.querySelector('.sw-dock')?.getBoundingClientRect();
+        mapUi.setBottom(dock && dock.height > 0 ? window.innerHeight - dock.top + 10 : 34);
+      }
     }
     rig.controls.maxDistance = cityView ? 300000 : Math.max(7000, Math.min(300000, rig.current().distance + 1));
     { const ph = rooms().phase; const want = ph === 'building' ? 1 : ph === 'candidates' ? 0.55 : 0; scan.value += (want - scan.value) * Math.min(1, dt * 1.5); }
