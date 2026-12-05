@@ -18,7 +18,8 @@ import { describeConnection, findPersonLoose } from './connect';
 import { enqueue } from './queue';
 import { addEventUrl } from './sessions';
 import { classifyUserEventUrl } from './luma';
-import type { Graph, NodeRef } from './types';
+import type { Graph, NodeRef, Person } from './types';
+import type { PathStep, PathStrength } from './graph';
 import { socialAnswer } from './chatsocial';
 import { POST_PRESENCE } from './social';
 
@@ -154,15 +155,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
     if (target && c) {
       step({ tool: 'path_between', label: `Finding the best route to ${firstName(target.name)}`, nodes: [{ kind: 'person', id: g.meId }, ...c.steps.map((s) => ({ kind: 'person' as const, id: s.personId }))] });
       const via = c.steps.length > 1 ? g.people[c.steps[0].personId] : null;
-      const blocks: Block[] = [];
-      if (via) {
-        const link = c.steps[0].evidence.replace(/[.!?]+$/, '');
-        const hop = c.steps[1].evidence.replace(/[.!?]+$/, '');
-        blocks.push({ type: 'text', text: `Ask ${via.name}: ${link}, and ${firstName(via.name)} and ${firstName(target.name)}: ${hop}.${c.strength === 'crowd' ? ' This route is weak: it only rests on being in the same large event.' : ''}` });
-        blocks.push({ type: 'path', toId: target.id, steps: c.steps });
-        blocks.push({ type: 'intro', personId: via.id, why: `${via.name} is the bridge to ${target.name}.`, history: sharedHistory(g, g.meId, via.id), path: c.steps });
-      } else blocks.push({ type: 'text', text: `You are directly linked to ${target.name}: ${c.steps[0].evidence.replace(/[.!?]+$/, '')}, so no introduction is needed.` }, { type: 'path', toId: target.id, steps: c.steps });
-      emit('answer', { blocks, followUps: via ? [`Draft a message to ${via.name} asking for an intro to ${target.name}`, `How do ${firstName(via.name)} and ${firstName(target.name)} connect?`] : [`Draft a message to ${target.name}`] } satisfies Answer); emit('done', {}); return;
+      emit('answer', { blocks: introBlocks(g, target, c.steps, c.strength), followUps: via ? [`Draft a message to ${via.name} asking for an intro to ${target.name}`, `How do ${firstName(via.name)} and ${firstName(target.name)} connect?`] : [`Draft a message to ${target.name}`] } satisfies Answer); emit('done', {}); return;
     }
   }
 
@@ -173,7 +166,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
     const endOf = (e: { startsAt: string | null; endsAt: string | null; kind: string }) => e.endsAt ? Date.parse(e.endsAt) : Date.parse(e.startsAt ?? '') + (e.kind === 'hackathon' ? 48 : 4) * 3600_000;
     const mine = Object.values(g.events).filter((e) => e.startsAt && endOf(e) >= now).sort((x, y) => Number(isOn(y)) - Number(isOn(x)) || Date.parse(x.startsAt!) - Date.parse(y.startsAt!)).slice(0, 8);
     const mineIds = new Set(mine.map((e) => e.id));
-    const city = (await listCityEvents({ from: new Date(now).toISOString(), to: new Date(now + 120 * 86400_000).toISOString(), sessionId: a.sessionId }).catch(() => [])).filter((e) => e.hackathon && !e.mine && !mineIds.has(e.id)).slice(0, 5);
+    const city = (await listCityEvents({ from: new Date(now).toISOString(), to: new Date(now + 120 * 86400_000).toISOString(), sessionId: a.sessionId }).catch(() => [])).filter((e) => e.hackathon && !e.mine && !mineIds.has(e.id) && inPersonUpcoming(e, now)).sort((x, y) => Date.parse(x.startsAt!) - Date.parse(y.startsAt!)).slice(0, 5);
     const lines = mine.map((e) => `${e.name}${isOn(e) ? ' (on now)' : ` (${(torontoDateTime(e.startsAt, e.endsAt) ?? '').replace(/, \d{4}/, '')})`}`);
     const blocks: Block[] = [{ type: 'text', text: mine.length ? `In your world: ${lines.slice(0, 4).join('; ')}${mine.length > 4 ? ` and ${mine.length - 4} more` : ''}.` : city.length ? 'Nothing in your own world is coming up; here are upcoming Toronto hackathons.' : 'Nothing is coming up in your world or in the Toronto hackathon list.' }];
     if (mine.length) blocks.push({ type: 'schedule', title: 'On now and coming up for you', items: mine.map((e) => ({ eventId: e.id, peopleIds: [] })) });
@@ -578,6 +571,27 @@ export async function performConfirm(sessionId: string, action: string, payload:
 
 
 const STOP = new Set(['the', 'a', 'an', 'this', 'that', 'event', 'hackathon', 'there', 'at', 'in', 'for', 'of']);
+/**
+ * Blocks for "how do I get introduced to X": the intro card is ABOUT the target (personId = target), and its path starts with the bridge,
+ * so the card's button asks the bridge for an intro to the target (never a plain catch-up with the bridge).
+ */
+export function introBlocks(g: Graph, target: Person, steps: PathStep[], strength: PathStrength): Block[] {
+  const via = steps.length > 1 ? g.people[steps[0].personId] : null;
+  const blocks: Block[] = [];
+  if (via) {
+    const link = steps[0].evidence.replace(/[.!?]+$/, '');
+    const hop = steps[1].evidence.replace(/[.!?]+$/, '');
+    blocks.push({ type: 'text', text: `Ask ${via.name}: ${link}, and ${firstName(via.name)} and ${firstName(target.name)}: ${hop}.${strength === 'crowd' ? ' This route is weak: it only rests on being in the same large event.' : ''}` });
+    blocks.push({ type: 'path', toId: target.id, steps });
+    blocks.push({ type: 'intro', personId: target.id, why: `${via.name} is the bridge to ${target.name}.`, history: sharedHistory(g, g.meId, target.id), path: steps });
+  } else blocks.push({ type: 'text', text: `You are directly linked to ${target.name}: ${steps[0].evidence.replace(/[.!?]+$/, '')}, so no introduction is needed.` }, { type: 'path', toId: target.id, steps });
+  return blocks;
+}
+
+/** For the coming-up list: starts from now on, in person (has a place), and not a call for judges, mentors or volunteers. */
+export const inPersonUpcoming = (e: { name: string; startsAt: string | null; lat: number | null; lng: number | null }, now: number) =>
+  !!e.startsAt && Date.parse(e.startsAt) >= now && e.lat != null && e.lng != null && !/judges?\s+(?:needed|wanted)|mentors?\s+(?:needed|wanted)|volunteers?\s+(?:needed|wanted)|call for (?:judges|mentors|volunteers)/i.test(e.name);
+
 const LIST_CAP = 8;
 /** A list block of at most 8 items; the rest are counted in `more`. Junk titles never show. */
 export function listBlock(title: string, items: { title: string; subtitle?: string | null; url?: string | null }[]): Block {

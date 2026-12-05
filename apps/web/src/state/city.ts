@@ -24,6 +24,7 @@ export interface CityEvent {
   source: 'luma' | 'devpost';
   hosts: { name: string; url: string | null }[];
   attendeeCount: number | null;
+  countLabel?: 'registered' | 'going';
   tags: string[];
   postCount: number;
   mine: boolean;

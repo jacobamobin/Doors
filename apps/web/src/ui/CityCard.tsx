@@ -123,7 +123,7 @@ export function CityCard() {
         <dt>When</dt><dd>{fmtWhen(e)}</dd>
         {where && <><dt>Where</dt><dd>{where}</dd></>}
         {hosts && <><dt>Hosts</dt><dd>{hosts}</dd></>}
-        {e.attendeeCount != null && <><dt>Going</dt><dd>{e.attendeeCount.toLocaleString('en-CA')}{e.mine ? ' · you too' : ''}</dd></>}
+        {e.attendeeCount != null && <><dt>{e.countLabel === 'registered' ? 'Registered' : 'Going'}</dt><dd>{e.attendeeCount.toLocaleString('en-CA')}{e.mine ? ' · you too' : ''}</dd></>}
         {e.tags.length > 0 && <><dt>Tags</dt><dd className="cc-tags">{e.tags.slice(0, 6).map((t) => <span key={t} className="tag">{t}</span>)}</dd></>}
       </dl>
       {desc && <p className="cc-desc">{desc}</p>}
@@ -152,7 +152,7 @@ export function CityCard() {
         <>
           <div className="cc-facts">
             {hosts && <span>Hosted by {hosts}</span>}
-            {e.attendeeCount != null && <span>{e.attendeeCount.toLocaleString('en-CA')} going</span>}
+            {e.attendeeCount != null && <span>{e.attendeeCount.toLocaleString('en-CA')} {e.countLabel ?? 'going'}</span>}
           </div>
           {e.tags.length > 0 && <div className="cc-tags">{e.tags.slice(0, 6).map((t) => <span key={t} className="tag">{t}</span>)}</div>}
         </>

@@ -45,3 +45,13 @@ describe('draft roles', () => {
     expect(d.subject).toBe('Intro to David Vu?');
   });
 });
+
+import { test } from 'vitest';
+describe('draft facts', () => {
+  test('a project the pair did not build together is rejected', () => {
+    const a: DraftArgs = { me: P('m', 'Jacob Mobin'), to: P('a', 'Aathithya Ananth'), about: null, target: { kind: 'person', id: 'a' }, targetName: 'Aathithya Ananth', channel: 'gmail',
+      evidence: ['Built "Ability" together', 'Built "JustAStartUp" together'], facts: { meTo: { projects: ['Bin Buddy'], events: [] }, toAbout: { projects: [], events: [] }, meAbout: { projects: [], events: [] } } };
+    expect(roleProblem(a, 'Hi Aathithya,\n\nWant to catch up? We built Bin Buddy together, and also Ability and JustAStartUp.\n\nJacob', 'Jacob Mobin built Bin Buddy with Aathithya.')).toMatch(/not shared/);
+    expect(roleProblem(a, 'Hi Aathithya,\n\nWant to catch up? We built Bin Buddy together.\n\nJacob', 'Jacob Mobin built Bin Buddy with Aathithya.')).toBeNull();
+  });
+});
