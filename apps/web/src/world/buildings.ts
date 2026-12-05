@@ -11,6 +11,8 @@ import type { Area } from './area';
 
 export const ripple = uniform(0); // wave front radius in metres
 export const cityFade = uniform(0); // 0 = city fully up, 1 = city sunk (network view)
+/** 1: buildings shrink into the haze at the rim; 0: they stand to the rim (the skyline carries on past it) */
+export const rim = uniform(1);
 export const ACCENT = new THREE.Color('#d4552a');
 
 /** Damped spring step response, s in "wave widths" since the front passed. */
@@ -20,12 +22,20 @@ export const growAt = Fn(([d]: [THREE.Node]) => {
   return float(1).sub(k).mul(s.greaterThan(0).select(1, 0));
 });
 
-export function buildCity(area: Area, radius: number): THREE.Mesh {
-  const pos: number[] = [], nor: number[] = [], dist: number[] = [], seed: number[] = [];
+/** `mark`: a point (local metres) whose building is tinted, e.g. Stan HQ */
+export function buildCity(area: Area, radius: number, mark?: { x: number; z: number }): THREE.Mesh {
+  const pos: number[] = [], nor: number[] = [], dist: number[] = [], seed: number[] = [], hi: number[] = [];
+  let marked = 0;
   const push = (x: number, y: number, z: number, nx: number, ny: number, nz: number, d: number, s: number) => {
-    pos.push(x, y, z); nor.push(nx, ny, nz); dist.push(d); seed.push(s);
+    pos.push(x, y, z); nor.push(nx, ny, nz); dist.push(d); seed.push(s); hi.push(marked);
+  };
+  const contains = (r: Float32Array, p: { x: number; z: number }) => {
+    let c = false;
+    for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) if ((r[i + 1] > p.z) !== (r[j + 1] > p.z) && p.x < ((r[j] - r[i]) * (p.z - r[i + 1])) / (r[j + 1] - r[i + 1]) + r[i]) c = !c;
+    return c;
   };
   for (const b of area.buildings) {
+    marked = mark && contains(b.ring, mark) ? 1 : 0;
     const r = b.ring, n = r.length / 2;
     if (n < 3) continue;
     let cx = 0, cz = 0, signed = 0;
@@ -74,12 +84,13 @@ export function buildCity(area: Area, radius: number): THREE.Mesh {
   g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
   g.setAttribute('aDist', new THREE.Float32BufferAttribute(dist, 1));
   g.setAttribute('aSeed', new THREE.Float32BufferAttribute(seed, 1));
+  g.setAttribute('aHi', new THREE.Float32BufferAttribute(hi, 1));
   g.computeBoundingSphere();
 
   const mat = new THREE.MeshLambertNodeMaterial();
   const d = attribute<'float'>('aDist', 'float');
   const sd = attribute<'float'>('aSeed', 'float');
-  const edge = smoothstep(float(radius), float(radius * 0.72), d); // buildings shrink into the haze at the rim
+  const edge = mix(float(1), smoothstep(float(radius), float(radius * 0.72), d), rim); // buildings shrink into the haze at the rim
   const grow = max(growAt(d), 0.05).mul(edge).mul(float(1).sub(cityFade.mul(0.92)));
   mat.positionNode = vec3(positionLocal.x, positionLocal.y.mul(grow), positionLocal.z);
   const wall = mix(color('#ecebe7'), color('#f6f4f0'), sd.abs());
@@ -89,7 +100,9 @@ export function buildCity(area: Area, radius: number): THREE.Mesh {
   const ao = mix(float(0.84), float(1), smoothstep(0, 10, positionLocal.y.mul(grow)));
   // a faint accent glow rides the wave front
   const front = exp(ripple.sub(d).div(26).pow(2).negate()).mul(ripple.lessThan(radius * 1.2).select(1, 0));
-  mat.colorNode = mix(base.mul(ao), vec3(ACCENT.r, ACCENT.g, ACCENT.b), front.mul(0.35));
+  // the marked building (Stan HQ) wears a warm tint of the accent
+  const tint = mix(base, mix(base, vec3(ACCENT.r, ACCENT.g, ACCENT.b), 0.32), attribute<'float'>('aHi', 'float'));
+  mat.colorNode = mix(tint.mul(ao), vec3(ACCENT.r, ACCENT.g, ACCENT.b), front.mul(0.35));
   const mesh = new THREE.Mesh(g, mat);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
