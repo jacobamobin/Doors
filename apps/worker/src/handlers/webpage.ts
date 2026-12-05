@@ -52,5 +52,5 @@ export const webPage: Handler = async (payload, ctx) => {
     const ev = await upsertEvent({ name: e.name, kind: 'other', url: e.url, startsAt: d && !Number.isNaN(+d) ? d.toISOString() : null, endsAt: null, lat: null, lng: null, placeId: null });
     nodes.push({ kind: 'event', id: ev.id });
   }
-  return { nodes, next: [], summary: `Read ${page.title.slice(0, 60) || url}: found ${nodes.filter((n) => n.kind === 'person').length} people and ${nodes.filter((n) => n.kind === 'event').length} events`, url };
+  return { nodes, next: [], summary: `Read ${(page.title.slice(0, 40) || url)}: found ${nodes.filter((n) => n.kind === 'person').length} ${nodes.filter((n) => n.kind === 'person').length === 1 ? 'person' : 'people'} and ${nodes.filter((n) => n.kind === 'event').length} ${nodes.filter((n) => n.kind === 'event').length === 1 ? 'event' : 'events'}`, url };
 };

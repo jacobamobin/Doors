@@ -17,10 +17,10 @@ export const placeResearch: Handler = async (payload, ctx) => {
     return {
       nodes: [{ kind: 'place', id: placeId }],
       next: seeds.map((u) => ({ kind: 'web_page' as const, key: `${placeId}:${u}`, payload: { url: u, placeId } })),
-      summary: `${label}: ${seeds.length} public pages to read`,
+      summary: `${label}: ${seeds.length} ${seeds.length === 1 ? 'page' : 'pages'} to read`,
     };
   const hits = await searchWeb(`"${label}" team OR organizers OR founders OR staff`, 5);
   const next: JobSpec[] = hits.filter((h) => /^https?:/.test(h.url)).slice(0, 3)
     .map((h) => ({ kind: 'web_page', key: `${placeId}:${h.url}`, payload: { url: h.url, placeId } }));
-  return { nodes: [{ kind: 'place', id: placeId }], next, summary: `${label}: ${next.length} pages to read` };
+  return { nodes: [{ kind: 'place', id: placeId }], next, summary: `${label}: ${next.length} ${next.length === 1 ? 'page' : 'pages'} to read` };
 };

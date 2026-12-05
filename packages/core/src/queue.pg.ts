@@ -53,6 +53,10 @@ export class PgJobStore implements JobStore {
     const [r] = await this.db<{ n: number }[]>`select count(*)::int as n from session_jobs where session_id = ${sessionId}`;
     return r.n;
   }
+  async countAtDepth(sessionId: string, depth: number) {
+    const [r] = await this.db<{ n: number }[]>`select count(*)::int as n from session_jobs where session_id = ${sessionId} and depth >= ${depth}`;
+    return r.n;
+  }
   async addItems(sessionId: string, nodes: NodeRef[]) {
     if (!nodes.length) return;
     const rows = nodes.map((n) => ({ session_id: sessionId, kind: n.kind, node_id: n.id }));

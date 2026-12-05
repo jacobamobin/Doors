@@ -71,6 +71,7 @@ const COARSE = new Set(['city', 'district', 'state', 'county', 'country', 'local
 /** True when a Photon feature is a specific building, street address or named venue (not a city, district or postcode). */
 export function isStreetLevel(f: unknown): boolean {
   const p = (f as Raw)?.properties ?? {};
+  if (/ \/ | & /.test(String(p.name ?? ''))) return false; // street intersections are not venues
   if (p.housenumber && !NON_VENUE_KINDS.has(String(p.osm_value))) return true;
   if (NON_VENUE_KINDS.has(String(p.osm_value))) return false;
   if (COARSE.has(String(p.type)) || p.type === 'street') return false;

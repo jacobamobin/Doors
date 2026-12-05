@@ -41,9 +41,11 @@ export async function pickCandidate(sessionId: string, candidateId: string): Pro
   const person = cand.empty
     ? await upsertPerson({ name: s.name_input, confidence: 0.9 }, `rooms:session:${sessionId}`)
     : await upsertPerson({ name: cand.name, devpost: cand.devpost, github: cand.github, photoUrl: cand.photoUrl, headline: cand.headline, confidence: 0.95 }, cand.sources[0] ?? '');
-  await db`update sessions set person_id = ${person.id}, status = 'building' where id = ${sessionId}`;
-  await db`insert into session_items (session_id, kind, node_id) values (${sessionId}, 'person', ${person.id}) on conflict do nothing`;
-  await db`insert into agent_events (session_id, agent, status, message) values (${sessionId}, 'rooms', 'done', ${'Starting from ' + person.name})`;
+  await Promise.all([
+    db`update sessions set person_id = ${person.id}, status = 'building' where id = ${sessionId}`,
+    db`insert into session_items (session_id, kind, node_id) values (${sessionId}, 'person', ${person.id}) on conflict do nothing`,
+    db`insert into agent_events (session_id, agent, status, message) values (${sessionId}, 'rooms', 'done', ${'Starting from ' + person.name})`,
+  ]);
   // Respond now; queueing the first jobs and checking presence continue in the background.
   void (async () => {
     const jobs = store();
@@ -67,7 +69,7 @@ export async function markPresence(sessionId: string, personId: string, lat: num
   for (const ev of rows) {
     await addEdge({ src: { kind: 'person', id: personId }, dst: { kind: 'event', id: ev.id }, kind: 'attended', evidence: HERE_NOW, sourceUrl: ev.url + '#here', confidence: 0.9 });
     await db`insert into session_items (session_id, kind, node_id) values (${sessionId}, 'event', ${ev.id}) on conflict do nothing`;
-    await db`insert into agent_events (session_id, agent, status, message, url) values (${sessionId}, 'rooms', 'done', ${`You're here now: ${ev.name} is on, so you're marked as attending`}, ${ev.url})`;
+    await db`insert into agent_events (session_id, agent, status, message, url) values (${sessionId}, 'rooms', 'done', ${`Your shared location is at ${ev.name}, which is on now, so you're marked as attending`}, ${ev.url})`;
     const spec = classifyEventUrl(ev.url);
     if (spec) await enqueue(store(), sessionId, spec, 0);
   }
@@ -95,14 +97,23 @@ export async function stats() {
 }
 
 export async function sessionStatus(sessionId: string) {
-  const [r] = await sql()`select
-    count(*) filter (where j.status = 'pending')::int as pending,
-    count(*) filter (where j.status = 'running')::int as running,
-    count(*) filter (where j.status = 'done')::int as done,
-    count(*) filter (where j.status = 'dead')::int as dead
-    from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId}`;
   const s = await getSession(sessionId);
-  return { status: (s?.status as string) ?? 'unknown', pending: r.pending as number, running: r.running as number, done: r.done as number, dead: r.dead as number, ...(await sessionTotals(sessionId)) };
+  const [o] = await sql()`select
+    (select count(*) from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and j.status = 'pending')::int as pending,
+    (select count(*) from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and j.status = 'running')::int as running,
+    (select count(*) from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and j.status = 'done')::int as done,
+    (select count(*) from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and j.status = 'dead')::int as dead,
+    (select count(*) from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and j.status in ('pending','running'))::int as open_all,
+    (select count(*) from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and sj.depth <= 1 and j.status in ('pending','running'))::int as open_shallow,
+    (select count(*) from session_jobs where session_id = ${sessionId})::int as total,
+    extract(epoch from now() - greatest(
+      coalesce((select max(at) from agent_events where session_id = ${sessionId}), 'epoch'),
+      coalesce((select max(added_at) from session_items where session_id = ${sessionId}), 'epoch')))::float as quiet_s`;
+  // ready: the owner's own profile, teammates and hackathons (depth 0-1) are in; later depth-2 results are quiet additions.
+  // settled: nothing left to do at all. Both need a short quiet period so cached chains that are still delivering do not count.
+  const started = s?.person_id != null && (o.total as number) > 0 && (o.quiet_s as number) > 2.5;
+  return { status: (s?.status as string) ?? 'unknown', pending: o.pending as number, running: o.running as number, done: o.done as number, dead: o.dead as number,
+    ready: started && o.open_shallow === 0, settled: started && o.open_all === 0, ...(await sessionTotals(sessionId)) };
 }
 
 export async function agentEventsAfter(sessionId: string, after: number): Promise<AgentEvent[]> {
@@ -118,7 +129,9 @@ export async function itemsAfter(sessionId: string, after: number) {
 /** Live totals for one session, shown while the world builds. */
 export async function sessionTotals(sessionId: string) {
   const [r] = await sql()`select
-    (select count(distinct url)::int from agent_events where session_id = ${sessionId} and status = 'running' and url is not null) as pages,
+    (select count(distinct u)::int from (
+       select url as u from agent_events where session_id = ${sessionId} and url is not null
+       union select j.result->>'url' from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and j.status = 'done' and j.result->>'url' is not null) x) as pages,
     (select count(distinct substring(url from '^https?://([^/]+)'))::int from agent_events where session_id = ${sessionId} and url is not null) as hosts,
     (select count(*)::int from agent_events where session_id = ${sessionId} and agent in ('resolve', 'place')) as searches,
     (select count(*)::int from session_items where session_id = ${sessionId} and kind = 'person') as people,

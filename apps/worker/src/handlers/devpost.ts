@@ -19,7 +19,7 @@ export const devpostProfile: Handler = async (payload, ctx) => {
     { name: p.name, devpost: username, photoUrl: p.photoUrl, headline: p.headline, github: p.github, x: p.x, site: p.site, confidence: 0.95 }, url);
   const next: JobSpec[] = p.projectSlugs.map(projectJob);
   if (p.github) next.push({ kind: 'github_profile', key: p.github.toLowerCase(), payload: { login: p.github } });
-  return { nodes: [{ kind: 'person', id: person.id }], next, summary: `Found ${p.name} on Devpost with ${p.projectSlugs.length} projects`, url };
+  return { nodes: [{ kind: 'person', id: person.id }], next, summary: `Found ${p.name} on Devpost with ${p.projectSlugs.length} ${p.projectSlugs.length === 1 ? 'project' : 'projects'}`, url };
 };
 
 export const devpostProject: Handler = async (payload, ctx) => {

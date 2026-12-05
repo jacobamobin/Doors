@@ -41,6 +41,7 @@ const twoSentences = (t: string) => (t.match(/[^.!?]+[.!?]+(\s|$)|[^.!?]+$/g) ??
 const TOOLS: OpenAI.Chat.ChatCompletionTool[] = [
   fn('find_people', 'Find people in the graph by name, headline or public role.', { query: { type: 'string' } }, ['query']),
   fn('get_node', 'Details and connections of one person, event or place.', { kind: { type: 'string', enum: ['person', 'event', 'place'] }, id: { type: 'string' } }, ['kind', 'id']),
+  fn('find_event', 'Find an event by a loose name (e.g. "HackAI"), in the graph first, then in everything the service has read. Says whether it is on now.', { query: { type: 'string' } }, ['query']),
   fn('people_at', 'People at an event (hosts and attendees), known people first.', { eventId: { type: 'string' } }, ['eventId']),
   fn('path_between', 'Shortest chain of people between two people (max 3 hops).', { fromId: { type: 'string' }, toId: { type: 'string' } }, ['fromId', 'toId']),
   fn('door', 'Who can open a door (person, event or place): people the user knows, one hop away, and people with a public role.', { target: { type: 'object', properties: { kind: { type: 'string' }, id: { type: 'string' } }, required: ['kind', 'id'] } }, ['target']),
@@ -61,10 +62,15 @@ function fn(name: string, description: string, properties: Record<string, unknow
 
 const nameOf = (g: Graph, r: NodeRef) => (r.kind === 'person' ? g.people[r.id]?.name : r.kind === 'event' ? g.events[r.id]?.name : g.places[r.id]?.name) ?? 'this';
 
+function isOn(e: { startsAt: string | null; endsAt: string | null; kind: string }): boolean {
+  const st = Date.parse(e.startsAt ?? ''), now = Date.now();
+  return st <= now && now <= (e.endsAt ? Date.parse(e.endsAt) : st + (e.kind === 'hackathon' ? 48 : 4) * 3600_000);
+}
+
 function systemPrompt(g: Graph, chips: NodeRef[]): string {
   const me = g.people[g.meId];
   const evs = Object.values(g.events).sort((a, b) => (b.startsAt ?? '').localeCompare(a.startsAt ?? '')).slice(0, 14)
-    .map((e) => `${e.id} | ${e.name} | ${e.startsAt?.slice(0, 10) ?? 'undated'} | ${g.places[e.placeId ?? '']?.name ?? 'no place'}`);
+    .map((e) => `${e.id} | ${e.name} | ${e.startsAt?.slice(0, 10) ?? 'undated'} | ${g.places[e.placeId ?? '']?.name ?? 'no place'}${isOn(e) ? ' | ON NOW' : ''}`);
   const pls = Object.values(g.places).slice(0, 10).map((p) => `${p.id} | ${p.name} | ${p.kind}`);
   return [
     'You are Rooms, an assistant over one person\'s graph of events and people built only from public pages.',
@@ -73,6 +79,8 @@ function systemPrompt(g: Graph, chips: NodeRef[]): string {
     chips.length ? `The user is asking about: ${chips.map((c) => `${c.kind} ${c.id} (${nameOf(g, c)})`).join(', ')}.` : '',
     'Rules: use tools to look things up, then finish by calling `answer`. Use only ids returned by tools or listed above. Prefer components over prose: any prose is at most two sentences. Never invent facts: every reason must come from tool results. If the graph has little to say, say so honestly in one sentence.',
     'Pick blocks: a single person or "intro me to X" -> intro (call shared_history first). "who should I team with / meet" -> people with a reason each. "who can get me to X" -> path (and door if X is a place/event/company). "who can get me in/hired at <place>" -> door. Schedule questions -> schedule. To go somewhere on the map -> flyTo. Adding an event link or open-web research -> confirm block. Message requests -> draft.',
+    'Skill questions ("who is good at X"): call search_sources 2-3 times IN THE SAME STEP (parallel tool calls), e.g. "computer vision", "opencv OR yolo OR image recognition"); each hit lists the people tied to that page. Answer with a people block of those people (known ones first), each reason naming the project title from the hit. Never answer with text alone when hits have people.',
+    'Event names are loose: "HackAI" means "HackAI Toronto @ StanHQ". For any question about an event by name, call find_event first. Never say you cannot find an event without calling find_event. If it is on now, say so.',
     'Team-up questions ("I\'m at X, who should I team with"): call people_at on the event that is on now; rank people marked here:true first, then by projects/hackathonsEntered/shared history; every reason names a concrete project, hackathon or shared event from the tool result, one line each.',
     'Always give up to 3 followUps that fit what you showed.',
   ].filter(Boolean).join('\n\n');
@@ -153,6 +161,20 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
       const node = r.kind === 'person' ? g.people[r.id] : r.kind === 'event' ? g.events[r.id] : g.places[r.id];
       return { out: { node, connections: edges }, label: `Reading ${nameOf(g, r)}`, nodes: [r] };
     }
+    case 'find_event': {
+      const words = String(a.query).toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1);
+      const hit = (name: string) => words.length > 0 && words.every((w) => name.toLowerCase().includes(w));
+      const now = Date.now();
+      const onNow = (e: { startsAt: string | null; endsAt: string | null; kind: string }) => {
+        const st = Date.parse(e.startsAt ?? ''); if (!(st <= now)) return false;
+        return now <= (e.endsAt ? Date.parse(e.endsAt) : st + (e.kind === 'hackathon' ? 48 : 4) * 3600_000);
+      };
+      const inGraphHits = Object.values(g.events).filter((e) => hit(e.name)).map((e) => ({ id: e.id, name: e.name, startsAt: e.startsAt, endsAt: e.endsAt, onNow: onNow(e), inGraph: true, place: g.places[e.placeId ?? '']?.name ?? null }));
+      if (inGraphHits.length) return { out: inGraphHits, label: `Looking for ${a.query}`, nodes: inGraphHits.map((e) => ({ kind: 'event' as const, id: e.id })) };
+      const rows = await sql()`select name, url, starts_at, ends_at, kind from events where merged_into is null and name ilike ${'%' + words.join('%') + '%'} order by starts_at desc nulls last limit 3`;
+      const out = rows.map((r) => ({ name: r.name, url: r.url, startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null, onNow: onNow({ startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null, endsAt: r.ends_at ? new Date(r.ends_at).toISOString() : null, kind: r.kind }), inGraph: false, hint: 'Not in this graph yet: finish with a confirm block {type:"confirm",action:"add_event",label,payload:{url}}.' }));
+      return { out: out.length ? out : { none: true }, label: `Looking for ${a.query}`, nodes: [] };
+    }
     case 'people_at': {
       const ev = g.events[a.eventId];
       if (!ev) return { out: { error: 'unknown event' }, label: 'Checking the event', nodes: [] };
@@ -181,9 +203,20 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
       return { out, label: 'Checking your upcoming events', nodes: evs.map((e) => ({ kind: 'event' as const, id: e.id })) };
     }
     case 'search_sources': {
-      const rows = await sql()`select url, title, ts_headline('english', left(coalesce(markdown, ''), 20000), plainto_tsquery('english', ${String(a.query)}), 'MaxFragments=1,MaxWords=30') as snip
-        from sources where search @@ plainto_tsquery('english', ${String(a.query)}) order by ts_rank(search, plainto_tsquery('english', ${String(a.query)})) desc limit 5`;
-      return { out: rows, label: `Searching the pages we read for "${a.query}"`, nodes: [] };
+      const q = String(a.query);
+      const rows = await sql()`select url, title, ts_headline('english', left(coalesce(markdown, ''), 20000), websearch_to_tsquery('english', ${q}), 'MaxFragments=1,MaxWords=18') as snip
+        from sources where search @@ websearch_to_tsquery('english', ${q}) order by ts_rank(search, websearch_to_tsquery('english', ${q})) desc limit 12`;
+      // Tie each page to the people in the graph whose edges cite it, so skills questions can answer with people.
+      const out = rows.map((r) => {
+        const ids = new Set<string>();
+        for (const e of g.edges) if (e.sourceUrl === r.url) for (const x of [e.src, e.dst]) if (x.kind === 'person' && x.id !== g.meId && g.people[x.id]) ids.add(x.id);
+        const people = [...ids].slice(0, 6).map((id) => ({ id, name: P(id)?.name, known: known.has(id) }));
+        return { url: r.url, title: r.title, snippet: r.snip, people };
+      });
+      out.sort((x, y) => Number(y.people.some((p) => p.known)) - Number(x.people.some((p) => p.known)) || y.people.length - x.people.length);
+      out.splice(6);
+      const nodes = out.flatMap((r) => r.people.slice(0, 3).map((p) => person(p.id))).slice(0, 8);
+      return { out, label: `Searching the pages we read for "${q}"`, nodes };
     }
     case 'shared_history': {
       const h = sharedHistory(g, g.meId, a.personId);
@@ -286,7 +319,17 @@ export async function buildAnswer(c: Ctx, raw: unknown): Promise<Answer> {
       }
     }
   }
-  const blocks = (await Promise.all(out)).filter((b): b is Block => b !== null);
+  let blocks = (await Promise.all(out)).filter((b): b is Block => b !== null);
+  // A people block next to a door block must not repeat the door's people.
+  const inDoor = new Set<string>();
+  for (const b of blocks) if (b.type === 'door') for (const r of [...b.door.known, ...b.door.oneHop, ...b.door.outside]) inDoor.add(r.personId);
+  if (inDoor.size) {
+    blocks = blocks.flatMap((b): Block[] => {
+      if (b.type !== 'people') return [b];
+      const people = b.people.filter((p) => !inDoor.has(p.personId));
+      return people.length ? [{ ...b, people }] : [];
+    });
+  }
   if (!blocks.length) blocks.push({ type: 'text', text: 'I could not find that in your graph yet.' });
   const followUps = (parsed.success ? parsed.data.followUps ?? [] : []).filter((s) => s.trim()).slice(0, 3);
   return { blocks, followUps };
