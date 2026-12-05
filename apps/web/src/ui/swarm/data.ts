@@ -163,5 +163,8 @@ export function useSwarm(): Swarm | null {
   }, [sessionId, live, missing]);
   const derived = useMemo(() => (live ? fromStream(evs, graph, phase === 'ready') : null), [evs, graph, phase, live]);
   if (!live) return null;
+  // both are real; the server's job table can lag the session's own stream (a recalled name re-runs
+  // few jobs), so the fuller of the two is shown
+  if (server && derived && derived.agents.length > server.agents.length) return derived;
   return server ?? derived;
 }

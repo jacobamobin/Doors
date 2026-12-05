@@ -72,7 +72,7 @@ function Readout({ swarm, visible }: { swarm: Swarm; visible: (a: SwarmAgent) =>
           return (
             <li key={a.id} className={`sw-row s-${a.status}`}>
               <i className="sw-dot" />
-              <span className="sw-lb"><b>{VERB[a.status]} {a.source}</b>{a.label && a.label !== a.source ? `: ${a.label.replace(/^Reading\s+/i, '')}` : ''}</span>
+              <span className="sw-lb"><b>{VERB[a.status]} {a.source}</b>{(() => { const l = a.label.replace(/^Reading\s+/i, '').replace(new RegExp(`^${a.source.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*`, 'i'), ''); return l && l !== a.source ? `: ${l}` : ''; })()}</span>
               <span className="sw-meta tnum">
                 {a.status === 'cached' ? <em className="sw-mem">memory</em> : a.ms != null && a.status !== 'running' ? secs(a.ms) : null}
                 {what ? <>{a.status === 'cached' || (a.ms != null && a.status !== 'running') ? ' · ' : ''}{what}</> : null}
@@ -126,7 +126,7 @@ function SwarmCanvas({ swarm, tracks, collapsing, height }: { swarm: Swarm; trac
     resize();
     const ro = new ResizeObserver(resize);
     if (wrap.current) ro.observe(wrap.current);
-    if (gpuCv.current) void createBeadRenderer(gpuCv.current).then((r) => { if (stop) r?.destroy(); else beads = r; });
+    if (gpuCv.current) void createBeadRenderer(gpuCv.current).then((r) => { if (stop) r?.destroy(); else { beads = r; if (wrap.current) wrap.current.dataset.gpu = r ? 'webgpu' : '2d'; } });
     const order: string[] = [];
     const frame = () => {
       if (stop) return;
@@ -141,10 +141,10 @@ function SwarmCanvas({ swarm, tracks, collapsing, height }: { swarm: Swarm; trac
       const centre = (src: string) => {
         const k = order.indexOf(src);
         const ang = Math.PI + ((k + 1) / (K + 1)) * Math.PI;
-        return { x: door.x + Math.cos(ang) * w * 0.4, y: door.y + Math.sin(ang) * (h - 46) };
+        return { x: door.x + Math.cos(ang) * w * 0.38, y: door.y + Math.sin(ang) * (h - 78) };
       };
       const perSource = new Map<string, number>();
-      const r = Math.max(2.6, 5 - swarm.agents.length / 90);
+      const r = Math.max(2.2, 5 - swarm.agents.length / 45);
       const col = (1 - (collapsing ? easeIn(clamp((now - collapseAt) / COLLAPSE_MS)) : 0));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
@@ -157,7 +157,7 @@ function SwarmCanvas({ swarm, tracks, collapsing, height }: { swarm: Swarm; trac
       ctx.font = '600 10px Inter, system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillStyle = `rgba(107,107,118,${0.9 * col})`;
-      for (const s of order) { const c = centre(s); ctx.fillText(s.toUpperCase(), c.x, c.y - 30); }
+      for (const s of order) { const c = centre(s); ctx.fillText(s.toUpperCase(), c.x, c.y - 36); }
       const out: Bead[] = [];
       for (const a of swarm.agents) {
         const t = tracks.get(a.id);
@@ -165,7 +165,7 @@ function SwarmCanvas({ swarm, tracks, collapsing, height }: { swarm: Swarm; trac
         const j = perSource.get(a.source) ?? 0;
         perSource.set(a.source, j + 1);
         const c = centre(a.source);
-        const ga = j * 2.39996, gr = Math.min(26, 3 + 4.2 * Math.sqrt(j));
+        const ga = j * 2.39996, gr = Math.min(30, 3 + 2.6 * Math.sqrt(j));
         const slot = { x: c.x + Math.cos(ga) * gr, y: c.y + Math.sin(ga) * gr * 0.8 };
         const fl = t.cached ? CACHED_FLIGHT_MS : LIVE_FLIGHT_MS;
         const k = ease(clamp((now - t.launch) / fl)) * col;
