@@ -42,6 +42,8 @@ interface Marker {
   rise: number; vr: number; tr: number;
   /** measured label size, for overlap tests */
   lw?: number; lh?: number;
+  /** where its label was drawn this frame (screen rect), null when hidden: labels are click targets */
+  lr?: [number, number, number, number] | null;
   height: number;
   label: HTMLDivElement;
   opacity: { value: number };
@@ -239,7 +241,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     layoutDirty = true;
   }
   /** Fit the whole graph, top-down enough to read the clusters. */
-  const NET_INS = { l: 72, t: 176, r: 72, b: 136 };
+  const NET_INS = { l: 72, t: 212, r: 72, b: 140 };
   let netWall = 0, netFitAt = 0;
   function netPoints() {
     const pts: THREE.Vector3[] = [new THREE.Vector3(0, NET_Y, 0)];
@@ -647,12 +649,6 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   });
   let lastFrameAt = -10;
   let readyWall = Infinity;
-  // after an answer frames its people, the camera eases back home once it has sat ~4 s untouched
-  let settleHome = false, settledAt = 0, lastInput = 0;
-  const noteInput = () => { lastInput = performance.now(); };
-  window.addEventListener('pointerdown', noteInput, true);
-  window.addEventListener('keydown', noteInput, true);
-  window.addEventListener('wheel', noteInput, { capture: true, passive: true });
 
   let rippleStart: number | null = null;
   function onPhase(phase: RoomsState['phase'], prev: RoomsState['phase']) {
@@ -765,10 +761,13 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
    * tilt, with the zoom clamped: the same calm view as home, just closer.
    */
   function frameNodes(nodes: NodeRef[], rightPx: number, k: number) {
+    if (layoutDirty) relayout(); // a fresh highlight moves faces: frame where they are going
     const me = new THREE.Vector3(0, PERSON_Y, 0);
     const pts: THREE.Vector3[] = [me];
     for (const n of nodes) {
-      const p = posOf(n);
+      // a face hidden in a full room is about to step out: use where it is headed, not where it hid
+      const sp = n.kind === 'person' ? sprites.get(n.id) : null;
+      const p = sp ? new THREE.Vector3(sp.tx, PERSON_Y, sp.tz) : posOf(n);
       if (!p) continue;
       pts.push(p.clone().setY(n.kind === 'event' ? Math.max(LABEL_Y + 1, p.y) : PERSON_Y));
       const span = Math.hypot(p.x, p.z);
@@ -839,6 +838,11 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       if (d < rad && (p.sz < bd)) { best = p; bd = p.sz; }
     }
     if (best) return { kind: 'person', id: best.id };
+    // a room's or place's name opens it too
+    for (const m of markers.values()) {
+      const r2 = m.lr;
+      if (r2 && m.alpha > 0.3 && x >= r2[0] - 4 && x <= r2[0] + r2[2] + 4 && y >= r2[1] - 4 && y <= r2[1] + r2[3] + 4) return { kind: m.kind, id: m.id };
+    }
     let bm: Marker | null = null, bmd = Infinity;
     for (const m of markers.values()) {
       if (!m.onScreen || m.alpha < 0.15) continue;
@@ -850,7 +854,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         const t = Math.max(0, Math.min(1, (y - ay) / ((by - ay) || 1)));
         d = Math.hypot(x - ax, y - (ay + (by - ay) * t));
       }
-      if (d < 12 && d < bmd) { bm = m; bmd = d; }
+      if (d < 16 && d < bmd) { bm = m; bmd = d; }
     }
     return bm ? { kind: bm.kind, id: bm.id } : null;
   }
@@ -958,12 +962,6 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       if (watch && !rig.flying && now - lastFrameAt > 1.6 && !inFrame()) { lastFrameAt = now; flyHome(); } }
     // for the first seconds in the network view, refit whenever the settling groups drift out of frame
     if (netOn && !rig.flying && rig.touchedAt < netWall && performance.now() - netWall < 10000 && performance.now() - netFitAt > 900 && !netInFrame()) frameNetwork();
-    if (settleHome) {
-      const st = rooms(), w = performance.now();
-      if (!st.answers.length || st.view !== 'map' || rig.touchedAt > settledAt) settleHome = false;
-      else if (rig.flying) settledAt = w;
-      else if (w - Math.max(settledAt, lastInput) > 4000) { settleHome = false; flyHome(true, 432); }
-    }
     { const close = rig.current().distance < 950; if (close !== wasClose) { wasClose = close; layoutDirty = true; } }
     if (layoutDirty) relayout();
     // ripple: the wave front moves out from the user at ~420 m/s once the build starts
@@ -1050,6 +1048,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       m.sx = base.x; m.sy = base.y; m.topY = top.y; m.onScreen = base.ok && top.ok;
       const forced = sel?.id === m.id || focusLabels.has(m.id) || s.hovered?.id === m.id;
       const want = m.onScreen && m.alpha > 0.3 && m.rise > 0.4 && (forced || (!sel && !netOn));
+      m.lr = null;
       if (want) cands.push({ m, x: top.x, y: top.y, pri: (s.hovered?.id === m.id ? 1e6 : 0) + (sel?.id === m.id ? 1e5 : 0) + (forced ? 1e4 : 0) + (m.kind === 'event' ? 1000 + m.height : 40) });
       else m.label.style.opacity = '0';
     }
@@ -1121,9 +1120,10 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       }
       if (best && (mustShow || best.cost === 0)) {
         placed.push(best.r);
+        c.m.lr = best.r;
         c.m.label.style.transform = `translate3d(${best.x.toFixed(1)}px, ${best.y.toFixed(1)}px, 0)`;
         c.m.label.style.opacity = String(Math.min(1, c.m.alpha));
-      } else c.m.label.style.opacity = '0';
+      } else { c.m.label.style.opacity = '0'; c.m.lr = null; }
     }
     if (tagFor) {
       const p = sprites.get(tagFor);
@@ -1165,7 +1165,10 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     },
     frame(nodes, rightPx = 0) {
       frameNodes(nodes, rightPx, 4);
-      if (rooms().answers.length) { settleHome = true; settledAt = performance.now(); }
+      // the answer's faces step out of their rooms as the highlight lands: frame again once they
+      // have moved, unless the user has taken the camera meanwhile
+      const at = performance.now();
+      clock.after(1.2, () => { if (rig.touchedAt < at && rooms().answers.length) frameNodes(nodes, rightPx, 4); });
     },
     pick,
     screenOf(n) {
@@ -1187,9 +1190,6 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       dragging = n;
     },
     dispose() {
-      window.removeEventListener('pointerdown', noteInput, true);
-      window.removeEventListener('keydown', noteInput, true);
-      window.removeEventListener('wheel', noteInput, true);
       unsub(); unTick(); ro.disconnect();
       host.removeEventListener('pointerdown', onDown, { capture: true });
       host.removeEventListener('pointermove', onMove);
