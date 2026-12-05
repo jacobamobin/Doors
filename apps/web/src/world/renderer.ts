@@ -1072,12 +1072,17 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   }
   // until the UI calls setCovered, the swarm stage is watched directly: when it folds away after
   // covering the map, that is the reveal
-  let stageSeen = false;
+  // (it is opaque over the map: while it stands, the map draws only now and then)
+  let stageSeen = false, stageUp = false;
   const stageWatch = window.setInterval(() => {
-    if (entered) { window.clearInterval(stageWatch); return; }
+    if (wasCovered) return; // the UI says itself
     const st = document.querySelector('.sw-stage');
-    if (st && !st.classList.contains('folding')) stageSeen = true;
-    else if (stageSeen && !wasCovered) entrance();
+    const up = !!st && !st.classList.contains('folding');
+    if (up === stageUp) return;
+    stageUp = up;
+    setCovered(up);
+    if (up) stageSeen = true;
+    else if (stageSeen && !entered) entrance();
   }, 120);
   function onPhase(phase: RoomsState['phase'], prev: RoomsState['phase']) {
     if (phase === 'candidates' && prev === 'enter') {
@@ -1967,6 +1972,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     },
     flyHome,
     setCovered(covered) {
+      if (stageUp) { stageUp = false; } // the UI's own call takes over from the watch
       setCovered(covered);
       if (covered) wasCovered = true;
       else if (wasCovered && !entered) entrance();
