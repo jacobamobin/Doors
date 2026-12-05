@@ -169,3 +169,43 @@ describe('who counts as known', () => {
     expect([...d.known, ...d.oneHop, ...d.outside].map((r) => r.personId)).not.toContain('bigmate');
   });
 });
+
+describe('knowing someone (QA: big rooms are not knowing)', () => {
+  const devpost = (id: string, name: string) => ({ id, name, kind: 'hackathon' as const, url: `https://${id.toLowerCase()}.devpost.com`, startsAt: '2025-10-03T09:00:00Z', endsAt: null, lat: null, lng: null, placeId: null });
+  const small = (id: string, name: string) => ({ id, name, kind: 'meetup' as const, url: `https://luma.com/${id}`, startsAt: '2025-11-03T09:00:00Z', endsAt: null, lat: null, lng: null, placeId: null });
+  function g(): Graph {
+    return {
+      meId: 'me', places: {},
+      people: Object.fromEntries([person('me'), person('mohammed', { publicRole: 'Student' }), person('aath'), person('evan'), person('judge', { publicRole: 'Judge: Engineer' })].map((p) => [p.id, p])),
+      events: { HTV: devpost('HTV', 'Hack the Valley X'), UT: devpost('UT', 'UofTHacks 13'), M1: small('m1', 'Meetup One'), M2: small('m2', 'Meetup Two') },
+      edges: [
+        edge('attended', P('me'), EV('HTV'), 'Submitted "Mine" to Hack the Valley X'), edge('attended', P('me'), EV('UT'), 'Submitted "Red String" to UofTHacks 13'),
+        edge('attended', P('mohammed'), EV('HTV'), 'Submitted "Transight" to Hack the Valley X'), edge('attended', P('mohammed'), EV('UT'), 'Submitted "Other" to UofTHacks 13'),
+        edge('attended', P('aath'), EV('HTV'), 'Submitted "JustAStartUp" to Hack the Valley X'),
+        edge('teammate', P('me'), P('aath'), 'Built "Bin Buddy" together'),
+        edge('teammate', P('mohammed'), P('evan'), 'Built "Quava" together'), edge('attended', P('evan'), EV('HTV'), 'Submitted "Quava" to Hack the Valley X'),
+        edge('role_at', P('judge'), EV('HTV'), 'Judge at Hack the Valley X: Engineer'),
+      ],
+    };
+  }
+  test('two shared big hackathons do not make someone known; they cross paths', () => {
+    const k = knows(g());
+    expect(k.has('aath')).toBe(true);
+    expect(k.has('mohammed')).toBe(false);
+    const d = computeDoor(g(), EV('HTV'));
+    expect(d.known.map((r) => r.personId)).toEqual(['aath']);
+    expect(d.known[0].evidence[0].text).toBe('Built "Bin Buddy" together');
+    const moh = [...d.oneHop, ...d.outside].find((r) => r.personId === 'mohammed');
+    expect(moh?.evidence.some((e) => e.text === 'Crossed paths at 2 hackathons')).toBe(true);
+    // Evan is Mohammed's teammate, but Mohammed is not known, so he is never the "via".
+    const evan = [...d.oneHop, ...d.outside].find((r) => r.personId === 'evan');
+    expect(evan?.via).not.toBe('mohammed');
+  });
+  test('two shared small events do make someone known, with the reason first', () => {
+    const x = g();
+    x.edges.push(edge('attended', P('me'), EV('M1'), 'Attended Meetup One'), edge('attended', P('mohammed'), EV('M1'), 'Attended Meetup One'), edge('attended', P('me'), EV('M2'), 'Attended Meetup Two'), edge('attended', P('mohammed'), EV('M2'), 'Attended Meetup Two'));
+    const d = computeDoor(x, EV('HTV'));
+    const row = d.known.find((r) => r.personId === 'mohammed');
+    expect(row?.evidence[0].text).toBe('Both at Meetup One and Meetup Two');
+  });
+});
