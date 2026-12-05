@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
-import { isDemo } from '@/state/api';
+import { isDemo, isFixture } from '@/state/api';
 import { startLoop } from '@/world/loop';
 import { installSprings } from './springs';
 import { EntryScreen, Candidates } from './EntryScreen';
@@ -13,7 +13,7 @@ import { AnswerPanel } from './AnswerPanel';
 import { HereNow } from './HereNow';
 import { world } from '@/world/instance';
 
-function WorldCanvas() {
+export function WorldCanvas() {
   const host = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -112,6 +112,8 @@ export function Rooms() {
   useEffect(() => {
     installSprings(document.documentElement);
     if (isDemo()) document.documentElement.classList.add('demo');
+    const sid = new URLSearchParams(window.location.search).get('s');
+    if (sid && !isFixture()) void useRooms.getState().resume(sid);
     startLoop();
     setMounted(true);
   }, []);

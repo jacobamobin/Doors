@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
 import { STAN_HQ } from '@/world/projection';
 import { Avatar, hostOf } from './Avatar';
+import { plain } from './format';
 
 function locate(): Promise<{ lat: number; lng: number }> {
   return new Promise((resolve) => {
@@ -27,8 +28,14 @@ export function EntryScreen() {
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => input.current?.focus(), []);
   const ok = name.trim().length >= 2 && terms && !busy;
+  const [nudge, setNudge] = useState(0);
+  const why = name.trim().length < 2 ? 'Type your name to start' : !terms ? 'Tick the box above to agree first' : null;
   const go = async () => {
-    if (!ok) return;
+    if (!ok) {
+      if (name.trim().length >= 2 && !terms) setNudge((n) => n + 1);
+      else input.current?.focus();
+      return;
+    }
     setBusy(true);
     const loc = useLoc ? await locate() : STAN_HQ;
     await start(name, loc);
@@ -36,7 +43,7 @@ export function EntryScreen() {
   };
   return (
     <div className={`veil ${phase === 'enter' ? '' : 'gone'}`}>
-      <form className="entry glass glass-strong" onSubmit={(e) => { e.preventDefault(); go(); }}>
+      <form className="entry glass glass-strong" onSubmit={(e) => { e.preventDefault(); go(); }} onKeyDown={(e) => { if (e.key === 'Enter' && !(e.target instanceof HTMLInputElement)) { e.preventDefault(); go(); } }}>
         <div className="brandline"><i />Rooms</div>
         <h1>Pick any door. Rooms finds who&rsquo;s holding it.</h1>
         <p>Type your name. Agents read the public web and rebuild every room you&rsquo;ve been in, and who was there.</p>
@@ -45,13 +52,14 @@ export function EntryScreen() {
           <span className="grow">Use my location<br /><small>{useLoc ? 'The city builds around where you are' : 'Starts in downtown Toronto'}</small></span>
           <span className={`tog ${useLoc ? 'on' : ''}`} role="switch" aria-checked={useLoc} />
         </label>
-        <label className="opt" onClick={(e) => { e.preventDefault(); setTerms(!terms); }}>
-          <span className={`check ${terms ? 'on' : ''}`} role="checkbox" aria-checked={terms} aria-label="Accept terms">
+        <label className={`opt ${nudge ? 'nudge' : ''}`} key={`terms${nudge}`} onClick={(e) => { e.preventDefault(); setTerms(!terms); }}>
+          <span className={`check ${terms ? 'on' : ''}`} role="checkbox" aria-checked={terms} aria-label="I agree to public-web research about me" tabIndex={0} onKeyDown={(e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); setTerms(!terms); } }}>
             <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2.5 6.2 5 8.6l4.6-5.2" stroke="#fff" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" /></svg>
           </span>
           <span className="terms-text"><b>I agree to public-web research about me.</b> Rooms reads public pages only, shows the source of every fact, and anyone can remove themselves.</span>
         </label>
-        <button className="btn primary go-btn" type="submit" disabled={!ok}>{busy ? 'Finding you…' : 'Build my world'}</button>
+        <button className={`btn primary go-btn ${ok ? '' : 'idle'}`} type="submit" aria-disabled={!ok} title={why ?? undefined}>{busy ? 'Finding you…' : 'Build my world'}</button>
+        <div className="why" aria-live="polite">{!busy && why && name.trim().length >= 2 ? why : '\u00a0'}</div>
         {error && <div className="err">{error}</div>}
       </form>
     </div>
@@ -70,14 +78,34 @@ export function Candidates() {
   const pick = useRooms((s) => s.pick);
   const [picked, setPicked] = useState<string | null>(null);
   const show = phase === 'candidates';
+  // hold the last words through the cross-fade out, so nothing flashes empty
+  const held = useRef({ name, cands });
+  if (show) held.current = { name, cands };
+  const nm = show ? name : held.current.name;
+  const list = show ? cands : held.current.cands;
+  const none = !!list && list.every((c) => c.empty);
+  if (none && list) {
+    const empty = list[0];
+    return (
+      <div className={`who ${show ? '' : 'gone'}`}>
+        <div>
+          <h2>Nothing public turned up for “{nm}”</h2>
+          <p>Rooms looked on Devpost and GitHub and found no profile with that name. You can still start from your name and paste an event link after.</p>
+          <div style={{ display: 'flex', justifyContent: 'center', marginTop: 22 }}>
+            <button className="btn primary go-btn" style={{ width: 'auto', padding: '0 26px' }} disabled={!!picked} onClick={() => { setPicked(empty.id); pick(empty.id); }}>{picked ? 'Starting…' : 'Start with just my name'}</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className={`who ${show ? '' : 'gone'}`}>
       <div>
         <h2>Which one is you?</h2>
-        <p>{cands ? `We found ${cands.length - 1 || 'no'} public profile${cands.length === 2 ? '' : 's'} for “${name}”. Pick yours so we only show your rooms.` : `Looking for “${name}” in public profiles…`}</p>
+        <p>{list ? `We found ${list.length - 1} public profile${list.length === 2 ? '' : 's'} for “${nm}”. Pick yours so we only show your rooms.` : nm ? `Looking for “${nm}” in public profiles…` : 'Looking in public profiles…'}</p>
         <div className="probe">
           {SITES.map((site, i) => {
-            const n = cands ? cands.filter((c) => !c.empty && c.sources.some((u) => hostOf(u).endsWith(site.host))).length : null;
+            const n = list ? list.filter((c) => !c.empty && c.sources.some((u) => hostOf(u).endsWith(site.host))).length : null;
             return (
               <span key={site.host} className={`pb ${n == null ? 'live' : n ? 'hit' : 'miss'}`} style={{ animationDelay: `${i * 90}ms` }}>
                 <img src={`/portrait?u=${encodeURIComponent(`https://${site.host}/favicon.ico`)}&s=32`} alt="" />
@@ -88,7 +116,7 @@ export function Candidates() {
           })}
         </div>
         <div className="cands">
-          {!cands &&
+          {!list &&
             [0, 1, 2].map((i) => (
               <div key={i} className="cand glass skelcard" style={{ animationDelay: `${i * 70}ms` }}>
                 <div className="skel" style={{ width: 52, height: 52, borderRadius: '50%' }} />
@@ -97,7 +125,7 @@ export function Candidates() {
                 <div className="skel" style={{ width: 90, height: 11, marginTop: 12 }} />
               </div>
             ))}
-          {cands?.map((c, i) => (
+          {list?.map((c, i) => (
             <button key={c.id} className={`cand glass resolve ${c.empty ? 'empty' : ''} ${picked === c.id ? 'chosen' : ''}`} style={{ animationDelay: `${i * 70}ms`, opacity: picked && picked !== c.id ? 0.4 : 1 }} disabled={!!picked} onClick={() => { setPicked(c.id); pick(c.id); }}>
               {c.empty ? (
                 <>
@@ -108,7 +136,7 @@ export function Candidates() {
                 <>
                   <Avatar name={c.name} photoUrl={c.photoUrl} size={52} />
                   <b>{c.name}</b>
-                  <span>{c.headline}</span>
+                  <span>{plain(c.headline)}</span>
                   <em>{c.sources.map((s) => <span key={s} className="csrc">{hostOf(s)}{new URL(s).pathname}</span>)}</em>
                 </>
               )}

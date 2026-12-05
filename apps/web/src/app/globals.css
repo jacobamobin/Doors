@@ -134,7 +134,7 @@ a { color: inherit; }
 .scrub svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .scrub .density { fill: url(#densityFill); stroke: rgba(var(--acc), 0.45); stroke-width: 1; transition: d 0.6s; }
 .scrub .axis { stroke: rgba(20,20,30,0.1); }
-.scrub .yr { fill: var(--faint); font-size: var(--t-sm); font-weight: 500; }
+.scrub .yr { fill: var(--faint); font-size: var(--t-xs); font-weight: 500; }
 .scrub .tick { transition: opacity 0.4s; animation: tickin var(--spring-pop-ms) var(--spring-pop) both; }
 @keyframes tickin { from { translate: 0 -18px; opacity: 0; } }
 .scrub .tick.after { opacity: 0.25; }
@@ -564,10 +564,55 @@ html.demo nextjs-portal, html.demo [data-dev-only] { display: none !important; }
 .world::before { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none; transition: opacity 1.2s var(--ease-out);
   background:
     radial-gradient(ellipse 60% 55% at 50% 45%, transparent 0%, var(--ground) 78%),
-    repeating-linear-gradient(90deg, transparent 0 46px, rgba(20,20,30,0.035) 46px 48px, transparent 48px 92px),
-    repeating-linear-gradient(0deg, transparent 0 38px, rgba(20,20,30,0.035) 38px 40px, transparent 40px 84px),
+    repeating-linear-gradient(90deg, transparent 0 46px, rgba(20,20,30,0.06) 46px 48px, transparent 48px 92px),
+    repeating-linear-gradient(0deg, transparent 0 38px, rgba(20,20,30,0.06) 38px 40px, transparent 40px 84px),
     var(--ground); }
 .world[data-city]::before { opacity: 0; }
 .world .world-labels, .world .world-arcs { z-index: 2; }
 @media (min-width: 1600px) { .entry { zoom: 1.14; } .who > div { zoom: 1.1; } }
 @media (min-width: 1900px) { .entry { zoom: 1.25; } .who > div { zoom: 1.2; } }
+.side.left.ticker:not(:hover) { width: max-content; max-width: 520px; }
+.side.left.ticker:not(:hover) .stats, .side.left.ticker:not(:hover) .side-body { width: 0; padding: 0; }
+.ticker-line { text-overflow: clip; }
+.scard .tt, .scard .found { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+.scard .host .cnt { margin-left: auto; font-style: normal; color: var(--muted); font-variant-numeric: tabular-nums; }
+.arow .msg { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+.trail:not(.done) .tstep { height: auto; min-height: 26px; padding-top: 4px; padding-bottom: 4px; }
+.trail:not(.done) .tstep .tl { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+.trail.done .tstep .tl { max-width: 100%; }
+/* answers: the open card scrolls inside itself with its question pinned; the column stays clear of
+   the Sources pill, and the ask bar never slides sideways */
+.answers { top: 144px; max-height: none; overflow: visible; justify-content: flex-start; }
+.card.open { overflow-y: auto; scrollbar-width: none; overscroll-behavior: contain; }
+.card.open::-webkit-scrollbar { display: none; }
+.card.open > .kicker { position: sticky; top: -16px; z-index: 2; margin: -16px -16px 0; padding: 16px 46px 8px 16px; background: rgba(250,249,247,0.94); border-radius: var(--r) var(--r) 0 0; }
+.card.open > .x { z-index: 3; }
+.card.open .msg .mhd { position: sticky; top: 24px; z-index: 1; padding: 4px 0; margin-top: -4px; background: rgba(250,249,247,0.94); }
+.askwrap.beside { width: min(660px, calc(100vw - 2 * 432px)); }
+.tw { display: grid; }
+.tw > span { grid-area: 1 / 1; }
+.tw-full { visibility: hidden; }
+.blurb.wait { opacity: 0.7; }
+.answers { pointer-events: none; }
+.answers > .card { pointer-events: auto; }
+.go-btn.idle { opacity: 0.35; cursor: default; }
+.entry .why { min-height: 18px; margin-top: 6px; text-align: center; font-size: var(--t-sm); color: var(--accent-ink); }
+.opt.nudge { animation: nudge 0.42s var(--ease-io); }
+.opt.nudge .check { box-shadow: inset 0 0 0 1.5px var(--accent), 0 0 0 4px rgba(var(--acc), 0.18); }
+@keyframes nudge { 20% { translate: -6px 0; } 40% { translate: 5px 0; } 60% { translate: -3px 0; } 80% { translate: 2px 0; } }
+.check:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.hits { position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); padding: 6px; display: flex; flex-direction: column; gap: var(--s-0); animation: chipin var(--spring-pop-ms) var(--spring-pop) both; }
+.hit { display: flex; align-items: center; gap: var(--s-3); height: 36px; padding: 0 10px; border-radius: var(--r-sm); text-align: left; min-width: 0; }
+.hit.on { background: rgba(var(--acc), 0.09); }
+.hit b { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hit small { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+.mk-pe { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
+.intro-page { z-index: 5; background: radial-gradient(ellipse 70% 60% at 50% 45%, rgba(244,242,238,0.25), rgba(244,242,238,0.75) 80%); }
+.intro-faces { gap: var(--s-2); align-items: flex-start; }
+.intro-faces .intro-line { width: 48px; margin-top: 27px; }
+.iface { display: flex; flex-direction: column; align-items: center; gap: var(--s-1); min-width: 64px; }
+.iface.you { margin-top: 6px; }
+.iface small { font-size: var(--t-xs); color: var(--muted); max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iface.you small { color: var(--accent-ink); font-weight: 600; }
+/* newest answer on top, anchored under the Sources pill: it only ever grows downward */
+.answers { flex-direction: column; }
