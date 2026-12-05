@@ -9,6 +9,7 @@ import { grabbable } from './drag';
 import { More } from '@/catalog/cards';
 import { CoverHero, PersonPosts, PostsSection } from './Posts';
 import { AttendeesSection } from './Attendees';
+import { LinkIcons, metaLine } from './PersonMeta';
 import { CardTabs, details, HackathonSection, richEnough, useDetails, type CardTab } from './Hackathon';
 
 /** rows per group before "+N more"; tighter when several groups share the card */
@@ -88,10 +89,10 @@ export function ConnectionCard() {
       return (
         <div className="who-hd" style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
           <Avatar name={p.name} photoUrl={p.photoUrl} size={52} refNode={n} kind={n.id === g.meId ? 'me' : data.known.has(n.id) ? 'known' : undefined} />
-          <div style={{ minWidth: 0 }}>
-            <div className="kicker">{n.id === g.meId ? 'You' : data.known.has(n.id) ? 'In your rooms' : p.publicRole ? p.publicRole : 'Via your network'}</div>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div className="kicker who-k"><span>{n.id === g.meId ? 'You' : data.known.has(n.id) ? 'In your rooms' : p.publicRole ? p.publicRole : 'Via your network'}</span><LinkIcons p={p} /></div>
             <div className="title">{p.name}</div>
-            <div className="sub">{p.headline}</div>
+            {metaLine(p) && <div className="sub one" title={metaLine(p)}>{metaLine(p)}</div>}
             {n.id !== g.meId && shared.length > 0 && (
               <div className="sub" style={{ color: 'var(--accent-ink)', marginTop: 2 }}>{shared.length} room{shared.length === 1 ? '' : 's'} together · last at {g.events[shared[0]]?.name}</div>
             )}
