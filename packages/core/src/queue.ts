@@ -117,7 +117,8 @@ async function deliver(store: JobStore, sessionId: string, job: JobRow, result: 
     message: (result.summary ?? `${job.kind} finished: ${result.nodes.length} found`),
     url: result.url ?? null,
   });
-  for (const n of result.next) await enqueue(store, sessionId, n, depth + (n.depthStep ?? 1));
+  // Cached jobs deliver their follow-ups right here, so run them side by side (the db limiter bounds the load).
+  await Promise.all(result.next.map((n) => enqueue(store, sessionId, n, depth + (n.depthStep ?? 1))));
 }
 
 export async function complete(store: JobStore, jobId: string, result: JobResult): Promise<void> {
