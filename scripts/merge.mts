@@ -19,5 +19,6 @@ for (const url of ['https://soon-hackathon-f26.devpost.com/', 'https://soon-hack
 // Places that are not somewhere a person goes (cities, villages, roads, postcodes, defibrillators, bus stops): soft-hidden.
 const kinds = [...NON_VENUE_KINDS];
 const junk = await db`select id, name, kind from places where kind = any(${kinds}) and not hidden and merged_into is null and external_id <> 'company:stan'`;
-for (const j of junk) { await hidePlace(j.id); console.log('hid place', j.kind, j.name); }
+const inter = await db`select id, name, kind from places where name like '% / %' and not hidden`;
+for (const j of [...junk, ...inter]) { await hidePlace(j.id); console.log('hid place', j.kind, j.name); }
 await db.end();

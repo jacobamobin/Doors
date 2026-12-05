@@ -50,5 +50,5 @@ export const lumaEvent: Handler = async (payload, ctx) => {
   const next: JobSpec[] = [];
   const sub = DEVPOST_FOR_LUMA[url.replace(/^https?:\/\/[^/]+\//, '').split(/[/?#]/)[0]];
   if (sub) next.push({ kind: 'devpost_hackathon', key: sub, payload: { subdomain: sub, full: true } });
-  return { nodes, next, summary: `${e.name}: found ${e.hosts.length} ${e.hosts.length === 1 ? 'host' : 'hosts'}${e.guests.length ? ` and ${e.guests.length} guests` : ''}${e.lat != null ? ', placed on the map' : ''}`, url: e.url };
+  return { nodes, next, summary: `${e.name}: found ${e.hosts.length} ${e.hosts.length === 1 ? 'host' : 'hosts'}${e.guests.length ? ` and ${e.guests.length} ${e.guests.length === 1 ? 'guest' : 'guests'}` : ''}${e.lat != null ? ', placed on the map' : ''}`, url: e.url };
 };

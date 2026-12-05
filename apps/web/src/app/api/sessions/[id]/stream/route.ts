@@ -1,4 +1,4 @@
-import { agentEventsAfter, itemsAfter, sessionStatus } from '@rooms/core';
+import { agentEventsAfter, itemsAfter, sessionStatus, getCandidates } from '@rooms/core';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -7,7 +7,8 @@ export const maxDuration = 300;
  * Server-sent events. `?after=<agent_events seq>&afterItems=<session_items seq>` (both default 0).
  *   event: agent   data: AgentEvent {seq, at, agent, status, message, url}   id: <seq>
  *   event: item    data: {seq, kind, nodeId, addedAt}                          id: <seq>
- *   event: status  data: {status, pending, running, done, dead, pagesRead, sourcesSearched, peopleFound, eventsFound, linksFound} (sent when it changes)
+ *   event: candidates  data: {status:'ready', candidates: Candidate[]}  (once, while the session is still choosing who it is; same shape as GET /candidates)
+ *   event: status  data: {status, pending, running, done, dead, ready (depth 0-1 jobs done), settled (everything drained), pagesRead, sourcesSearched, peopleFound, eventsFound, linksFound} (sent when it changes)
  */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -27,12 +28,18 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       send('retry: 1500\n\n');
       let lastStatus = '';
       let lastBeat = Date.now();
+      let sentCandidates = false;
       const tick = async () => {
         if (closed) return;
         try {
           for (const e of await agentEventsAfter(id, afterAgent)) { msg('agent', e, e.seq); afterAgent = e.seq; }
           for (const it of await itemsAfter(id, afterItem)) { msg('item', it, it.seq); afterItem = it.seq; }
-          const st = JSON.stringify(await sessionStatus(id));
+          const stObj = await sessionStatus(id);
+          if (!sentCandidates && stObj.status === 'candidates') {
+            const c = await getCandidates(id);
+            if (c?.status === 'ready') { sentCandidates = true; send(`event: candidates\ndata: ${JSON.stringify(c)}\n\n`); }
+          }
+          const st = JSON.stringify(stObj);
           if (st !== lastStatus) { lastStatus = st; send(`event: status\ndata: ${st}\n\n`); }
           if (Date.now() - lastBeat > 15_000) { send(': keep-alive\n\n'); lastBeat = Date.now(); }
         } catch (e) {

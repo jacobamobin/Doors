@@ -33,7 +33,11 @@ export function buildDoorResponse(g: Graph, target: NodeRef, researching: boolea
   const d = computeDoor(g, target);
   const dress = (rows: DoorRow[]): DoorRowOut[] =>
     rows.filter((r) => g.people[r.personId]).map((r) => ({ ...r, person: g.people[r.personId], viaPerson: r.via ? g.people[r.via] ?? null : null }));
-  return { target, known: dress(d.known), oneHop: dress(d.oneHop), outside: dress(d.outside), researching };
+  // Each person appears in exactly one tier: known beats one hop beats outside.
+  const seen = new Set<string>();
+  const once = (rows: DoorRowOut[]) => rows.filter((r) => (seen.has(r.personId) ? false : (seen.add(r.personId), true)));
+  const known = once(dress(d.known)), oneHop = once(dress(d.oneHop)), outside = once(dress(d.outside));
+  return { target, known, oneHop, outside, researching };
 }
 
 export const inGraph = (g: Graph, r: NodeRef | null | undefined): boolean =>

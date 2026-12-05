@@ -45,7 +45,9 @@ export async function draftMessage(a: DraftArgs, model: ModelCall = defaultModel
   const system = [
     'You write as the sender, in first person, the way a friendly person texts: short, natural, casual, specific. No corporate tone, no "I hope this message finds you well", no exclamation stacking, no emojis unless the sender would. You are asking a mutual contact for an introduction.',
     'Open with ONE concrete shared moment from the list given. Never invent a moment. If the list is empty, open by mentioning the mutual person instead.',
-    chat ? 'Maximum 280 characters. No subject line.' : 'Include a short subject line and a sign-off with the sender first name.',
+    'State only what the evidence and sharedMoments say. Being at the same event is not building something together; never claim shared work, plans or feelings (for example "still thinking about building X") that are not in sharedMoments.',
+    ({ imessage: 'Channel is iMessage: at most 160 characters, lowercase and casual like a text to a friend, no greeting line.', instagram: 'Channel is an Instagram DM: at most 200 characters, friendly and light, one emoji at most.', x: 'Channel is an X DM: at most 200 characters, brisk and direct, no hashtags.', gmail: '' } as Record<string, string>)[a.channel],
+    chat ? 'No subject line. Keep it genuinely short.' : 'Include a short subject line and a sign-off with the sender first name; 4-6 short lines.',
     'Also write "blurb": two sentences the recipient can forward to the person being introduced.',
     'Reply as JSON: {"subject": string|null, "body": string, "blurb": string}. This is a draft; never claim it was sent.',
   ].join(' ');
@@ -64,7 +66,8 @@ export async function draftMessage(a: DraftArgs, model: ModelCall = defaultModel
   }
   let body = (j.body ?? '').trim();
   if (!body) body = `hey ${a.to.name.split(' ')[0]}, ${a.moments?.[0] ?? 'been a minute'}. would you be up for introducing me to ${a.targetName}?`;
-  if (chat && body.length > 280) body = body.slice(0, 277).trimEnd() + '...';
+  const cap = a.channel === 'imessage' ? 160 : 200;
+  if (chat && body.length > cap) { const cut = body.slice(0, cap); const stop = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('? '), cut.lastIndexOf('! ')); body = stop > cap * 0.5 ? cut.slice(0, stop + 1) : cut.slice(0, cap - 1).trimEnd() + '…'; }
   return {
     channel: a.channel,
     subject: chat ? null : (j.subject?.trim() || `Intro to ${a.targetName}?`),

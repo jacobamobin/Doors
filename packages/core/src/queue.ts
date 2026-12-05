@@ -114,7 +114,7 @@ async function deliver(store: JobStore, sessionId: string, job: JobRow, result: 
   await store.addEvent(sessionId, {
     agent: job.kind,
     status: 'done',
-    message: (result.summary ?? `${job.kind} finished: ${result.nodes.length} found`) + (cached ? ' (already researched)' : ''),
+    message: (result.summary ?? `${job.kind} finished: ${result.nodes.length} found`),
     url: result.url ?? null,
   });
   for (const n of result.next) await enqueue(store, sessionId, n, depth + (n.depthStep ?? 1));
