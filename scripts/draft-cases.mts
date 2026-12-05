@@ -6,8 +6,8 @@ const g = await loadGraph(sid, { fresh: true });
 const me = g.people[g.meId], to = findPersonLoose(g, 'Aathithya'), about = findPersonLoose(g, 'Isabella Zhong');
 const ev = Object.values(g.events).find((e) => /hack the valley x/i.test(e.name));
 if (!to || !about || !ev) throw new Error(`missing ${!!to} ${!!about} ${!!ev}`);
-for (const [label, ab, tName] of [['ONE-HOP (to Aathithya, about Isabella, door HtV X)', about, ev.name], ['DIRECT (to Aathithya)', null, to.name]] as const) for (const channel of ['imessage', 'instagram', 'x', 'gmail'] as Channel[]) {
-  const d = await draftMessage({ me, to, about: ab, target: ab && ev ? { kind: 'event', id: ev.id } : { kind: 'person', id: to.id }, targetName: tName, evidence: [], channel, moments: momentsBetween(g, g.meId, to.id), facts: draftFacts(g, g.meId, to.id, ab?.id ?? null) });
+for (const [label, ab, tName] of [['ONE-HOP (to Aathithya, about Isabella, door HtV X)', about, ev.name], ['DIRECT from the door (to Aathithya, door HtV X)', null, ev.name]] as const) for (const channel of ['imessage', 'instagram', 'x', 'gmail'] as Channel[]) {
+  const d = await draftMessage({ me, to, about: ab, target: { kind: 'event', id: ev.id }, targetName: tName, evidence: g.edges.filter((e) => e.src.id === to.id || e.dst.id === to.id).slice(0, 5).map((e) => e.evidence), channel, moments: momentsBetween(g, g.meId, to.id), facts: draftFacts(g, g.meId, to.id, ab?.id ?? null) });
   console.log(`\n== ${label} / ${channel}${d.subject ? '  subject: ' + d.subject : ''}\n${d.body}\n-- blurb: ${d.blurb}`);
 }
 await sql().end();
