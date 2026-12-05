@@ -59,8 +59,9 @@ export async function pickCandidate(sessionId: string, candidateId: string): Pro
     await markPresence(sessionId, person.id, s.lat, s.lng, !!s.test);
     if (cand.devpost) await enqueue(jobs, sessionId, { kind: 'devpost_profile', key: cand.devpost.toLowerCase(), payload: { username: cand.devpost } }, 0);
     if (cand.github) await enqueue(jobs, sessionId, { kind: 'github_profile', key: cand.github.toLowerCase(), payload: { login: cand.github } }, 0);
-    await enqueueRemembered(sessionId, person.id);
+    // Building (and so ready) never waits on the remembered events: they are depth 3 and arrive in the background.
     await db`update sessions set status = 'building' where id = ${sessionId}`;
+    await enqueueRemembered(sessionId, person.id);
   })().catch(async (e) => { console.error('pick follow-up failed (presence or first jobs)', sessionId, String(e)); await sql()`update sessions set status = 'building' where id = ${sessionId}`; });
   return { personId: person.id };
 }
@@ -143,12 +144,16 @@ export async function sessionStatus(sessionId: string) {
     (select count(*) from session_jobs where session_id = ${sessionId})::int as total,
     extract(epoch from now() - greatest(
       coalesce((select max(at) from agent_events where session_id = ${sessionId}), 'epoch'),
-      coalesce((select max(added_at) from session_items where session_id = ${sessionId}), 'epoch')))::float as quiet_s`;
+      coalesce((select max(added_at) from session_items where session_id = ${sessionId}), 'epoch')))::float as quiet_s,
+    extract(epoch from now() - coalesce((select max(greatest(coalesce(j.finished_at, 'epoch'), coalesce(j.locked_at, 'epoch'))) from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and sj.depth <= 1), 'epoch'))::float as quiet_shallow_s`;
   // ready: the owner's own profile, teammates and hackathons (depth 0-1) are in; later depth-2 results are quiet additions.
   // settled: nothing left to do at all. Both need a short quiet period so cached chains that are still delivering do not count.
-  const started = s?.person_id != null && s.status === 'building' && (o.total as number) > 0 && (o.quiet_s as number) > 0.6;
+  const base = s?.person_id != null && s.status === 'building' && (o.total as number) > 0;
+  // ready only waits on depth 0-1 activity: a long stream of cached depth-2/3 deliveries must not keep the door closed.
+  const started = base && (o.quiet_s as number) > 0.6;
+  const readyQuiet = base && (o.quiet_shallow_s as number) > 0.6;
   return { status: (s?.status as string) ?? 'unknown', pending: o.pending as number, running: o.running as number, done: o.done as number, dead: o.dead as number,
-    ready: started && o.open_shallow === 0, settled: started && o.open_all === 0, ...(await sessionTotals(sessionId)) };
+    ready: readyQuiet && o.open_shallow === 0, settled: started && o.open_all === 0, ...(await sessionTotals(sessionId)) };
 }
 
 export async function agentEventsAfter(sessionId: string, after: number): Promise<AgentEvent[]> {

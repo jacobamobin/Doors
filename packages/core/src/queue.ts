@@ -136,6 +136,10 @@ function eventOf(job: JobRow, result: JobResult): SessionEvent | null {
   return { agent: job.kind, status: 'done', message: singularCounts(result.summary ?? `${job.kind} finished: ${result.nodes.length} found`), url: result.url ?? null };
 }
 
+/** Deep deliveries still running in the background (tests await them). */
+const backgroundDeliveries = new Set<Promise<void>>();
+export const settleDeliveries = async () => { while (backgroundDeliveries.size) await Promise.all([...backgroundDeliveries]); };
+
 async function deliver(store: JobStore, sessionId: string, job: JobRow, result: JobResult, depth: number, cached: boolean, written = false) {
   if (!written) await store.addItems(sessionId, result.nodes);
   if (depth === 0 && (job.kind === 'luma_event' || job.kind === 'devpost_hackathon') && store.userAddedEvents)
@@ -144,7 +148,22 @@ async function deliver(store: JobStore, sessionId: string, job: JobRow, result: 
   if (ev && !written) await store.addEvent(sessionId, ev);
   // Cached jobs deliver their follow-ups right here, so run them side by side (the db limiter bounds the load).
   // A hackathon found on a deep project page is still worth reading (its organisers and judges), so it stays at the last depth.
-  await Promise.all(result.next.map((n) => enqueue(store, sessionId, n, n.kind === 'devpost_hackathon' ? Math.min(MAX_DEPTH, depth + (n.depthStep ?? 1)) : depth + (n.depthStep ?? 1), undefined, true)));
+  const kids = result.next.map((n) => ({ n, d: n.kind === 'devpost_hackathon' ? Math.min(MAX_DEPTH, depth + (n.depthStep ?? 1)) : depth + (n.depthStep ?? 1) }));
+  if (!cached) { await Promise.all(kids.map((k) => enqueue(store, sessionId, k.n, k.d, undefined, true))); return; }
+  // Depth 2 and below deliver one after another, so a deep cached chain never floods the shared database slots.
+  if (depth >= 2) { for (const k of kids) await enqueue(store, sessionId, k.n, k.d, undefined, true); return; }
+  // A cached chain can be hundreds of rows deep. Only depth 0-1 gates "ready", so the parent is released once those are in; the deeper
+  // follow-ups carry their own delivering marker and keep arriving in the background ("settled" still waits for them).
+  // Hackathon pages (organisers, judges: the doors) always arrive in the foreground.
+  const front = (k: { n: JobSpec; d: number }) => k.d <= 1 || k.n.kind === 'devpost_hackathon';
+  await Promise.all(kids.filter(front).map((k) => enqueue(store, sessionId, k.n, k.d, undefined, true)));
+  const deep = kids.filter((k) => !front(k));
+  if (deep.length) {
+    // At most two deep chains per delivery run at a time.
+    const lane = async (list: typeof deep) => { for (const k of list) await enqueue(store, sessionId, k.n, k.d, undefined, false); };
+    const p = Promise.all([lane(deep.filter((_, i) => i % 2 === 0)), lane(deep.filter((_, i) => i % 2 === 1))]).then(() => undefined).catch((e) => console.error('deep delivery failed', sessionId, String(e).slice(0, 120))).finally(() => backgroundDeliveries.delete(p));
+    backgroundDeliveries.add(p);
+  }
 }
 
 export async function complete(store: JobStore, jobId: string, result: JobResult): Promise<void> {

@@ -8,7 +8,10 @@ let client: Client | null = null;
  * (observed Dec 5: 24 simultaneous `select 1` never return, 16 do). Tagged-template queries therefore wait
  * for one of LIMIT slots before they are sent.
  */
-const LIMIT = Number(process.env.DB_INFLIGHT ?? 8);
+// Bulk scripts (anything started from /scripts/) are background citizens: 2 queries in flight and a pool of 3, so the web server and the worker
+// keep their share of the pooler. Set DB_INFLIGHT / DB_POOL to override (the timing scripts do).
+const IS_SCRIPT = /[\\/]scripts[\\/]/.test(process.argv[1] ?? '');
+const LIMIT = Number(process.env.DB_INFLIGHT ?? (IS_SCRIPT ? 2 : 8));
 let active = 0;
 const waiting: (() => void)[] = [];
 async function slot<T>(fn: () => PromiseLike<T>): Promise<T> {
@@ -42,7 +45,7 @@ export function sql(): Client {
   if (!client) {
     const url = process.env.DATABASE_URL;
     if (!url) throw new Error('DATABASE_URL is not set');
-    client = limited(postgres(url, { prepare: false, max: Number(process.env.DB_POOL ?? 8), idle_timeout: 20, connect_timeout: 15 }));
+    client = limited(postgres(url, { prepare: false, max: Number(process.env.DB_POOL ?? (IS_SCRIPT ? 3 : 8)), idle_timeout: 20, connect_timeout: 15 }));
   }
   return client;
 }
