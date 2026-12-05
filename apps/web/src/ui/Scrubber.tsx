@@ -37,10 +37,12 @@ export function Scrubber() {
   const [t0, t1] = useMemo(() => {
     const lo = events.length ? Math.min(events[0].t, now - 365 * DAY) : now - 2 * 365 * DAY;
     const hi = Math.max(now + 45 * DAY, events.length ? events[events.length - 1].t + 30 * DAY : 0);
-    return [lo - 30 * DAY, hi];
+    // snap to quarters so the range (and the year labels) only moves when it really must
+    const q = (t: number, up: boolean) => { const d = new Date(t); const m = Math.floor(d.getUTCMonth() / 3) * 3 + (up ? 3 : 0); return Date.UTC(d.getUTCFullYear(), m, 1); };
+    return [q(lo - 30 * DAY, false), q(hi, true)];
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [events.length ? events[0].t : 0, events.length ? events[events.length - 1].t : 0]);
-  const H = 60, pad = 6;
+  const H = 60, pad = 6, B = H - 18; // B: the axis; year labels sit below it, clear of the curve
   const x = (t: number) => pad + ((t - t0) / (t1 - t0)) * (w - pad * 2);
   const tOf = (px: number) => t0 + ((px - pad) / (w - pad * 2)) * (t1 - t0);
 
@@ -54,9 +56,9 @@ export function Scrubber() {
       ys[i] += Math.exp(-(((tt - t) / bw) ** 2)) * (1 + Math.sqrt(n));
     }
     const max = Math.max(1, ...ys);
-    let d = `M ${pad} ${H - 14}`;
-    for (let i = 0; i <= N; i++) d += ` L ${(pad + (i / N) * (w - pad * 2)).toFixed(1)} ${(H - 14 - (ys[i] / max) * 22).toFixed(1)}`;
-    return d + ` L ${w - pad} ${H - 14} Z`;
+    let d = `M ${pad} ${B}`;
+    for (let i = 0; i <= N; i++) d += ` L ${(pad + (i / N) * (w - pad * 2)).toFixed(1)} ${(B - (ys[i] / max) * 20).toFixed(1)}`;
+    return d + ` L ${w - pad} ${B} Z`;
   }, [events, t0, t1, w]);
 
   const years = useMemo(() => {
@@ -92,19 +94,19 @@ export function Scrubber() {
             </linearGradient>
           </defs>
           <path className="density" d={density} />
-          <line className="axis" x1={pad} x2={w - pad} y1={H - 14} y2={H - 14} />
-          {years.map((y) => (
-            <text key={y} className="yr" x={x(Date.UTC(y, 0, 1))} y={H - 2} textAnchor="middle">{y}</text>
+          <line className="axis" x1={pad} x2={w - pad} y1={B} y2={B} />
+          {years.filter((y) => x(Date.UTC(y, 0, 1)) > 22 && x(Date.UTC(y, 0, 1)) < w - 22).map((y) => (
+            <text key={y} className="yr" x={x(Date.UTC(y, 0, 1))} y={H - 4} textAnchor="middle">{y}</text>
           ))}
           {events.map(({ e, t, n, mine }) => (
             <g key={e.id} className={`tick ${t > now ? 'upcoming' : ''} ${cursor != null && t > cursor ? 'after' : ''}`} style={{ cursor: 'pointer' }} onPointerDown={(ev) => { ev.stopPropagation(); select({ kind: 'event', id: e.id }); }}>
               <title>{e.name}</title>
-              <line x1={x(t)} x2={x(t)} y1={H - 14} y2={H - 22 - Math.min(14, Math.sqrt(n) * 3)} stroke="rgba(212,85,42,0.5)" strokeWidth="1.2" />
-              <circle cx={x(t)} cy={H - 24 - Math.min(14, Math.sqrt(n) * 3)} r={mine ? 4.2 : 3.2} />
+              <line x1={x(t)} x2={x(t)} y1={B} y2={B - 8 - Math.min(14, Math.sqrt(n) * 3)} stroke="rgba(212,85,42,0.5)" strokeWidth="1.2" />
+              <circle cx={x(t)} cy={B - 10 - Math.min(14, Math.sqrt(n) * 3)} r={mine ? 4.2 : 3.2} />
             </g>
           ))}
-          <line className="cursor" x1={cx} x2={cx} y1={10} y2={H - 14} opacity={cursor == null ? 0.25 : 1} />
-          {cursor != null && <circle className="handle" cx={cx} cy={H - 14} r={5} />}
+          <line className="cursor" x1={cx} x2={cx} y1={10} y2={B} opacity={cursor == null ? 0.25 : 1} />
+          {cursor != null && <circle className="handle" cx={cx} cy={B} r={5} />}
         </svg>
       </div>
       <span className="scrub-date">{cursor == null ? 'Now' : new Date(cursor).toLocaleDateString('en-CA', { month: 'short', year: 'numeric' })}</span>
