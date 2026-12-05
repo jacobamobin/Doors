@@ -80,7 +80,7 @@ export function Calendar() {
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => { listRef.current?.scrollTo({ top: 0 }); }, [sel, filters, found]);
   const shiftMonth = (d: number) => setMonth((m) => { const n = new Date(m); n.setMonth(m.getMonth() + d); return n; });
-  const pick = (e: CityEvent) => { openEvent(e); world()?.flyToCity(e.id); };
+  const pick = (e: CityEvent) => { openEvent(e); world()?.flyToCity(e.id, undefined, e); };
   const toggle = (f: Filter) => setFilters((s) => { const n = new Set(s); if (n.has(f)) n.delete(f); else n.add(f); return n; });
   const rangeLabel = found ? `${agenda.length} match${agenda.length === 1 ? '' : 'es'}` : sel.week
     ? `Week of ${startOfWeek(sel.day).toLocaleDateString('en-CA', { month: 'short', day: 'numeric' })}`
