@@ -29,7 +29,7 @@ export function IntroPage({ token }: { token: string }) {
       <div className="entry glass glass-strong" style={{ width: 460 }}>
         <div className="brand" style={{ marginBottom: 6 }}><i />Rooms</div>
         {!p || state === 'used' ? (
-          <p style={{ fontSize: 16, color: 'var(--ink)' }}>This link has already been answered.</p>
+          <p style={{ fontSize: 'var(--t-md)', color: 'var(--ink)' }}>This link has already been answered.</p>
         ) : state === 'ask' ? (
           <>
             <div className="intro-faces">
@@ -37,7 +37,7 @@ export function IntroPage({ token }: { token: string }) {
               <span className="intro-line" />
               <Avatar name={p.about?.name ?? p.target} photoUrl={p.about?.photoUrl ?? null} size={56} />
             </div>
-            <h1 style={{ fontSize: 24, display: 'block', textAlign: 'center' }}>Introduce {first(p.me)} to {p.about ? first(p.about.name) : p.target}?</h1>
+            <h1 style={{ fontSize: 'var(--t-xl)', display: 'block', textAlign: 'center' }}>Introduce {first(p.me)} to {p.about ? first(p.about.name) : p.target}?</h1>
             <p style={{ textAlign: 'center' }}>Hi {first(p.bridge.name)}. {first(p.me)} would like an intro{p.about ? ` to ${p.about.name}` : ''}, about {p.target}.</p>
             <div className="blurb">{p.blurb}</div>
             {p.evidence.length > 0 && (
@@ -54,7 +54,7 @@ export function IntroPage({ token }: { token: string }) {
         ) : (
           <div className="intro-done">
             <div className={`intro-check ${state}`}>{state === 'yes' ? '✓' : '–'}</div>
-            <h1 style={{ fontSize: 22, display: 'block', textAlign: 'center' }}>{state === 'yes' ? 'Thanks — link confirmed' : 'No problem'}</h1>
+            <h1 style={{ fontSize: 'var(--t-xl)', display: 'block', textAlign: 'center' }}>{state === 'yes' ? 'Thanks — link confirmed' : 'No problem'}</h1>
             <p style={{ textAlign: 'center' }}>{state === 'yes' ? `${first(p.me)} will see that you said yes. Forward the blurb when you're ready.` : `${first(p.me)} won't be told anything more.`}</p>
           </div>
         )}

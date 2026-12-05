@@ -119,7 +119,7 @@ export function EventCard({ eventId }: { eventId: string }) {
   return (
     <div className="c-event comp" onPointerDown={grabbable({ kind: 'event', id: eventId }, () => { select({ kind: 'event', id: eventId }); world()?.flyTo({ kind: 'event', id: eventId }); })}>
       <div className="kicker">{upcoming ? 'Upcoming · ' : ''}{fmt(e.startsAt, { weekday: 'short', month: 'short', day: 'numeric' })}{e.placeId && g.places[e.placeId] ? ` · ${g.places[e.placeId].name}` : ''}</div>
-      <div className="title" style={{ fontSize: 16 }}>{e.name}</div>
+      <div className="title" style={{ fontSize: 'var(--t-md)' }}>{e.name}</div>
       <div className="ev-row">
         <div className="stack">{att.slice(0, 6).map((id) => <Avatar key={id} name={g.people[id].name} photoUrl={g.people[id].photoUrl} size={28} kind={known.has(id) ? 'known' : undefined} />)}</div>
         <span className="cnt">{att.length} people · {k} you know</span>
@@ -139,9 +139,9 @@ export function PlaceCard({ placeId, onDoor }: { placeId: string; onDoor?: (mode
       <div className="thumb" aria-hidden><i className="mk-pl" style={{ background: '#fff' }} /></div>
       <div className="bd">
         <div className="kicker" style={{ textTransform: 'capitalize' }}>{pl.kind}</div>
-        <div className="title" style={{ fontSize: 16 }}>{pl.name}</div>
+        <div className="title" style={{ fontSize: 'var(--t-md)' }}>{pl.name}</div>
         <div className="sub">{pl.address}</div>
-        {onDoor && <button className="btn accent sm" style={{ marginTop: 10, height: 32, fontSize: 13 }} onClick={() => onDoor(company ? 'hired' : 'in')}>{company ? 'Who can get me hired here?' : 'Who can get me in?'}</button>}
+        {onDoor && <button className="btn accent sm" style={{ marginTop: 10, height: 32 }} onClick={() => onDoor(company ? 'hired' : 'in')}>{company ? 'Who can get me hired here?' : 'Who can get me in?'}</button>}
       </div>
     </div>
   );

@@ -1,11 +1,15 @@
 'use client';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Edge, Graph, NodeRef } from '@rooms/core';
 import { useRooms } from '@/state/store';
 import { connectionsOf, eventTime, knows, nodeName, otherEnd, sharedEvents } from '@/state/graph';
 import { world } from '@/world/instance';
 import { Avatar, SourceLink } from './Avatar';
 import { grabbable } from './drag';
+import { More } from '@/catalog/cards';
+
+/** rows per group before "+N more"; tighter when several groups share the card */
+const capFor = (groups: number) => (groups > 1 ? 4 : 6);
 
 const KIND_LABEL: Record<string, string> = { teammate: 'Built together', attended: 'Was there', works_at: 'Works here', role_at: 'Public role', hosted: 'Hosted' };
 
@@ -34,6 +38,7 @@ export function ConnectionCard() {
   const phase = useRooms((s) => s.phase);
   const select = useRooms((s) => s.select);
   const ask = useRooms((s) => s.ask);
+  const [open, setOpen] = useState<string | null>(null);
   const last = useRef<NodeRef | null>(null);
   if (sel) last.current = sel;
   const n = sel ?? last.current; // hold the previous card while it animates out
@@ -43,6 +48,8 @@ export function ConnectionCard() {
     return () => window.removeEventListener('keydown', k);
   }, [select]);
 
+  const nkey = n ? n.kind + n.id : '';
+  useEffect(() => setOpen(null), [nkey]);
   const data = useMemo(() => {
     if (!g || !ix || !n) return null;
     const conns = connectionsOf(g, n);
@@ -114,12 +121,13 @@ export function ConnectionCard() {
         <svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
       </button>
       {sub}
-      {[...data.groups.entries()].map(([label, list]) => (
+      {[...data.groups.entries()].map(([label, list], _i, all) => { const CAP = capFor(all.length); return (
         <div key={label}>
           <div className="sect">{label} · {list.length}</div>
-          {list.slice(0, 30).map(({ n: o, e }) => <Row key={o.kind + o.id + e.id} g={g} n={o} e={e} onPick={pick} />)}
+          {list.slice(0, open === label ? 40 : CAP).map(({ n: o, e }) => <Row key={o.kind + o.id + e.id} g={g} n={o} e={e} onPick={pick} />)}
+          {list.length > CAP && <More n={Math.min(40, list.length) - CAP} open={open === label} onClick={() => setOpen(open === label ? null : label)} />}
         </div>
-      ))}
+      ); })}
       {data.groups.size === 0 && <div className="sub" style={{ marginTop: 12 }}>No connections found yet.</div>}
     </div>
   );

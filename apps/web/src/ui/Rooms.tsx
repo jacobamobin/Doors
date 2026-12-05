@@ -10,6 +10,7 @@ import { AgentPanel, SourcesPanel } from './Panels';
 import { AskBar } from './AskBar';
 import { ConnectionCard } from './ConnectionCard';
 import { AnswerPanel } from './AnswerPanel';
+import { HereNow } from './HereNow';
 
 function WorldCanvas() {
   const host = useRef<HTMLDivElement>(null);
@@ -116,6 +117,7 @@ export function Rooms() {
         <AnswerPanel />
         <AskBar />
         <ViewToggle />
+        <HereNow />
         <IntroListener />
       </div>
       <Candidates />

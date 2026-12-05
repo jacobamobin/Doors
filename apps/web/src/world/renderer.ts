@@ -56,7 +56,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(host.clientWidth, host.clientHeight, false);
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.shadowMap.type = THREE.VSMShadowMap; // soft penumbrae; PCFSoft is gone in this three
   renderer.toneMapping = THREE.NoToneMapping;
   await renderer.init();
   const backend = (renderer.backend as unknown as { isWebGPUBackend?: boolean }).isWebGPUBackend ? 'webgpu' : 'webgl2';
@@ -78,7 +78,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   sc.left = -1800; sc.right = 1800; sc.top = 1800; sc.bottom = -1800; sc.near = 100; sc.far = 5000;
   sun.shadow.bias = -0.0004;
   sun.shadow.normalBias = 0.8;
-  sun.shadow.radius = 4;
+  sun.shadow.radius = 6;
+  sun.shadow.blurSamples = 10;
   scene.add(sun, sun.target);
 
   let ground = buildGround(null, EXTENT);

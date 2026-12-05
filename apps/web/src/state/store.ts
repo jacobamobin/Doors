@@ -1,7 +1,7 @@
 'use client';
 import { create } from 'zustand';
 import type { AgentEvent, Edge, Graph, NodeRef } from '@rooms/core';
-import { api, chatStream, isFixture, type Candidate, type Stats } from './api';
+import { api, chatStream, isFixture, type BuildTotals, type Candidate, type Stats } from './api';
 import { clock } from './clock';
 import { indexGraph, sameRef, visible, type Index } from './graph';
 import { chatLocal } from '@/catalog/local';
@@ -36,6 +36,8 @@ export interface RoomsState {
   revealed: Map<string, number>;
   revealVersion: number;
   agentEvents: AgentEvent[];
+  /** live totals for this session from the server (null with the fixture: counted locally) */
+  totals: BuildTotals | null;
   stats: Stats;
   selected: NodeRef | null;
   hovered: NodeRef | null;
@@ -134,7 +136,10 @@ export const useRooms = create<RoomsState>((set, get) => {
         set({ agentEvents: [...get().agentEvents, e] });
       },
       item: () => scheduleRefetch(),
-      status: (st) => { buildDone = st.pending + st.running === 0 && st.done + st.dead > 0; },
+      status: (st) => {
+        buildDone = st.pending + st.running === 0 && st.done + st.dead > 0;
+        if (st.pagesRead != null) set({ totals: { pagesRead: st.pagesRead, sourcesSearched: st.sourcesSearched ?? 0, peopleFound: st.peopleFound ?? 0, eventsFound: st.eventsFound ?? 0, linksFound: st.linksFound ?? 0 } });
+      },
     });
   };
 
@@ -143,13 +148,7 @@ export const useRooms = create<RoomsState>((set, get) => {
     set({ phase: 'ready', readyAt: clock.now });
   };
 
-  const pollStats = async () => {
-    try {
-      set({ stats: await (await api()).stats() });
-    } catch {
-      /* counters are decoration */
-    }
-  };
+
 
   return {
     phase: 'enter',
@@ -163,6 +162,7 @@ export const useRooms = create<RoomsState>((set, get) => {
     revealed: new Map(),
     revealVersion: 0,
     agentEvents: [],
+    totals: null,
     stats: { sessions: 0, agentsRunning: 0, pagesRead: 0 },
     selected: null,
     hovered: null,
@@ -184,12 +184,12 @@ export const useRooms = create<RoomsState>((set, get) => {
         const { sessionId } = await a.createSession({ name: name.trim(), lat: loc.lat, lng: loc.lng, acceptedTerms: true });
         set({ sessionId });
         openStream(a, sessionId);
-        pollStats();
-        clock.every(2, pollStats);
+        // sequential: the next request only after the last one answered, and only while choosing
         const poll = async () => {
+          if (get().phase !== 'candidates' || get().sessionId !== sessionId) return;
           const r = await a.candidates(sessionId);
           if (r.status === 'ready') set({ candidates: r.candidates });
-          else clock.after(0.6, () => void poll().catch(fail));
+          else clock.after(0.8, () => void poll().catch(fail));
         };
         const fail = (e: unknown) => set({ error: 'Could not look you up. ' + String(e) });
         await poll().catch(fail);

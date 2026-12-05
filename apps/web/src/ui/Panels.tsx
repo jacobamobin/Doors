@@ -4,6 +4,7 @@ import { useRooms } from '@/state/store';
 import { clock } from '@/state/clock';
 import { isDemo } from '@/state/api';
 import { hostOf } from './Avatar';
+import { loadImage } from './images';
 
 /** A number that counts towards its value on a spring instead of jumping. */
 export function Counter({ value }: { value: number }) {
@@ -43,17 +44,22 @@ function useBuildStats() {
   const graph = useRooms((s) => s.graph);
   const revealed = useRooms((s) => s.revealed);
   useRooms((s) => s.revealVersion);
-  return useMemo(() => {
+  const totals = useRooms((s) => s.totals);
+  const local = useMemo(() => {
     const urls = new Set<string>(), hosts = new Set<string>();
-    for (const e of evs) if (e.url && e.status === 'done') { urls.add(e.url); hosts.add(hostOf(e.url)); }
+    for (const e of evs) if (e.url) { urls.add(e.url); hosts.add(hostOf(e.url)); }
     let people = 0, events = 0;
     if (graph) {
       for (const id of Object.keys(graph.people)) if (id !== graph.meId && revealed.has(id)) people++;
       for (const id of Object.keys(graph.events)) if (revealed.has(id)) events++;
     }
-    return { pages: urls.size, sites: hosts.size, people, events };
+    return { pages: urls.size, sites: hosts.size, people, events, links: graph ? graph.edges.length : 0 };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [evs, graph, revealed, revealed.size]);
+  // the server's totals (the fixture sends none); never below what is already on screen
+  return totals
+    ? { pages: Math.max(local.pages, totals.pagesRead), sites: Math.max(local.sites, totals.sourcesSearched), people: Math.max(local.people, totals.peopleFound), events: Math.max(local.events, totals.eventsFound), links: Math.max(local.links, totals.linksFound) }
+    : local;
 }
 
 function Elapsed({ from }: { from: number | null }) {
@@ -125,13 +131,19 @@ export function AgentPanel() {
 /** A site's icon through the same-origin image proxy, with its first letter until it loads. */
 function Favicon({ url }: { url: string }) {
   const host = hostOf(url);
-  const [ok, setOk] = useState(false);
-  let origin = '';
-  try { origin = new URL(url).origin; } catch { /* bad url */ }
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    let origin = '';
+    try { origin = new URL(url).origin; } catch { return; }
+    const want = `/portrait?u=${encodeURIComponent(origin + '/favicon.ico')}&s=32`;
+    let live = true;
+    loadImage(want, true).then((img) => live && setSrc(img ? want : null));
+    return () => { live = false; };
+  }, [url]);
   return (
     <span className="fav">
       <i>{host.replace(/^www\./, '')[0]?.toUpperCase()}</i>
-      {origin && <img src={`/portrait?u=${encodeURIComponent(origin + '/favicon.ico')}&s=32`} alt="" style={{ opacity: ok ? 1 : 0 }} onLoad={(e) => setOk(e.currentTarget.naturalWidth > 1)} />}
+      {src && <img src={src} alt="" />}
     </span>
   );
 }
@@ -142,17 +154,19 @@ export function SourcesPanel() {
   const graph = useRooms((s) => s.graph);
   const answers = useRooms((s) => s.answers.length);
   const sources = useMemo(() => {
-    const seen = new Map<string, { url: string; title: string; people: Set<string>; events: Set<string> }>();
+    // one row per page: it appears when an agent starts reading it, and settles when it finishes
+    const seen = new Map<string, { url: string; title: string; status: string; result: string | null; people: Set<string>; events: Set<string> }>();
     for (const e of evs) {
-      if (!e.url || e.status !== 'done') continue;
-      if (!seen.has(e.url)) seen.set(e.url, { url: e.url, title: e.message, people: new Set(), events: new Set() });
+      if (!e.url) continue;
+      const have = seen.get(e.url);
+      if (!have) seen.set(e.url, { url: e.url, title: e.message.replace(/^Reading\s+/, ''), status: e.status, result: e.status === 'running' ? null : e.message, people: new Set(), events: new Set() });
+      else { have.status = e.status; if (e.status !== 'running') have.result = e.message; }
     }
     if (graph) for (const ed of graph.edges) {
       const s = seen.get(ed.sourceUrl);
       if (!s) continue;
-      for (const n of [ed.src, ed.dst]) (n.kind === 'person' ? s.people : n.kind === 'event' ? s.events : s.people).add(n.id);
+      for (const n of [ed.src, ed.dst]) (n.kind === 'event' ? s.events : s.people).add(n.id);
     }
-    // events also come from their own pages
     if (graph) for (const ev of Object.values(graph.events)) seen.get(ev.url)?.events.add(ev.id);
     return [...seen.values()].reverse();
   }, [evs, graph]);
@@ -165,10 +179,14 @@ export function SourcesPanel() {
           <a key={s.url} className="scard" href={s.url} target="_blank" rel="noreferrer">
             <span className="host"><Favicon url={s.url} />{hostOf(s.url)}</span>
             <div className="tt">{s.title}</div>
-            <div className="found">
-              {s.people.size || s.events.size
-                ? `Found ${[s.people.size ? `${s.people.size} ${s.people.size === 1 ? 'person' : 'people'}` : '', s.events.size ? `${s.events.size} event${s.events.size === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ')}`
-                : 'Read'}
+            <div className={`found ${s.status === 'running' ? 'reading' : ''}`}>
+              {s.status === 'running'
+                ? <><i className="spin" />Reading</>
+                : s.result && s.result !== s.title && !/^Reading/.test(s.result)
+                  ? s.result.replace(/^[^:]{0,80}:\s*/, '')
+                  : s.people.size || s.events.size
+                    ? `Found ${[s.people.size ? `${s.people.size} ${s.people.size === 1 ? 'person' : 'people'}` : '', s.events.size ? `${s.events.size} event${s.events.size === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ')}`
+                    : 'Read'}
             </div>
           </a>
         ))}

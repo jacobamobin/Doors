@@ -4,6 +4,7 @@ import type { Graph, NodeRef } from '@rooms/core';
 import { useRooms } from '@/state/store';
 import { eventTime, nodeName } from '@/state/graph';
 import { Avatar } from './Avatar';
+import { hereNowEvent } from './HereNow';
 
 const short = (s: string, n = 28) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
 
@@ -13,7 +14,9 @@ function suggestFrom(g: Graph | null): string[] {
   const out: string[] = [];
   const now = Date.now();
   const evs = Object.values(g.events).map((e) => ({ e, t: eventTime(g, e.id) }));
-  const hack = evs.filter(({ e, t }) => e.kind === 'hackathon' && t <= now + 864e5).sort((a, b) => b.t - a.t)[0];
+  // where they are right now comes first; else their most recent hackathon
+  const here = hereNowEvent(g);
+  const hack = here ? { e: g.events[here] } : evs.filter(({ e, t }) => e.kind === 'hackathon' && t <= now + 864e5).sort((a, b) => b.t - a.t)[0];
   if (hack) out.push(`Who should I team with at ${short(hack.e.name)}?`);
   // a door: the place with the most public ties (people who work there or hold a role)
   const ties = new Map<string, number>();
