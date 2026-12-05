@@ -1343,3 +1343,12 @@ a.att-row:hover, button.att-row:hover { background: rgba(255,255,255,0.8); }
   .doors { --cp-w: calc(100vw - 32px); }
   .doors .conn-card { display: none; }
 }
+/* short screens (1280x720 recording): scale the companion so a full door card still fits unscrolled */
+@media (max-height: 780px) {
+  .companion { zoom: 0.86; height: calc((100vh - 32px) / 0.86); bottom: auto; top: calc(16px / 0.86); left: calc(16px / 0.86); }
+  .cp-hd { height: 46px; }
+  .cp-ask { padding-top: 8px; }
+  .doors { --cp-w: 420px; }
+}
+.door-tile { padding: 10px 12px; }
+.door-list { gap: var(--s-1); }

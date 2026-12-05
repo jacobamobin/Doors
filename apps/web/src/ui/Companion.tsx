@@ -117,8 +117,11 @@ function useAgenda(): { items: AgendaItem[]; status: string } {
   const city = useMemo((): AgendaItem[] => {
     const now = Date.now();
     const end = (e: CityEvent) => (e.endsAt ? Date.parse(e.endsAt) : Date.parse(e.startsAt) + 6 * 3600e3);
+    const today = new Date(now); today.setHours(0, 0, 0, 0);
+    // from today on; something that started earlier counts only while it is really on (a weekend, not a months-long online submission window)
+    const keep = (e: CityEvent) => { const s = Date.parse(e.startsAt); return s >= today.getTime() ? s < now + 60 * DAY : end(e) >= now && end(e) - s <= 3 * DAY; };
     return events
-      .filter((e) => end(e) >= now && Date.parse(e.startsAt) < now + 60 * DAY && (e.mine || inLayer(e, 'tech')))
+      .filter((e) => keep(e) && (e.mine || inLayer(e, 'tech')))
       .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt))
       .slice(0, 40)
       .map((e) => ({ id: e.id, title: e.name, day: dayLabel(Date.parse(e.startsAt)), when: timeOf(e), where: e.placeName ?? null, mine: e.mine, on: Date.parse(e.startsAt) <= now,
