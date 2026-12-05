@@ -653,3 +653,11 @@ html.demo nextjs-portal, html.demo [data-dev-only] { display: none !important; }
 .msg { padding: 8px 10px; }
 .blurb { font-size: 12px; line-height: 1.42; }
 .answers { bottom: 12px; }
+.ticker-line { text-overflow: ellipsis; }
+/* ask bar: one width whether or not an answer is open, so focusing or asking never resizes it */
+.askwrap, .askwrap.beside { width: min(660px, calc(100vw - 2 * 432px)); }
+@media (max-width: 1100px) { .askwrap, .askwrap.beside { width: min(660px, 92vw); } }
+.hit.wait { cursor: default; }
+.hit.wait .skel { width: 120px; height: 10px; border-radius: 5px; flex: none; }
+.hit.none { cursor: default; height: auto; min-height: 36px; padding: 8px 10px; }
+.hit.none small { white-space: normal; }
