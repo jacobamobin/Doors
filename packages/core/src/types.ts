@@ -34,6 +34,8 @@ export interface Event {
   lat: number | null;
   lng: number | null;
   placeId: string | null;
+  /** Public posts found about this event (event_posts). */
+  postCount?: number;
 }
 
 export interface Place {

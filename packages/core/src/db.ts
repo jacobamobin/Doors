@@ -20,6 +20,7 @@ export const personOf = (r: R): Person => ({
 export const eventOf = (r: R): Event => ({
   id: r.id, name: r.name, kind: r.kind, url: r.url, startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null,
   endsAt: r.ends_at ? new Date(r.ends_at).toISOString() : null, lat: r.lat, lng: r.lng, placeId: r.place_id,
+  ...(r.post_count ? { postCount: Number(r.post_count) } : {}),
 });
 const ABBR: Record<string, string> = { east: 'e', west: 'w', north: 'n', south: 's', street: 'st', avenue: 'ave', road: 'rd', boulevard: 'blvd', drive: 'dr' };
 const addrKey = (s: string) => s.toLowerCase().replace(/[.,]/g, '').split(/\s+/).map((w) => ABBR[w] ?? w).join(' ');
@@ -150,6 +151,8 @@ export async function addEdge(e: Omit<Edge, 'id' | 'confirmed'>): Promise<void> 
 }
 
 export const HERE_NOW = "You're here now";
+/** Evidence prefix for events a person is registered for on Luma (written by scripts/attended.mts); new sessions for them re-read these events. */
+export const LUMA_GOING = 'Registered on Luma';
 
 async function mergeMaps() {
   const db = sql();

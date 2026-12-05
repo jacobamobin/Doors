@@ -1,0 +1,40 @@
+// "What's on in Toronto this week / tonight / in January?" and "What hackathons are coming up?": plain date questions, answered without a model.
+const TZ = 'America/Toronto';
+const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+
+/** Toronto wall-clock parts of an instant. */
+function parts(d: Date) {
+  const f = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', weekday: 'short' }).formatToParts(d);
+  const g = (t: string) => f.find((p) => p.type === t)!.value;
+  return { y: +g('year'), m: +g('month'), d: +g('day'), h: +g('hour'), wd: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(g('weekday')) };
+}
+/** The instant of local midnight for a Toronto calendar date (day may overflow, like 32). */
+function midnight(y: number, m: number, d: number): Date {
+  const guess = new Date(Date.UTC(y, m - 1, d, 5));
+  const p = parts(guess);
+  return new Date(guess.getTime() - (p.h * 60) * 60000 + (Date.UTC(y, m - 1, d, 5) - guess.getTime()));
+}
+
+export interface CityQuery { from: Date; to: Date; label: string; hackathonsOnly: boolean }
+
+export function parseCityQuestion(text: string, now = new Date()): CityQuery | null {
+  const t = text.toLowerCase().replace(/[’']/g, "'");
+  const hack = /\bhackathons?\b/.test(t) && /\b(coming up|upcoming|next|soon|this month|this week|this weekend|in toronto|nearby|on)\b/.test(t);
+  const whatOn = /\b(what'?s|what is|what are|anything|any|show me|list)\b[^?]*\b(on|happening|going on|events?|meetups?)\b/.test(t) && /\b(toronto|tonight|today|tomorrow|this week|this weekend|next week|this month|in (?:january|february|march|april|may|june|july|august|september|october|november|december)|upcoming|coming up)\b/.test(t);
+  if (!hack && !whatOn) return null;
+  const p = parts(now);
+  const today = midnight(p.y, p.m, p.d);
+  const day = (n: number) => midnight(p.y, p.m, p.d + n);
+  const mon = MONTHS.findIndex((m) => new RegExp(`\\bin ${m}\\b`).test(t));
+  let from = now, to = day(14), label = 'coming up';
+  if (/\btonight\b/.test(t)) { from = now; to = day(1); label = 'tonight'; }
+  else if (/\btoday\b/.test(t)) { from = today; to = day(1); label = 'today'; }
+  else if (/\btomorrow\b/.test(t)) { from = day(1); to = day(2); label = 'tomorrow'; }
+  else if (/\bthis weekend\b/.test(t)) { const toSat = (6 - p.wd + 7) % 7; from = p.wd === 0 ? today : day(toSat); to = p.wd === 0 ? day(1) : day(toSat + 2); label = 'this weekend'; }
+  else if (/\bnext week\b/.test(t)) { const toMon = ((8 - p.wd) % 7) || 7; from = day(toMon); to = day(toMon + 7); label = 'next week'; }
+  else if (/\bthis week\b/.test(t)) { from = now; to = day(((7 - p.wd) % 7) + 1); label = 'this week'; }
+  else if (/\bthis month\b/.test(t)) { from = now; to = midnight(p.y, p.m + 1, 1); label = 'this month'; }
+  else if (mon >= 0) { const y = mon + 1 < p.m ? p.y + 1 : p.y; from = midnight(y, mon + 1, 1); to = midnight(y, mon + 2, 1); label = `in ${MONTHS[mon][0].toUpperCase()}${MONTHS[mon].slice(1)}`; if (to < now) return null; if (from < now) from = now; }
+  else if (hack) { from = now; to = day(120); label = 'coming up'; }
+  return { from, to, label, hackathonsOnly: hack };
+}
