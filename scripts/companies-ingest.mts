@@ -67,6 +67,31 @@ if (run('sponsors')) {
   bump('sponsor_links', rows.length); bump('sponsor_new_rows', fresh.length);
 }
 
+if (run('geocode')) {
+  // A profile or sponsor company: take the real office(s) from places_poi, preferring a website-domain match, else an exact normalised-name match
+  // (all offices of one company are linked to one company id); else Nominatim "<company> Toronto" (1 req/s, GTA box, name must match); else unplaced.
+  const todo = await db`select c.id, c.name, c.norm_name, c.domain from companies c where not c.hidden and c.source in ('profile', 'sponsor') and c.lat is null order by c.employee_count desc`;
+  for (const c of todo) {
+    let pois = c.domain ? await db`select id from places_poi where domain = ${c.domain} and not hidden limit 20` : [];
+    if (!pois.length) pois = await db`select id from places_poi where norm_name = ${c.norm_name} and grp in ('company', 'coworking', 'school', 'other') and not hidden order by confidence desc nulls last limit 6`;
+    if (pois.length) {
+      await db`update places_poi set company_id = ${c.id} where id = any(${pois.map((x) => x.id as string)}::text[])`;
+      await db`update companies c set lat = p.lat, lng = p.lng, address = p.address, area = p.area, domain = coalesce(c.domain, p.domain), url = coalesce(c.url, p.website) from (select lat, lng, address, area, domain, website from places_poi where id = ${pois[0].id as string}) p where c.id = ${c.id}`;
+      bump('geocoded_from_poi'); continue;
+    }
+    const u = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=3&bounded=1&viewbox=${BBOX.w},${BBOX.n},${BBOX.e},${BBOX.s}&q=${encodeURIComponent(c.name + ' Toronto')}`;
+    const r = await fetch(u, { headers: { 'User-Agent': UA } }).catch(() => null);
+    await new Promise((x) => setTimeout(x, 1100));
+    if (!r?.ok) { bump('nominatim_failed'); continue; }
+    const hits = (await r.json()) as { lat: string; lon: string; name?: string; display_name: string }[];
+    const hit = hits.find((h) => nameMatches(c.name, h.name || h.display_name.split(',')[0]));
+    if (!hit) { bump('unplaced'); continue; }
+    const lat = Number(hit.lat), lng = Number(hit.lon);
+    if (lat < BBOX.s || lat > BBOX.n || lng < BBOX.w || lng > BBOX.e) { bump('unplaced'); continue; }
+    await db`update companies set lat = ${lat}, lng = ${lng}, address = ${hit.display_name.split(',').slice(0, 3).join(',').trim()}, area = ${areaOf(lat, lng)} where id = ${c.id}`; bump('geocoded_nominatim');
+  }
+}
+
 if (run('links')) {
   const rows = await db`select p.id, p.company, p.job_title, p.linkedin, p.devpost, p.github from people p where p.company is not null and p.company <> '' and not p.hidden`;
   const co = new Map<string, string>();
