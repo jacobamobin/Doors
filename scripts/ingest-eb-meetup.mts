@@ -30,14 +30,27 @@ function torontoMidnight(d: string): string {
   for (const off of ['-04:00', '-05:00']) { const t = new Date(`${d}T00:00:00${off}`); const h = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto', hour: '2-digit', hourCycle: 'h23' }).format(t); if (h === '00') return t.toISOString(); }
   return new Date(`${d}T05:00:00Z`).toISOString();
 }
-const stats: Record<string, number> = { eventbrite: 0, meetup: 0, skippedDuplicate: 0, skippedNotTech: 0, skippedOutside: 0, noVenue: 0 };
+const FROM = Date.now() - 3 * 365 * 86400_000; // last three years only
+const sample = process.argv.includes('--sample');
+const keptTitles: Record<string, string[]> = { eventbrite: [], meetup: [] }, droppedTitles: Record<string, string[]> = { eventbrite: [], meetup: [] };
+const note = (arr: string[], t: string) => { if (arr.length < 400) arr.push(t); };
+const stats: Record<string, number> = { eventbrite: 0, meetup: 0, skippedDuplicate: 0, skippedNotTech: 0, skippedOutside: 0, noVenue: 0, skippedOld: 0, skippedUnclear: 0 };
 const byYear: Record<string, number> = {};
+const decode = (t: string) => t.replace(/&amp;/g, '&').replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+// Spam conferences, kids' camps, job fairs and expos are not the tech events people go to meet others.
+const JUNK = /international conference|global conference|world conference|\bgrades?\s*\d|\bkids?\b|\bcamp\b|job fair|career fair|\bexpo\b|technology expo|webinar|pharmac|civil and architectural/i;
 async function store(source: string, e: { name: string; url: string; startsAt: string; endsAt: string | null; lat: number; lng: number; venue: string | null; address: string | null; image: string | null; host: string | null; count: number | null; description: string | null }) {
-  if (isJunkTitle(e.name)) return;
+  e = { ...e, name: decode(e.name) };
+  if (isJunkTitle(e.name) || JUNK.test(e.name)) { stats.skippedUnclear++; note(droppedTitles[source], `${e.name} [junk]`); return; }
   if (!keepArea(e.lat, e.lng, isHackathon(e.name))) { stats.skippedOutside++; return; }
   const l = { apiId: `${source}:${e.url}`, name: e.name, url: e.url, startsAt: e.startsAt, endsAt: e.endsAt, lat: e.lat, lng: e.lng, venueName: e.venue, address: e.address, placeExternalId: null, hosts: e.host ? [{ name: e.host, url: null, lumaId: null, instagram: null, x: null, headline: null, photoUrl: null }] : [], attendeeCount: e.count, featuredGuests: [], calendarId: null, calendarName: null, calendarDesc: null, calendarCity: null, virtual: false, coverUrl: e.image } as LumaListing;
-  if (classifyTech(l) === 'no') { stats.skippedNotTech++; return; }
+  if (Date.parse(e.startsAt) < FROM) { stats.skippedOld++; return; }
+  // Strict: the event itself must be clearly tech (startup, hackathon, AI, dev, design, data). A Meetup group named like a tech group also counts.
+  const verdict = classifyTech(l);
+  const ok = verdict === 'tech' || (source === 'meetup' && !!e.host && classifyTech({ name: e.host, calendarName: null, calendarDesc: null }) === 'tech' && verdict !== 'no');
+  if (!ok) { verdict === 'no' ? stats.skippedNotTech++ : stats.skippedUnclear++; note(droppedTitles[source], `${e.name} [${e.startsAt.slice(0, 7)}]`); return; }
   if (await seenElsewhere(e.name, e.startsAt)) { stats.skippedDuplicate++; return; }
+  note(keptTitles[source], `${e.name} [${e.startsAt.slice(0, 7)}]`);
   if (dry) { stats[source]++; return; }
   const tags = tagsFor(l);
   const id = await upsertCityEvent({ ...l, tags: [...new Set([...tags, source])], kind: tags.includes('hackathon') ? 'hackathon' : 'meetup', source }, placeCache);
@@ -98,4 +111,6 @@ if (!only || only === 'meetup') {
   }
 }
 console.log('done', { ...stats }, byYear);
+const pick = (xs: string[], n: number) => xs.filter((_, i) => i % Math.max(1, Math.floor(xs.length / n)) === 0).slice(0, n);
+for (const src of ['eventbrite', 'meetup']) if (!only || only === src) console.log(`\n${src}: kept ${keptTitles[src].length}, dropped ${droppedTitles[src].length}\nKEPT:\n  ${pick(keptTitles[src], 15).join('\n  ')}\nDROPPED:\n  ${pick(droppedTitles[src], 15).join('\n  ')}`);
 process.exit(0);
