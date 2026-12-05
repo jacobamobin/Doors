@@ -26,7 +26,14 @@ export interface ItemMsg {
   kind: string;
   nodeId: string;
 }
-export interface BuildStatus {
+export interface BuildTotals {
+  pagesRead: number;
+  sourcesSearched: number;
+  peopleFound: number;
+  eventsFound: number;
+  linksFound: number;
+}
+export interface BuildStatus extends Partial<BuildTotals> {
   status: string;
   pending: number;
   running: number;
