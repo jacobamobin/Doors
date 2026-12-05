@@ -1,4 +1,4 @@
-import { draftMessage, inGraph, loadGraph, momentsBetween, pickChannel, type Channel, type NodeRef } from '@rooms/core';
+import { draftMessage, draftFacts, inGraph, loadGraph, momentsBetween, pickChannel, type Channel, type NodeRef } from '@rooms/core';
 import { allow, bad, checkSession, UUID } from '../_guard';
 
 export const dynamic = 'force-dynamic';
@@ -28,7 +28,7 @@ export async function POST(req: Request) {
   const channel = b.channel ?? pickChannel(to, b.mode === 'hired' ? 'hired' : 'in');
   const evidence = g.edges.filter((e) => (e.src.id === b.toId || e.dst.id === b.toId)).slice(0, 5).map((e) => e.evidence);
   try {
-    const d = await draftMessage({ me, to, about, target: t, targetName: targetName ?? 'them', evidence, channel, moments: momentsBetween(g, g.meId, b.toId) });
+    const d = await draftMessage({ me, to, about, target: t, targetName: targetName ?? 'them', evidence, channel, moments: momentsBetween(g, g.meId, b.toId), facts: draftFacts(g, g.meId, b.toId, about ? about.id : null) });
     return Response.json({ ...d, label: 'Draft — not sent' });
   } catch (e) {
     console.error('draft failed', String(e));
