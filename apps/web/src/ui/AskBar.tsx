@@ -7,13 +7,16 @@ import { eventTime, indexGraph, knows, nodeName } from '@/state/graph';
 import { Avatar } from './Avatar';
 import { hereNowEvent } from './HereNow';
 import { world } from '@/world/instance';
+import { eventOnNow } from '@/catalog/local';
 
 const short = (s: string, n = 28) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
 
-/** The team-up room: the event you are at right now, else one whose name has "HackAI" in it. */
+/** The team-up room: where you are right now, else the event on right now, else one named "HackAI". */
 function teamUpEvent(g: Graph) {
   const here = hereNowEvent(g);
   if (here && g.events[here]) return g.events[here];
+  const on = eventOnNow(g);
+  if (on) return on;
   return Object.values(g.events).filter((e) => /hack\s*ai/i.test(e.name)).sort((a, b) => (b.startsAt ?? '').localeCompare(a.startsAt ?? ''))[0] ?? null;
 }
 /** The rehearsed door, which shows all three tiers (known, one hop, judges). */

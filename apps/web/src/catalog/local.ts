@@ -196,3 +196,19 @@ export function chatLocal(query: string, chips: NodeRef[], g: Graph, ix: Index):
 
   return done([{ type: 'text', text: 'Ask about a person, an event or a place on the map, or drag one into the bar.' }], ['Who should I team up with?', "What's coming up?"]);
 }
+
+/**
+ * The event that is on right now: started, and not yet ended (or, with no end time, started in the
+ * last 48 h). Your own rooms win over others; among those, the one that started last.
+ */
+export function eventOnNow(g: Graph, now = Date.now()) {
+  const mine = new Set(g.edges.filter((e) => e.kind === 'attended' && (e.src.id === g.meId || e.dst.id === g.meId)).map((e) => (e.src.id === g.meId ? e.dst.id : e.src.id)));
+  const on = Object.values(g.events).filter((e) => {
+    const s = e.startsAt ? Date.parse(e.startsAt) : NaN;
+    if (!Number.isFinite(s) || s > now) return false;
+    const end = e.endsAt ? Date.parse(e.endsAt) : s + 48 * 3600e3;
+    return Number.isFinite(end) && end >= now;
+  });
+  on.sort((a, b) => Number(mine.has(b.id)) - Number(mine.has(a.id)) || (b.startsAt ?? '').localeCompare(a.startsAt ?? ''));
+  return on[0] ?? null;
+}

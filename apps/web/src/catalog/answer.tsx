@@ -44,7 +44,7 @@ function BlockView({ block, query }: { block: Block; query: string }) {
     case 'text': return <Lead text={block.text} />;
     case 'people': return <PeopleRow title={block.title || undefined} people={block.people.map((p) => ({ personId: p.personId, reason: p.reason, sourceUrl: p.sourceUrl ?? undefined }))} />;
     case 'intro': return <IntroCard personId={block.personId} why={block.why} history={block.history} path={block.path} />;
-    case 'path': return <PathView from={g.meId} to={block.toId} given={block.steps} />;
+    case 'path': return <PathView from={block.fromId && g.people[block.fromId] ? block.fromId : g.meId} to={block.toId} given={block.steps} />;
     case 'event': return <><EventCard eventId={block.eventId} /><Note text={block.note} /></>;
     case 'schedule': return <ScheduleCard title={block.title} items={block.items} />;
     case 'place': return <><PlaceCard placeId={block.placeId} /><Note text={block.note} /></>;
