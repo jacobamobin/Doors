@@ -3,7 +3,7 @@ import { sql } from './sql';
 import { extract } from './llm';
 import { listEventPosts, type PostsBy } from './socialdb';
 import type { EventPost } from './blocks';
-import { upsertPlace, upsertPerson, addEdge } from './db';
+import { upsertPlace, upsertPerson, addEdge, normEventUrl } from './db';
 import { areaOf, isHackathon, type CityHost, type LumaListing } from './city';
 import { isAllDay } from './cityq';
 import { POST_PRESENCE } from './social';
@@ -29,6 +29,7 @@ export interface CityEvent {
 /** Stores one public listing as a plain event row marked city = true. No session is touched and no job is queued. */
 export async function upsertCityEvent(l: LumaListing & { tags: string[]; kind: string; source?: 'luma' | 'devpost' }, placeCache: Map<string, string>): Promise<string> {
   const db = sql();
+  l = { ...l, url: normEventUrl(l.url) };
   let placeId: string | null = null;
   if (l.lat != null && l.lng != null && (l.venueName || l.address)) {
     const key = l.placeExternalId ?? `${l.venueName}|${l.lat.toFixed(4)}|${l.lng.toFixed(4)}`;
@@ -81,7 +82,11 @@ async function allCity(): Promise<Row[]> {
 }
 
 /** City events in a window from an in-memory copy (refreshed at most every 60 s). `mine` marks the ones already in the given session's graph. */
-export async function listCityEvents(o: { from?: string; to?: string; q?: string; sessionId?: string }): Promise<CityEvent[]> {
+export async function listCityEvents(o: { from?: string; to?: string; q?: string; sessionId?: string; bbox?: string; category?: string; limit?: number }): Promise<CityEvent[]> {
+  // bbox = west,south,east,north (events without coordinates are always kept); category = comma list of tags (any match).
+  const bb = (o.bbox ?? '').split(',').map(Number);
+  const box = bb.length === 4 && bb.every(Number.isFinite) ? { w: bb[0], s: bb[1], e: bb[2], n: bb[3] } : null;
+  const cats = (o.category ?? '').toLowerCase().split(',').map((c) => c.trim()).filter(Boolean);
   const from = o.from && !Number.isNaN(Date.parse(o.from)) ? Date.parse(o.from) : -Infinity;
   const to = o.to && !Number.isNaN(Date.parse(o.to)) ? Date.parse(o.to) : Infinity;
   const q = (o.q ?? '').trim().slice(0, 80).toLowerCase();
@@ -90,8 +95,10 @@ export async function listCityEvents(o: { from?: string; to?: string; q?: string
     // An event that is on right now still counts as coming up: it is listed until it ends (all-day and hackathon listings without an end run a day / two days).
     const st = new Date(r.starts_at!).toISOString(), en = r.ends_at ? new Date(r.ends_at).toISOString() : null;
     const end = en ? Date.parse(en) : t + (isAllDay(st, en) ? 24 : r.kind === 'hackathon' ? 48 : 4) * 3600_000;
+    if (box && r.lat != null && r.lng != null && (r.lng < box.w || r.lng > box.e || r.lat < box.s || r.lat > box.n)) return false;
+    if (cats.length && !cats.some((c) => (r.tags ?? []).includes(c) || (c === 'hackathon' && isHackathon(r.name, r.source)))) return false;
     return t <= to && (t >= from || end >= from) && (!q || r.name.toLowerCase().includes(q) || (r.place_name ?? '').toLowerCase().includes(q) || (r.hosts ?? []).some((h) => h.name.toLowerCase().includes(q)));
-  }).slice(0, 1500);
+  }).slice(0, Math.min(Math.max(o.limit ?? 1500, 1), 1500));
   let mine = new Set<string>();
   if (o.sessionId) {
     const m = await sql()<{ id: string }[]>`select coalesce(e.merged_into, e.id) as id from session_items i join events e on e.id = i.node_id where i.session_id = ${o.sessionId} and i.kind = 'event'`;
