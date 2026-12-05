@@ -6,6 +6,8 @@ export interface WorldApi {
   activate(): void;
   flyTo(n: NodeRef): void;
   flyHome(): void;
+  /** Frame a city event's venue (with you), leaving `rightPx` free for a card. */
+  flyToCity(id: string, rightPx?: number): void;
   /** A brief spring pop on each node, with a spark from me to it: "the agent is looking here". */
   pulse(nodes: NodeRef[]): void;
   /** Fly to show every node, leaving `rightPx` of the screen free for the answer column. */

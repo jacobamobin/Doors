@@ -1,0 +1,188 @@
+'use client';
+/**
+ * The city layer: every Toronto tech event (the past year and what is coming up), for the map layer,
+ * the calendar and the event card. Opt-in (`?city=1`), so the demo path never touches it.
+ *
+ * Contract (served by the data side):
+ *   GET /api/city/events?from&to&q&sessionId -> { events: CityEvent[] }
+ *   GET /api/events/:id/posts               -> { posts: Post[] }
+ * With `?cityfix=1` both are served by `dev/cityFixture.ts` instead.
+ */
+import { create } from 'zustand';
+import { useRooms } from './store';
+
+export interface CityEvent {
+  id: string;
+  name: string;
+  startsAt: string;
+  endsAt: string | null;
+  lat: number | null;
+  lng: number | null;
+  placeName: string | null;
+  url: string;
+  source: 'luma' | 'devpost';
+  hosts: { name: string; url: string | null }[];
+  attendeeCount: number | null;
+  tags: string[];
+  postCount: number;
+  mine: boolean;
+}
+
+export type Platform = 'instagram' | 'x' | 'tiktok' | 'linkedin' | 'youtube';
+export interface Post {
+  url: string;
+  embedUrl: string | null;
+  platform: Platform;
+  author: string | null;
+  personId: string | null;
+  caption: string | null;
+  postedAt: string | null;
+  kind: 'reel' | 'post' | 'video';
+}
+
+export type CityKind = 'hackathon' | 'meetup' | 'workshop' | 'other';
+/** A rough kind from tags and name, for the filter chips. */
+export function kindOf(e: Pick<CityEvent, 'name' | 'tags'>): CityKind {
+  if (e.tags.includes('hackathon')) return 'hackathon';
+  if (e.tags.includes('meetup')) return 'meetup';
+  const s = `${e.tags.join(' ')} ${e.name}`.toLowerCase();
+  if (/hack(athon|\b)|hacks\b|datathon|buildathon|game jam/.test(s)) return 'hackathon';
+  if (/workshop|bootcamp|course|class|tutorial|office hours/.test(s)) return 'workshop';
+  if (/meetup|mixer|social|networking|night|drinks|demo day|talk|panel|summit|conference|founders/.test(s)) return 'meetup';
+  return 'other';
+}
+
+const DAY = 86400e3;
+const param = (k: string) => typeof window !== 'undefined' && new URLSearchParams(window.location.search).has(k);
+export const cityFixture = () => param('cityfix');
+
+function setParam(k: string, on: boolean) {
+  if (typeof window === 'undefined') return;
+  const u = new URL(window.location.href);
+  if (on) u.searchParams.set(k, '1');
+  else u.searchParams.delete(k);
+  window.history.replaceState(window.history.state, '', u);
+}
+
+type Status = 'idle' | 'loading' | 'ready' | 'error';
+
+export interface CityState {
+  /** the map layer */
+  on: boolean;
+  /** the calendar panel */
+  calendar: boolean;
+  events: CityEvent[];
+  status: Status;
+  /** the city event whose card is open */
+  open: CityEvent | null;
+  hovered: string | null;
+  posts: Record<string, { status: Status; posts: Post[] }>;
+  setOn(on: boolean): void;
+  setCalendar(on: boolean): void;
+  load(force?: boolean): Promise<void>;
+  /** events matching `q` from the server (the calendar search); resolves to the list */
+  search(q: string): Promise<CityEvent[]>;
+  openEvent(e: CityEvent | null): void;
+  hover(id: string | null): void;
+  loadPosts(eventId: string): Promise<void>;
+}
+
+async function fetchEvents(q = ''): Promise<CityEvent[]> {
+  const now = Date.now();
+  const from = new Date(now - 366 * DAY).toISOString(), to = new Date(now + 200 * DAY).toISOString();
+  if (cityFixture()) {
+    const { cityEvents } = await import('@/dev/cityFixture');
+    const all = cityEvents(now);
+    const t = q.trim().toLowerCase();
+    return t ? all.filter((e) => `${e.name} ${e.placeName ?? ''} ${e.tags.join(' ')} ${e.hosts.map((h) => h.name).join(' ')}`.toLowerCase().includes(t)) : all;
+  }
+  const sid = useRooms.getState().sessionId;
+  const u = new URLSearchParams({ from, to });
+  if (q.trim()) u.set('q', q.trim());
+  if (sid) u.set('sessionId', sid);
+  const res = await fetch(`/api/city/events?${u}`);
+  if (!res.ok) throw new Error(`city events ${res.status}`);
+  const body = (await res.json()) as { events?: CityEvent[] };
+  // an event with no date cannot stand on the map or the calendar
+  return (body.events ?? []).filter((e) => typeof e.startsAt === 'string' && Number.isFinite(Date.parse(e.startsAt))).sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+}
+
+export async function fetchPosts(eventId: string): Promise<Post[]> {
+  if (cityFixture()) {
+    const { postsFor } = await import('@/dev/cityFixture');
+    return postsFor(eventId);
+  }
+  const res = await fetch(`/api/events/${encodeURIComponent(eventId)}/posts`);
+  if (!res.ok) throw new Error(`posts ${res.status}`);
+  const body = (await res.json()) as { posts?: Post[] };
+  return body.posts ?? [];
+}
+
+export const useCity = create<CityState>((set, get) => ({
+  on: param('city'),
+  calendar: false,
+  events: [],
+  status: 'idle',
+  open: null,
+  hovered: null,
+  posts: {},
+  setOn(on) {
+    set({ on, ...(on ? {} : { open: null }) });
+    // without the layer the scrubber stops at now again
+    const tc = useRooms.getState().timeCursor;
+    if (!on && tc != null && tc > Date.now()) useRooms.getState().setTime(null);
+    setParam('city', on);
+    if (on) void get().load();
+  },
+  setCalendar(calendar) {
+    set({ calendar });
+    if (calendar) void get().load();
+  },
+  async load(force = false) {
+    const s = get();
+    if (!force && (s.status === 'loading' || s.status === 'ready')) return;
+    set({ status: 'loading' });
+    try {
+      const events = await fetchEvents();
+      set({ events, status: 'ready' });
+    } catch (e) {
+      console.warn('city events unavailable', e);
+      set({ status: 'error' });
+    }
+  },
+  async search(q) {
+    if (!q.trim()) return get().events;
+    try { return await fetchEvents(q); } catch { return []; }
+  },
+  openEvent(e) {
+    set({ open: e });
+    if (e) {
+      // the city card and the room card never stack
+      if (useRooms.getState().selected) useRooms.getState().select(null);
+      if (e.postCount > 0) void get().loadPosts(e.id);
+    }
+  },
+  hover(id) {
+    if (get().hovered !== id) set({ hovered: id });
+  },
+  async loadPosts(eventId) {
+    const cur = get().posts[eventId];
+    if (cur && (cur.status === 'loading' || cur.status === 'ready')) return;
+    set((s) => ({ posts: { ...s.posts, [eventId]: { status: 'loading', posts: [] } } }));
+    try {
+      const posts = (await fetchPosts(eventId)).slice(0, 30);
+      set((s) => ({ posts: { ...s.posts, [eventId]: { status: 'ready', posts } } }));
+    } catch {
+      set((s) => ({ posts: { ...s.posts, [eventId]: { status: 'error', posts: [] } } }));
+    }
+  },
+}));
+
+export const city = () => useCity.getState();
+
+/** When the time cursor is moved, which city events stand: the same rule as rooms (started by then). */
+export function cityVisibleAt(e: CityEvent, cursor: number | null, now = Date.now()): boolean {
+  const t = Date.parse(e.startsAt);
+  if (!Number.isFinite(t)) return false;
+  return cursor == null ? true : t <= cursor;
+}

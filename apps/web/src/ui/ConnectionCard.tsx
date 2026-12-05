@@ -7,6 +7,7 @@ import { world } from '@/world/instance';
 import { Avatar, SourceLink } from './Avatar';
 import { grabbable } from './drag';
 import { More } from '@/catalog/cards';
+import { PostsSection } from './Posts';
 
 /** rows per group before "+N more"; tighter when several groups share the card */
 const capFor = (groups: number) => (groups > 1 ? 4 : 6);
@@ -98,6 +99,7 @@ export function ConnectionCard() {
           <div className="title">{e.name}</div>
           <div className="sub">{e.placeId && g.places[e.placeId] ? g.places[e.placeId].name : ''}</div>
           <div style={{ marginTop: 8 }}><SourceLink url={e.url} /></div>
+          <PostsSection eventId={n.id} count={(e as { postCount?: number }).postCount ?? 0} />
         </div>
       );
     }
