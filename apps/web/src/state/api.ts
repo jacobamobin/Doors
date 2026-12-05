@@ -202,15 +202,55 @@ export function chatStream(sessionId: string, text: string, chips: NodeRef[], h:
 type DraftReq = { sessionId: string; toId: string; aboutId?: string | null; target: NodeRef; mode?: 'in' | 'hired'; channel?: Channel };
 /** Drafts asked for (or prefetched) this page load, by request: a card can start one before its button is pressed. */
 const drafts = new Map<string, Promise<Draft>>();
+/** The growing email while the server streams it, and who is watching, by request. */
+const partials = new Map<string, { last: Draft | null; subs: Set<(d: Draft) => void> }>();
+const draftKey = (body: DraftReq) => JSON.stringify([body.sessionId, body.toId, body.aboutId ?? null, body.target.kind, body.target.id, body.mode ?? null, body.channel ?? null]);
+
+/** POST /api/draft as a stream: `partial` frames (email only) then one `draft` frame. */
+async function streamDraft(key: string, body: DraftReq): Promise<Draft> {
+  const res = await fetch('/api/draft', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'text/event-stream' }, body: JSON.stringify(body) });
+  if (!res.ok) throw new Error(`/api/draft → ${res.status}`);
+  if (!(res.headers.get('content-type') ?? '').includes('event-stream') || !res.body) return res.json() as Promise<Draft>;
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i: number;
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const frame = buf.slice(0, i);
+      buf = buf.slice(i + 2);
+      const event = frame.match(/^event: (.*)$/m)?.[1];
+      const data = frame.match(/^data: (.*)$/m)?.[1];
+      if (!data) continue;
+      if (event === 'partial') { const p = partials.get(key) ?? { last: null, subs: new Set() }; p.last = JSON.parse(data) as Draft; partials.set(key, p); p.subs.forEach((f) => f(p.last!)); }
+      else if (event === 'draft') return JSON.parse(data) as Draft;
+      else if (event === 'error') throw new Error('draft failed');
+    }
+  }
+  throw new Error('draft stream ended early');
+}
+
 export function fetchDraft(body: DraftReq): Promise<Draft> {
-  const key = JSON.stringify([body.sessionId, body.toId, body.aboutId ?? null, body.target.kind, body.target.id, body.mode ?? null, body.channel ?? null]);
+  const key = draftKey(body);
   let p = drafts.get(key);
   if (!p) {
-    p = post('/api/draft', body).then((r) => json<Draft>(r));
+    p = streamDraft(key, body);
     drafts.set(key, p);
-    p.catch(() => drafts.delete(key));
+    p.catch(() => drafts.delete(key)).finally(() => partials.delete(key));
   }
   return p;
+}
+/** Follows the email text while it streams (calls back at once with what has arrived so far). Returns an unsubscribe. */
+export function watchDraft(body: DraftReq, f: (d: Draft) => void): () => void {
+  const key = draftKey(body);
+  const p = partials.get(key) ?? { last: null, subs: new Set<(d: Draft) => void>() };
+  partials.set(key, p);
+  p.subs.add(f);
+  if (p.last) f(p.last);
+  return () => { p.subs.delete(f); };
 }
 /** Starts a draft early so opening it later is instant (failures are forgotten and retried on open). */
 export function prefetchDraft(body: DraftReq): void {

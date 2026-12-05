@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { draftMessage, roleProblem, type DraftArgs } from './draft';
+import { draftMessage, roleProblem, roleWhy, type DraftArgs } from './draft';
 import type { Person } from './types';
 
 const P = (id: string, name: string): Person => ({ id, name, confidence: 1 } as Person);
@@ -115,5 +115,82 @@ describe('draft: acquaintance company wording is pinned', () => {
   it('chat channel stays short', async () => {
     const d = await draftMessage({ ...mk('HackAI Toronto @ StanHQ'), channel: 'imessage' }, never);
     expect(d.body.length).toBeLessThanOrEqual(160); expect(d.body).toMatch(/^Hey Ricky, it's Jacob\./);
+  });
+});
+
+describe('fast drafts', () => {
+  const never = async () => { throw new Error('model must not be called'); };
+  const david = P('d', 'David Vu');
+  const intro = (channel: DraftArgs['channel']): DraftArgs => ({ me, to, about: david, target: { kind: 'person', id: 'd' }, targetName: 'David Vu', evidence: [], channel,
+    facts: { meTo: { projects: ['Bin Buddy'], events: [] }, toAbout: { projects: ['JustAStartUp'], events: [] }, meAbout: { projects: [], events: [] } } });
+  it('chat channels are built in code from the facts, without the model', async () => {
+    for (const ch of ['imessage', 'instagram', 'x'] as const) {
+      const d = await draftMessage(intro(ch), never);
+      expect(d.source).toBe('code');
+      expect(d.body).toContain('David Vu');
+      expect(d.body.length).toBeLessThanOrEqual(ch === 'x' ? 140 : ch === 'imessage' ? 160 : 200);
+      // X has room for the ask and how the bridge knows the target only
+      if (ch !== 'x') expect(roleProblem(intro(ch), d.body, d.blurb)).toBeNull();
+    }
+    expect((await draftMessage(intro('imessage'), never)).body).toBe("Hey Aathithya, it's Jacob. Could you introduce me to David Vu? You and David built JustAStartUp together. You and I built Bin Buddy together.");
+  });
+  it('email: the model polishes the middle, streamed as partials, and the frame is code', async () => {
+    const parts: string[] = [];
+    const words = 'Could you introduce me to David Vu? You and David built JustAStartUp together, which is why I am asking. You and I also built Bin Buddy together.'.split(' ');
+    const streamed = async (_s: string, _u: string, onDelta?: (t: string) => void) => { for (const w of words) onDelta?.(w + ' '); return words.join(' '); };
+    const d = await draftMessage(intro('gmail'), streamed, (p) => parts.push(p.body));
+    expect(d.source).toBe('model');
+    expect(d.subject).toBe('Intro to David Vu?');
+    expect(d.body.startsWith('Hi Aathithya,\n\nCould you introduce me to David Vu?')).toBe(true);
+    expect(d.body).toMatch(/I put a two-line blurb below you can forward\.\n\nThanks,\nJacob$/);
+    expect(parts[0]).toMatch(/^Hi Aathithya,/);
+    expect(parts.length).toBeGreaterThan(5);
+    for (let i = 1; i < parts.length; i++) expect(parts[i].length).toBeGreaterThanOrEqual(parts[i - 1].length);
+  });
+  it('email: a model that breaks a rule or fails gives the plain code wording, which passes the guards', async () => {
+    const pronoun = async () => 'Could you introduce me to David Vu? You built JustAStartUp with him. You and I built Bin Buddy together.';
+    for (const m of [pronoun, never]) {
+      const d = await draftMessage(intro('gmail'), m);
+      expect(d.source).toBe('template');
+      expect(d.body).toContain('Could you introduce me to David Vu? You and David built JustAStartUp together');
+      expect(roleProblem(intro('gmail'), d.body, d.blurb)).toBeNull();
+    }
+  });
+});
+
+describe('role evidence in words', () => {
+  it('turns a role_at line into a sentence, never the raw evidence', () => {
+    expect(roleWhy('Judge at Hack the Valley X: Senior Consultant / CGI')).toBe("I saw you're judging Hack the Valley X as a Senior Consultant at CGI.");
+    expect(roleWhy('Mentor at HackAI: Founder @ Acme, prev Google', true)).toBe("I saw you're mentoring at HackAI.");
+    expect(roleWhy('Built "X" together')).toBeNull();
+  });
+});
+
+describe('blurb: describes the sender, strongest evidence first', () => {
+  const never = async () => { throw new Error('model must not be called'); };
+  const sender = { projects: [{ title: 'Pocket GPT', partner: 'Ethan' }, { title: 'Bin Buddy', partner: 'Aathithya' }], eventCount: 11, hereNow: null };
+  const known: DraftArgs = { me, to, about: null, target: { kind: 'event', id: 'h' }, targetName: 'Hack the Valley X', evidence: [], channel: 'imessage',
+    facts: { meTo: { projects: ['Bin Buddy'], events: ['SolutionHacks', 'GenAI Genesis 2025'] }, toAbout: { projects: [], events: [] }, meAbout: { projects: [], events: [] }, me: sender } };
+  it('known tier at a hackathon door: the shared project, not co-attendance, and never "reaching out"', async () => {
+    for (const ch of ['imessage', 'gmail'] as const) {
+      const d = await draftMessage({ ...known, channel: ch }, never);
+      expect(d.blurb).toBe('Jacob Mobin has built Bin Buddy with Aathithya and has been at 11 hackathons and events. Jacob wants to hear how taking part in Hack the Valley X works.');
+    }
+  });
+  it('no tier says the sender is reaching out to the recipient', async () => {
+    const E = { projects: [], events: [] };
+    const cases: DraftArgs[] = [
+      known,
+      { ...known, facts: { ...known.facts!, meTo: { projects: [], events: ['SolutionHacks'] } } },
+      { ...known, to: P('p', 'Peter Morgan'), facts: { meTo: E, toAbout: E, meAbout: E, me: sender } },
+      { ...known, target: { kind: 'person', id: 'a' }, targetName: 'Aathithya Ananth' },
+      { ...known, target: { kind: 'company', id: 'c' }, targetName: 'IBM', company: { tier: 'outside', fact: 'I saw that your public headline reads "Recruiter @ IBM"' }, facts: { meTo: E, toAbout: E, meAbout: E, me: sender } },
+      { ...known, about: P('d', 'David Vu'), target: { kind: 'person', id: 'd' }, targetName: 'David Vu', facts: { ...known.facts!, toAbout: { projects: ['JustAStartUp'], events: [] } } },
+    ];
+    for (const a of cases) for (const ch of ['imessage', 'gmail'] as const) {
+      const d = await draftMessage({ ...a, channel: ch }, never);
+      expect(d.blurb).not.toMatch(/reaching out/i);
+      expect(d.blurb).toMatch(/^Jacob/);
+    }
   });
 });

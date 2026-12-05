@@ -239,9 +239,23 @@ export const forgetGraphs = () => graphCache.clear();
  * anyone who has said "You're here now" at one of its events (only people who picked a real Devpost or GitHub profile).
  * Merged events and places resolve to the surviving row. Already visible(). Cached for a few seconds per session.
  */
-export function loadGraph(sessionId: string, opts: { fresh?: boolean } = {}): Promise<Graph> {
+const refreshing = new Set<string>();
+/**
+ * `maxAgeMs`: a caller that can use an older copy (a draft, written from facts that rarely change) gets
+ * the cached graph up to that age at once, and a refresh starts in the background when it is past the TTL.
+ */
+export function loadGraph(sessionId: string, opts: { fresh?: boolean; maxAgeMs?: number } = {}): Promise<Graph> {
   const hit = graphCache.get(sessionId);
-  if (!opts.fresh && hit && Date.now() - hit.at < GRAPH_TTL_MS) return hit.p;
+  const age = hit ? Date.now() - hit.at : Infinity;
+  if (!opts.fresh && hit && age < GRAPH_TTL_MS) return hit.p;
+  if (!opts.fresh && hit && opts.maxAgeMs && age < opts.maxAgeMs) {
+    if (!refreshing.has(sessionId)) {
+      refreshing.add(sessionId);
+      const next = loadGraphNow(sessionId);
+      next.then(() => graphCache.set(sessionId, { at: Date.now(), p: next }), () => {}).finally(() => refreshing.delete(sessionId));
+    }
+    return hit.p;
+  }
   const p = loadGraphNow(sessionId);
   graphCache.set(sessionId, { at: Date.now(), p });
   p.catch(() => graphCache.delete(sessionId));

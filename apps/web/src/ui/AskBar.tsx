@@ -218,7 +218,7 @@ export function AskBar() {
   const placeholder = empty
     ? 'Paste a Luma link to add your first event'
     : chips.length === 0
-      ? 'Ask about people, rooms or paths, or paste an event link'
+      ? 'Ask about a person, a door or a path'
       : people.length === 2 && chips.length === 2
         ? `How do ${first(people[0])} and ${first(people[1])} connect?`
         : chips.length === 1
