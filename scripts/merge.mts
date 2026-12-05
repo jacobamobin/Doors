@@ -1,5 +1,5 @@
 // Usage: tsx scripts/merge.mts   Soft-merges known stale duplicates (sets merged_into, deletes nothing) and nulls rough event locations. Re-runnable.
-import { sql, mergeEvents, mergePlaces, setEventLocation } from '../packages/core/src/index';
+import { sql, mergeEvents, mergePlaces, setEventLocation, hidePlace, NON_VENUE_KINDS } from '../packages/core/src/index';
 const db = sql();
 const ev = async (url: string) => (await db`select id from events where url = ${url}`)[0]?.id as string | undefined;
 const pl = async (ext: string) => (await db`select id from places where external_id = ${ext}`)[0]?.id as string | undefined;
@@ -16,4 +16,8 @@ for (const url of ['https://soon-hackathon-f26.devpost.com/', 'https://soon-hack
   const id = await ev(url);
   if (id) { await setEventLocation(id, null, null, null); console.log('cleared rough location', url); }
 }
+// Places that are not somewhere a person goes (cities, villages, roads, postcodes, defibrillators, bus stops): soft-hidden.
+const kinds = [...NON_VENUE_KINDS];
+const junk = await db`select id, name, kind from places where kind = any(${kinds}) and not hidden and merged_into is null and external_id <> 'company:stan'`;
+for (const j of junk) { await hidePlace(j.id); console.log('hid place', j.kind, j.name); }
 await db.end();

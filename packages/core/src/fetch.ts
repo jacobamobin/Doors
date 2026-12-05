@@ -29,8 +29,10 @@ export class PgPageCache implements PageCache {
     try { host = new URL(p.url).host; } catch { /* keep empty */ }
     // Postgres text cannot hold NUL bytes.
     const clean = (s: string) => s.replace(/\0/g, '');
+    // Postgres full-text indexing rejects words over 2047 characters (embedded base64 and the like).
+    const noLong = (s: string) => s.replace(/\S{1500,}/g, (w) => w.slice(0, 200));
     await sql()`insert into sources (url, host, title, html, markdown, fetched_at)
-      values (${p.url}, ${host}, ${clean(p.title)}, ${clean(p.html)}, ${clean(p.markdown)}, now())
+      values (${p.url}, ${host}, ${clean(p.title)}, ${clean(p.html)}, ${noLong(clean(p.markdown))}, now())
       on conflict (url) do update set title = excluded.title, html = excluded.html, markdown = excluded.markdown, fetched_at = now()`;
   }
 }

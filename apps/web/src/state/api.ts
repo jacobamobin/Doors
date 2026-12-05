@@ -178,6 +178,9 @@ export async function fetchDoor(sessionId: string, target: NodeRef): Promise<Doo
   return json(await post('/api/door', { sessionId, target }));
 }
 
-export async function addEvent(sessionId: string, url: string): Promise<void> {
-  await json(await post(`/api/sessions/${sessionId}/events`, { url }));
+
+/** Perform a `confirm` block the user accepted. */
+export async function confirmAction(sessionId: string, action: string, payload: Record<string, unknown>): Promise<{ ok: boolean; error?: string; pages?: { url: string; title: string }[] }> {
+  const res = await post('/api/chat/confirm', { sessionId, action, payload });
+  return res.json();
 }

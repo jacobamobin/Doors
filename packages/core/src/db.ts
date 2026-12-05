@@ -157,6 +157,11 @@ export async function mergePlaces(loserId: string, winnerId: string) {
   await sql()`update places set merged_into = ${winnerId} where id = ${loserId}`;
 }
 
+/** Soft-hide: the place stays in the table but never reaches a graph or a search. */
+export async function hidePlace(id: string) {
+  await sql()`update places set hidden = true where id = ${id}`;
+}
+
 /** Sets or clears an event's map location (used when a location could not be placed precisely). */
 export async function setEventLocation(id: string, lat: number | null, lng: number | null, placeId: string | null) {
   await sql()`update events set lat = ${lat}, lng = ${lng}, place_id = ${placeId} where id = ${id}`;
@@ -182,7 +187,8 @@ export async function loadGraph(sessionId: string): Promise<Graph> {
   const people = personIds.length ? await db`select * from people where id = any(${personIds}::uuid[])` : [];
   const events = eventIds.length ? await db`select * from events where id = any(${eventIds}::uuid[])` : [];
   const placeIds = [...new Set([...ids('place').map(m.place), ...events.map((e) => e.place_id).filter(Boolean).map((x) => m.place(x as string))])] as string[];
-  const places = placeIds.length ? await db`select * from places where id = any(${placeIds}::uuid[])` : [];
+  const places = placeIds.length ? await db`select * from places where id = any(${placeIds}::uuid[]) and not hidden` : [];
+  const shown = new Set(places.map((r) => r.id as string));
   const plWithLosers = [...new Set([...placeIds, ...[...m.pl.keys()].filter((k) => placeIds.includes(m.place(k)))])];
   const all = [...personIds, ...evWithLosers, ...plWithLosers];
   const rows = all.length ? await db`select * from edges where src_id = any(${all}::uuid[]) and dst_id = any(${all}::uuid[])` : [];
@@ -199,7 +205,7 @@ export async function loadGraph(sessionId: string): Promise<Graph> {
   const g: Graph = {
     meId: (s.person_id as string | null) ?? '',
     people: Object.fromEntries(people.map((r) => [r.id, personOf(r)])),
-    events: Object.fromEntries(events.map((r) => [r.id, { ...eventOf(r), placeId: r.place_id ? m.place(r.place_id) : null }])),
+    events: Object.fromEntries(events.map((r) => [r.id, { ...eventOf(r), placeId: r.place_id && shown.has(m.place(r.place_id)) ? m.place(r.place_id) : null }])),
     places: Object.fromEntries(places.map((r) => [r.id, placeOf(r)])),
     edges: [...seen.values()],
   };
