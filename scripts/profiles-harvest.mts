@@ -5,12 +5,14 @@
 // Order: people in Jacob Mobin's graph, then people at the Stan events, then by number of events. At most 4 requests in flight.
 // Resumable: people.profiles_read records each page read; a trimmed copy of each page is cached in `sources`.
 import { classifyLink, parseDevpostProfilePage, parseGithubProfile, sql, type ProfileFacts } from '../packages/core/src/index';
-import { Semaphore } from './posts-lib.mts';
+import { priorityIds, Semaphore } from './posts-lib.mts';
 
 const arg = (k: string, d: string) => process.argv.find((a) => a.startsWith(`--${k}=`))?.split('=')[1] ?? d;
 const source = arg('source', 'devpost') as 'devpost' | 'github', limit = Number(arg('limit', '800')), minutes = Number(arg('minutes', '8'));
 const deadline = Date.now() + minutes * 60_000;
 const db = sql();
+// --set=priority: only the demo's priority people (posts-lib priorityIds).
+const only = process.argv.includes('--set=priority') ? await priorityIds() : null;
 const log = (...a: unknown[]) => console.log(new Date().toISOString().slice(11, 19), ...a);
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const STAN = ['https://luma.com/hackaistan', 'https://soon-hackathon.devpost.com', 'https://soon-hackathon-f26.devpost.com', 'https://hackai-to.devpost.com', 'https://hackai-toronto.devpost.com'];
@@ -22,7 +24,7 @@ const rows = await db<{ id: string; u: string }[]>`
     stan as (select distinct e.src_id as id from edges e join events ev on ev.id = e.dst_id where rtrim(ev.url, '/') = any(${STAN}) and e.src_kind = 'person' and not e.hidden),
     n as (select src_id as id, count(*) as k from edges where src_kind = 'person' and dst_kind = 'event' and not hidden group by src_id)
   select p.id, ${db.unsafe(field)} as u from people p left join n on n.id = p.id
-  where not p.hidden and ${db.unsafe(field)} is not null and not (p.profiles_read ? ${source})
+  where not p.hidden and (${only}::uuid[] is null or p.id = any(${only}::uuid[])) and ${db.unsafe(field)} is not null and not (p.profiles_read ? ${source})
   order by (p.id in (select id from jacob)) desc, (p.id in (select id from stan)) desc, coalesce(n.k, 0) desc, p.created_at
   limit ${limit}`;
 log(`${rows.length} ${source} profiles to read`);

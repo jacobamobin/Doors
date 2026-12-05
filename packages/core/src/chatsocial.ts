@@ -27,10 +27,12 @@ async function resolveEvent(g: Graph, phrase: string): Promise<{ id: string; nam
 }
 
 /** One posts block per event (the posts block is per event), most posts first, at most three events. */
-function byEvent(posts: (EventPost & { eventId: string; eventName: string })[]): Block[] {
+function byEvent(posts: (EventPost & { eventId?: string; eventName?: string })[]): Block[] {
   const groups = new Map<string, { name: string; posts: EventPost[] }>();
+  // A person's own posts that are not about an event stay on their Posts strip; a posts block is per event.
   for (const p of posts) {
-    const g = groups.get(p.eventId) ?? { name: p.eventName, posts: [] };
+    if (!p.eventId) continue;
+    const g = groups.get(p.eventId) ?? { name: p.eventName ?? '', posts: [] };
     g.posts.push(p);
     groups.set(p.eventId, g);
   }

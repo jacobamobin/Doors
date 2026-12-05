@@ -16,7 +16,7 @@ for (const r of unkeyed) await db`update event_posts set post_key = ${postKey(r.
 
 // Visible posts first; the Stan events first; then posts we know least about; then the largest events.
 const rows = await db<PostRow[]>`select p.id, p.url, p.platform, p.author_handle, p.author_name, p.caption, p.posted_at, p.enrich_attempts
-  from event_posts p join events e on e.id = p.event_id left join events w on w.id = e.merged_into
+  from event_posts p left join events e on e.id = p.event_id left join events w on w.id = e.merged_into
   where p.enrich_status is null and p.enrich_attempts < 3 and (${platform} = '' or p.platform = ${platform})
   order by p.hidden, (coalesce(w.name, e.name) ~* '^(HackAI|Hack AI|SOON)') desc,
     (coalesce(w.id, e.id) in (select ed.dst_id from edges ed join people pe on pe.id = ed.src_id where lower(pe.devpost) = 'jacobamobin' and ed.kind = 'attended')) desc, (p.author_handle is null) desc, coalesce(w.attendee_count, e.attendee_count, 0) desc, p.created_at limit ${limit}`;

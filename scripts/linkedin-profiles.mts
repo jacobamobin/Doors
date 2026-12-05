@@ -5,12 +5,14 @@
 // Contact details in that answer are never read or stored. Order: Jacob Mobin's graph, the Stan events, judges of Toronto hackathons, then by number of
 // events. Stops at --max (default 1200) profiles read in total, the approved budget.
 import { parseLinkedInMarkdown, sql } from '../packages/core/src/index';
-import { BudgetSpent, creditsUsed, FIRECRAWL_CAP, Semaphore } from './posts-lib.mts';
+import { BudgetSpent, creditsUsed, FIRECRAWL_CAP, priorityIds, Semaphore } from './posts-lib.mts';
 
 const arg = (k: string, d: string) => process.argv.find((a) => a.startsWith(`--${k}=`))?.split('=')[1] ?? d;
 const max = Number(arg('max', '1200')), limit = Number(arg('limit', '60')), deadline = Date.now() + Number(arg('minutes', '8')) * 60_000;
-export const LINKEDIN_CAP = Number(process.env.SOCIAL_LINKEDIN_CAP ?? 6000);
+export const LINKEDIN_CAP = Number(process.env.SOCIAL_LINKEDIN_CAP ?? 12000);
 const db = sql();
+// --set=priority: only the demo's priority people (posts-lib priorityIds).
+const only = process.argv.includes('--set=priority') ? await priorityIds() : null;
 const log = (...a: unknown[]) => console.log(new Date().toISOString().slice(11, 19), ...a);
 const STAN = ['https://luma.com/hackaistan', 'https://soon-hackathon.devpost.com', 'https://soon-hackathon-f26.devpost.com', 'https://hackai-to.devpost.com', 'https://hackai-toronto.devpost.com'];
 
@@ -22,7 +24,7 @@ const rows = await db<{ id: string; slug: string }[]>`
       and not ed.hidden and ev.kind = 'hackathon' and ev.lat between 43.3 and 44.2 and ev.lng between -80.1 and -78.7),
     n as (select src_id as id, count(*) as k from edges where src_kind = 'person' and dst_kind = 'event' and not hidden group by src_id)
   select p.id, p.linkedin as slug from people p left join n on n.id = p.id
-  where not p.hidden and p.linkedin is not null and not (p.profiles_read ? 'linkedin')
+  where not p.hidden and (${only}::uuid[] is null or p.id = any(${only}::uuid[])) and p.linkedin is not null and not (p.profiles_read ? 'linkedin')
   order by (p.id in (select id from jacob)) desc, (p.id in (select id from stan)) desc, (p.id in (select id from judges)) desc, coalesce(n.k, 0) desc limit ${limit}`;
 const [{ done }] = await db`select count(*)::int as done from people where profiles_read ? 'linkedin'`;
 if (done >= max) { log(`${done} profiles read, the approved ${max} is reached`); await db.end(); process.exit(0); }
