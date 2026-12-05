@@ -91,7 +91,7 @@ export function Candidates() {
           {!cands &&
             [0, 1, 2].map((i) => (
               <div key={i} className="cand glass skelcard" style={{ animationDelay: `${i * 70}ms` }}>
-                <div className="skel" style={{ width: 52, height: 52, borderRadius: 26 }} />
+                <div className="skel" style={{ width: 52, height: 52, borderRadius: '50%' }} />
                 <div className="skel" style={{ width: 120, height: 14, marginTop: 14 }} />
                 <div className="skel" style={{ width: 160, height: 11, marginTop: 6 }} />
                 <div className="skel" style={{ width: 90, height: 11, marginTop: 12 }} />
