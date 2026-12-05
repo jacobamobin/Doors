@@ -2,7 +2,9 @@
  * Connection arcs: quadratic curves lifted off the ground in 3D, projected each frame into one SVG
  * overlay (crisp, cheap, and hoverable for their evidence). Each draws itself in over ~400 ms.
  */
-import type { Vector3 } from 'three/webgpu';
+import type { Color, Vector3 } from 'three/webgpu';
+import type { NodeRef } from '@rooms/core';
+import type { FlowIn } from './flow';
 
 export interface ArcSpec {
   key: string;
@@ -11,7 +13,12 @@ export interface ArcSpec {
   strength: 'strong' | 'weak' | 'path' | 'confirmed' | 'dashed' | 'net';
   evidence: string;
   sourceUrl: string;
+  /** the two ends, for the flowing light's colours */
+  ends?: [NodeRef, NodeRef];
 }
+
+/** how bright and thick a tie's flowing light runs */
+const POWER: Record<ArcSpec['strength'], number> = { confirmed: 1, strong: 0.9, path: 0.6, dashed: 0.45, weak: 0.3, net: 0 };
 
 interface Live {
   spec: ArcSpec;
@@ -23,6 +30,7 @@ interface Live {
   halo: SVGPathElement | null;
   born: number;
   dying: number | null;
+  seed: number;
 }
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -35,8 +43,11 @@ export class Arcs {
   private tip: HTMLDivElement;
   private tipKey: string | null = null;
   private off: () => void;
+  /** this frame's flowing lights (when a GPU flow layer draws them, the SVG beads are not made) */
+  readonly flows: FlowIn[] = [];
+  private seq = 0;
 
-  constructor(private svg: SVGSVGElement, host: HTMLElement) {
+  constructor(private svg: SVGSVGElement, host: HTMLElement, private tint?: (n: NodeRef) => Color) {
     this.tip = document.createElement('div');
     this.tip.className = 'arc-tip';
     host.appendChild(this.tip);
@@ -85,7 +96,7 @@ export class Arcs {
       hit.addEventListener('pointerleave', () => this.hideTip());
       hit.addEventListener('click', () => { this.hideTip(); if (spec.sourceUrl) window.open(spec.sourceUrl, '_blank', 'noopener'); });
       let pulse: SVGPathElement | null = null, halo: SVGPathElement | null = null;
-      if (spec.strength !== 'weak' && spec.strength !== 'net') {
+      if (!this.tint && spec.strength !== 'weak' && spec.strength !== 'net') {
         pulse = document.createElementNS(NS, 'path');
         pulse.setAttribute('class', 'arc-pulse');
         pulse.setAttribute('pathLength', '1');
@@ -100,7 +111,7 @@ export class Arcs {
       if (pulse) this.svg.appendChild(pulse);
       this.svg.appendChild(hit);
       // stagger so a fan of arcs unfurls rather than popping at once
-      this.live.set(spec.key, { spec, el, hit, pulse, halo, born: now + Math.min(i, 24) * 0.018, dying: null });
+      this.live.set(spec.key, { spec, el, hit, pulse, halo, born: now + Math.min(i, 24) * 0.018, dying: null, seed: (this.seq++ * 0.618034) % 1 });
     });
   }
 
@@ -123,6 +134,7 @@ export class Arcs {
   }
 
   update(now: number, project: (v: Vector3) => { x: number; y: number; ok: boolean }) {
+    this.flows.length = 0;
     for (const [k, l] of this.live) {
       const a = l.spec.from(), b = l.spec.to();
       const t = Math.max(0, now - l.born);
@@ -149,6 +161,10 @@ export class Arcs {
       if (!ok) { l.el.setAttribute('d', ''); l.hit.setAttribute('d', ''); l.pulse?.setAttribute('d', ''); l.halo?.setAttribute('d', ''); continue; }
       l.el.setAttribute('d', d);
       l.hit.setAttribute('d', d);
+      const power = POWER[l.spec.strength];
+      if (this.tint && power > 0 && l.spec.ends && grow > 0.9) {
+        this.flows.push({ a, c: { x: cx, y: cy, z: cz }, b, ca: this.tint(l.spec.ends[0]), cb: this.tint(l.spec.ends[1]), power, alpha: fade, seed: l.seed });
+      }
       l.el.style.strokeDashoffset = String(1 - grow);
       l.el.style.opacity = String(fade);
       if (l.pulse) {
