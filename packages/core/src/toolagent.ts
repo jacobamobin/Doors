@@ -127,6 +127,8 @@ export async function runToolAgent(goal: string, context: string, env: AgentEnv,
     if (!calls.length) { summary = (msg.content ?? '').trim().slice(0, 200); break; }
     for (const c of calls) {
       if (steps >= maxSteps) { messages.push({ role: 'tool', tool_call_id: c.id, content: 'Step budget used up.' }); continue; }
+      // At the deadline nothing new starts: remaining tool calls are answered without running.
+      if (Date.now() > env.deadline) { messages.push({ role: 'tool', tool_call_id: c.id, content: 'Time is up.' }); continue; }
       steps++;
       let args: Record<string, string> = {};
       try { args = JSON.parse(c.function.arguments || '{}'); } catch { /* bad args */ }
