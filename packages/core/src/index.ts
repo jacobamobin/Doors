@@ -33,4 +33,5 @@ export * from './chatsocial';
 export * from './profiles';
 export * from './companies';
 export * from './companydb';
+export * from './niche';
 export * from './poidb';

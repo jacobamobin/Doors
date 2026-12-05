@@ -13,15 +13,15 @@ export interface CompanyPin {
 /** Companies for the map: only placed ones, those with linked people first. knownCount needs a session. */
 export async function listCompanies(o: { bbox?: string; q?: string; limit?: number; sessionId?: string }): Promise<CompanyPin[]> {
   const bb = (o.bbox ?? '').split(',').map(Number);
-  const box = bb.length === 4 && bb.every(Number.isFinite) ? { w: bb[0], s: bb[1], e: bb[2], n: bb[3] } : null;
+  const box = bb.length === 4 && bb.every(Number.isFinite) ? { w: bb[0], s: bb[1], e: bb[2], n: bb[3] } : { w: -180, s: -90, e: 180, n: 90 };
   const q = (o.q ?? '').trim().toLowerCase().slice(0, 60);
   const limit = Math.min(Math.max(o.limit ?? 400, 1), 1000);
   const db = sql();
   const rows = await db`select c.id, c.name, c.lat, c.lng, c.area, c.tags, c.employee_count, c.url, c.logo_url,
       coalesce((select array_agg(distinct e.name) from company_sponsors s join events e on e.id = s.event_id where s.company_id = c.id), '{}') as sponsor_of
     from companies c where not c.hidden and c.lat is not null
-      ${box ? db`and c.lat between ${box.s} and ${box.n} and c.lng between ${box.w} and ${box.e}` : db``}
-      ${q ? db`and (c.norm_name like ${'%' + normCompany(q) + '%'} or lower(c.name) like ${'%' + q + '%'})` : db``}
+      and c.lat between ${box.s}::float8 and ${box.n}::float8 and c.lng between ${box.w}::float8 and ${box.e}::float8
+      and (${q}::text = '' or c.norm_name like ${'%' + normCompany(q) + '%'} or lower(c.name) like ${'%' + q + '%'})
     order by c.employee_count desc, (select count(*) from company_sponsors s where s.company_id = c.id) desc, c.name limit ${limit}`;
   let knownBy = new Map<string, number>();
   if (o.sessionId && rows.length) {
@@ -50,7 +50,7 @@ export async function findCompany(name: string): Promise<{ id: string; name: str
   return r ? { id: r.id as string, name: r.name as string } : null;
 }
 
-const tieStrength = (why: string) => (/^Built\b/.test(why) ? 3 : /^Both at|Registered|confirm/i.test(why) ? 2 : 1);
+export const tieStrength = (why: string) => (/^Built\b/.test(why) ? 3 : /^Both at|Registered|confirm/i.test(why) ? 2 : 1);
 
 /**
  * Door for a company, same shape as a place or event door. Known: people who work there and whom the asker knows (teammate first).

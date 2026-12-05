@@ -20,7 +20,7 @@ export async function rebuildPoiCells() {
   await db`delete from poi_cells`;
   for (const [level, size] of LEVELS.entries())
     await db`insert into poi_cells (level, cx, cy, grp, n, lat, lng)
-      select ${level}, floor(lng / ${size})::int, floor(lat / ${size})::int, grp, count(*)::int, avg(lat), avg(lng) from places_poi where not hidden group by 1, 2, 3, 4`;
+      select ${level}::int, floor(lng / ${size}::float8)::int, floor(lat / ${size}::float8)::int, grp, count(*)::int, avg(lat), avg(lng) from places_poi where not hidden group by 1, 2, 3, 4`;
 }
 
 export async function listPois(o: { bbox?: string; zoom?: number; category?: string; limit?: number }): Promise<PoiResponse> {
@@ -32,7 +32,7 @@ export async function listPois(o: { bbox?: string; zoom?: number; category?: str
   if (level !== null) {
     const size = LEVELS[level];
     const rows = await db`select grp, cx, cy, n, lat, lng from poi_cells where level = ${level} and cy between ${Math.floor(box.s / size)} and ${Math.floor(box.n / size)} and cx between ${Math.floor(box.w / size)} and ${Math.floor(box.e / size)}
-      ${groups.length ? db`and grp = any(${groups}::text[])` : db``}`;
+      and (cardinality(${groups}::text[]) = 0 or grp = any(${groups}::text[]))`;
     const cells = new Map<string, PoiCluster & { w: number }>();
     for (const r of rows) {
       const k = `${r.cx}:${r.cy}`; const c = cells.get(k) ?? { lat: 0, lng: 0, n: 0, byGroup: {}, w: 0 };
@@ -41,10 +41,13 @@ export async function listPois(o: { bbox?: string; zoom?: number; category?: str
     return { mode: 'clusters', clusters: [...cells.values()].map(({ w, ...c }) => ({ ...c, lat: c.lat / w, lng: c.lng / w })), attribution: ATTRIBUTION };
   }
   const limit = Math.min(Math.max(o.limit ?? 400, 1), 400);
-  const rows = await db`select p.id, p.name, p.grp, p.category, p.lat, p.lng, p.address, p.website, p.company_id, p.confidence, p.source, p.rank_score,
-      coalesce(c.employee_count, 0) as people, exists (select 1 from company_sponsors s where s.company_id = p.company_id) as sponsor
-    from places_poi p left join companies c on c.id = p.company_id
-    where not p.hidden and p.lat between ${box.s} and ${box.n} and p.lng between ${box.w} and ${box.e} ${groups.length ? db`and p.grp = any(${groups}::text[])` : db``}
-    order by p.rank_score desc, p.confidence desc nulls last limit ${limit}`;
+  // Top rows by the spatial index first, then join the company data for just those rows.
+  const rows = await db`with top as (
+      select id, name, grp, category, lat, lng, address, website, company_id, confidence, source, rank_score from places_poi
+      where not hidden and point(lng, lat) <@ box(point(${box.w}::float8, ${box.s}::float8), point(${box.e}::float8, ${box.n}::float8))
+        and (cardinality(${groups}::text[]) = 0 or grp = any(${groups}::text[]))
+      order by rank_score desc, confidence desc nulls last limit ${limit})
+    select t.*, coalesce(c.employee_count, 0) as people, exists (select 1 from company_sponsors s where s.company_id = t.company_id) as sponsor
+    from top t left join companies c on c.id = t.company_id order by t.rank_score desc, t.confidence desc nulls last`;
   return { mode: 'points', total: rows.length, attribution: ATTRIBUTION, points: rows.map((r) => ({ id: r.id, name: r.name, group: r.grp, category: r.category, lat: r.lat, lng: r.lng, address: r.address, website: r.website, companyId: r.company_id, peopleCount: r.people, sponsor: r.sponsor, confidence: r.confidence, source: r.source })) };
 }

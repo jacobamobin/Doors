@@ -1,4 +1,4 @@
-import { companyById, companyDoor, draftMessage, draftFacts, inGraph, loadGraph, momentsBetween, pickChannel, type Channel, type CompanyTier, type NodeRef, type Person } from '@rooms/core';
+import { companyById, companyDoor, NICHES, nicheFor, nicheSearch, draftMessage, draftFacts, inGraph, loadGraph, momentsBetween, pickChannel, type Channel, type CompanyTier, type NodeRef, type Person } from '@rooms/core';
 import { allow, bad, checkSession, UUID } from '../_guard';
 
 export const dynamic = 'force-dynamic';
@@ -14,7 +14,7 @@ const CHANNELS = ['imessage', 'instagram', 'x', 'gmail'];
 export async function POST(req: Request) {
   const b = (await req.json().catch(() => null)) as { sessionId?: string; toId?: string; aboutId?: string; target?: NodeRef; mode?: 'in' | 'hired'; channel?: Channel } | null;
   const t = b?.target;
-  if (!b || typeof b.toId !== 'string' || !UUID.test(b.toId) || !t || typeof t.id !== 'string' || !['person', 'event', 'place', 'company'].includes(t.kind)) return bad('sessionId, toId and target required');
+  if (!b || typeof b.toId !== 'string' || !UUID.test(b.toId) || !t || typeof t.id !== 'string' || !['person', 'event', 'place', 'company', 'niche'].includes(t.kind)) return bad('sessionId, toId and target required');
   if (b.channel !== undefined && !CHANNELS.includes(b.channel)) return bad('Unknown channel');
   if (b.aboutId !== undefined && b.aboutId !== null && (typeof b.aboutId !== 'string' || !UUID.test(b.aboutId))) return bad('Bad aboutId');
   const err = await checkSession(b.sessionId);
@@ -22,7 +22,7 @@ export async function POST(req: Request) {
   const g = await loadGraph(b.sessionId!).catch(() => null);
   if (!g) return bad('Temporarily unavailable', 503);
   const me = g.people[g.meId];
-  if (t.kind === 'company') return companyDraft(b as never, g, me, t.id);
+  if (t.kind === 'company' || t.kind === 'niche') return companyDraft(b as never, g, me, t.id, t.kind);
   const to = g.people[b.toId];
   if (!me || !to || !inGraph(g, t)) return bad('Unknown person or target', 404);
   // An intro asks the bridge about someone else: never fall back to a catch-up with the same person.
@@ -43,9 +43,11 @@ export async function POST(req: Request) {
 }
 
 type Body = { sessionId: string; toId: string; aboutId?: string; channel?: Channel };
-async function companyDraft(b: Body, g: Awaited<ReturnType<typeof loadGraph>>, me: Person | undefined, companyId: string) {
-  const co = await companyById(companyId);
-  const door = await companyDoor(b.sessionId, companyId).catch(() => null);
+async function companyDraft(b: Body, g: Awaited<ReturnType<typeof loadGraph>>, me: Person | undefined, companyId: string, kind: 'company' | 'niche') {
+  // A niche door has the same rows and tiers as a company door; its "company" is the topic label.
+  const niche = kind === 'niche' ? NICHES.find((n) => n.key === companyId) ?? nicheFor(companyId.replace(/-/g, ' ')) : null;
+  const co = kind === 'niche' ? (niche ? { name: niche.label } : null) : await companyById(companyId);
+  const door = kind === 'niche' ? (niche ? (await nicheSearch(b.sessionId, niche).catch(() => null))?.door ?? null : null) : await companyDoor(b.sessionId, companyId).catch(() => null);
   if (!me || !co || !door) return bad('Unknown person or target', 404);
   const all = [...door.known.map((r) => ({ r, k: 'known' as const })), ...door.oneHop.map((r) => ({ r, k: 'oneHop' as const })), ...door.outside.map((r) => ({ r, k: 'outside' as const }))];
   // The recipient either works at the company (known or outside), or is the bridge named by a one-hop row.
@@ -61,10 +63,10 @@ async function companyDraft(b: Body, g: Awaited<ReturnType<typeof loadGraph>>, m
   catch { facts = { meTo: { projects: [], events: [] }, toAbout: { projects: [], events: [] }, meAbout: { projects: [], events: [] } }; }
   const tier: CompanyTier = hop ? 'oneHop' : direct!.k === 'known' ? (facts.meTo.projects.length ? 'teammate' : 'acquaintance') : 'outside';
   const stated = (hop ?? direct!.r).evidence.at(-1)?.text ?? '';
-  const fact = tier === 'outside' && stated ? `I saw on your public profile that you are ${/^[aeiou]/i.test(stated) ? 'an' : 'a'} ${stated}` : null;
+  const fact = tier === 'outside' && stated ? (kind === 'niche' ? `I saw that you built ${stated}` : `I saw on your public profile that you are ${/^[aeiou]/i.test(stated) ? 'an' : 'a'} ${stated}`) : null;
   const evidence = (hop ?? direct!.r).evidence.map((e) => e.text).slice(0, 5);
   try {
-    const d = await draftMessage({ me, to, about, target: { kind: 'company', id: companyId }, targetName: co.name, evidence, channel: b.channel ?? pickChannel(to, 'hired'), facts, company: { tier, fact } });
+    const d = await draftMessage({ me, to, about, target: { kind, id: companyId }, targetName: co.name, evidence, channel: b.channel ?? pickChannel(to, 'hired'), facts, company: { tier, fact } });
     return Response.json({ ...d, tier, label: 'Draft — not sent' });
   } catch (e) {
     console.error('draft failed', String(e));
