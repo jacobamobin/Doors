@@ -7,7 +7,8 @@ import { buildDoorResponse, bestSource, inGraph, type Answer, type Block, type S
 import { sql } from './sql';
 import { loadGraph, projectsOf, HERE_NOW } from './db';
 import { eventDetails, hackathonsOfPerson, techUsers, topJudges } from './hackq';
-import { routeOf, INTRO_RE, CONNECT_RE, DOOR_RE, TEAM_RE, COMING_UP_RE, BUILT_MOST_RE } from './route';
+import { companyById, companyDoor, findCompany } from './companydb';
+import { routeOf, JOB_RE, INTRO_RE, CONNECT_RE, DOOR_RE, TEAM_RE, COMING_UP_RE, BUILT_MOST_RE } from './route';
 import { parseCityQuestion, torontoDate, torontoDateTime, upcomingOnly } from './cityq';
 import { findEventsByWords, listAttendees, listCityEvents, listPosts } from './citydb';
 import { draftMessage, draftFacts, momentsBetween, pickChannel, type Channel, type Draft } from './draft';
@@ -272,6 +273,22 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   }
 
   // "Who can get me into / hired at / to X": resolve X from the graph and answer with a door block, no model round trips.
+  // "Who can get me hired at <company>?" / "get me a job at <company>" / a company chip: the companies layer, no model.
+  const jobPhrase = (JOB_RE.exec(text)?.[1] ?? DOOR_RE.exec(text)?.[1] ?? '').trim();
+  const chipCompany = a.chips.length === 1 && a.chips[0].kind === 'company' ? a.chips[0] : null;
+  const phraseWords = jobPhrase.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !['the', 'a', 'an'].includes(w));
+  const inGraphPlace = phraseWords.length > 0 && Object.values(g.places).some((p) => phraseWords.every((w) => p.name.toLowerCase().includes(w)));
+  if (chipCompany || (jobPhrase && !inGraphPlace && !Object.values(g.events).some((e) => phraseWords.length > 0 && phraseWords.every((w) => e.name.toLowerCase().includes(w))))) {
+    const co = chipCompany ? await companyById(chipCompany.id).catch(() => null) : await findCompany(jobPhrase).catch(() => null);
+    const door = co ? await companyDoor(a.sessionId, co.id).catch(() => null) : null;
+    if (co && door) {
+      step({ tool: 'door', label: `Checking who can open ${co.name}`, nodes: [] });
+      const n = door.known.length + door.oneHop.length + door.outside.length;
+      const lead = n ? `${co.name}: ${door.known.length} ${door.known.length === 1 ? 'person' : 'people'} you know, ${door.oneHop.length} one hop away, ${door.outside.length} more there.` : `I have no one linked to ${co.name} yet.`;
+      const first1 = door.known[0] ?? door.oneHop[0] ?? door.outside[0];
+      emit('answer', { blocks: [{ type: 'text', text: lead }, { type: 'door', door }], followUps: first1 ? [`Draft a message to ${first1.viaPerson?.name ?? first1.person.name} about a job at ${co.name}`, "What's coming up?"] : ["What's coming up?"] } satisfies Answer); emit('done', {}); return;
+    }
+  }
   const doorQ = DOOR_RE.exec(text);
   if (doorQ || a.chips.length === 1 && /\b(who can|get me)\b/i.test(text)) {
     const phrase = (doorQ?.[1] ?? '').trim();

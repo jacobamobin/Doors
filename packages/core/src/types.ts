@@ -1,4 +1,4 @@
-export type NodeKind = 'person' | 'event' | 'place';
+export type NodeKind = 'person' | 'event' | 'place' | 'company';
 export type EdgeKind = 'attended' | 'teammate' | 'works_at' | 'hosted' | 'role_at';
 
 export interface NodeRef {

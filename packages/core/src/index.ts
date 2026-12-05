@@ -30,3 +30,6 @@ export * from './social';
 export * from './socialdb';
 export * from './chatsocial';
 export * from './profiles';
+export * from './companies';
+export * from './companydb';
+export * from './poidb';

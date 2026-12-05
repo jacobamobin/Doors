@@ -27,3 +27,16 @@ describe('list block', () => {
     expect(JSON.stringify(b)).not.toMatch(/REDACTED/);
   });
 });
+
+describe('job-at-a-company questions route to the door', () => {
+  test.each([
+    ['Get me a job at Shopify', 'door'],
+    ['get me a job at RBC.', 'door'],
+    ['Help me get an interview at Wealthsimple?', 'door'],
+    ['Find me an internship at Cohere', 'door'],
+  ])('%s', (q, r) => expect(routeOf(q)).toBe(r));
+  test('JOB_RE captures the company', async () => {
+    const { JOB_RE } = await import('./route');
+    expect(JOB_RE.exec('Get me a job at Shopify?')?.[1]).toBe('Shopify');
+  });
+});
