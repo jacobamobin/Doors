@@ -233,7 +233,7 @@ export async function startSessionForDevpost(name: string, devpost: string, test
  * The client's location signal for a session. With coordinates: store them and check presence now. With null (location turned off):
  * forget the coordinates and hide this person's "You're here now" edges so nothing says they are somewhere.
  */
-export async function setSessionLocation(sessionId: string, lat: number | null, lng: number | null): Promise<{ passes: { personId: string; fresh: boolean }[] } | false> {
+export async function setSessionLocation(sessionId: string, lat: number | null, lng: number | null, opts: { testToken?: boolean } = {}): Promise<{ passes: { personId: string; fresh: boolean }[] } | false> {
   const s = await getSession(sessionId);
   if (!s) return false;
   let passes: { personId: string; fresh: boolean }[] = [];
@@ -244,7 +244,7 @@ export async function setSessionLocation(sessionId: string, lat: number | null, 
     if (on) await markPresence(sessionId, s.person_id as string, lat, lng, !!s.test).catch((e) => console.error('presence failed', String(e)));
     else await db`update edges set hidden = true where src_id = ${s.person_id} and evidence = ${HERE_NOW} and not hidden`;
     // StreetPass rides on the location call: a ping is recorded and matched only while the person has it on (recordPing checks).
-    if (on) passes = await recordPing(sessionId, lat, lng).catch((e) => { console.error('streetpass ping failed', String(e)); return []; });
+    if (on) passes = await recordPing(sessionId, lat, lng, opts).catch((e) => { console.error('streetpass ping failed', String(e)); return []; });
     forgetGraphs();
   }
   return { passes };

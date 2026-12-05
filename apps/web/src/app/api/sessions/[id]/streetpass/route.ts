@@ -1,21 +1,22 @@
 import { forgetStreetPass, setStreetPass, streetPassState } from '@rooms/core';
-import { allow, bad, checkSession } from '../../../_guard';
+import { allow, bad, checkSession, isDemo } from '../../../_guard';
 
 export const dynamic = 'force-dynamic';
 
 /**
  * StreetPass for this session's person (opt-in, off by default).
  * GET               -> { enabled, since, encounters: [{ personId, name, photoUrl, role, eventId, eventName, placeId, placeName, lat, lng,
- *                        firstAt, lastAt, minutes, count, strength: 'brief' | 'talked' | 'hung out', demo }] }   newest first
+ *                        firstAt, lastAt, minutes, count, strength: 'brief' | 'talked' | 'hung out', demo }] }   newest first; real passes only,
+ *                        sample ones (demo: true) only with ?demo=1 and when there is no real one
  * POST { enabled }  -> { ok: true, enabled }   on needs location on (400 "Turn location on first"); off stops recording and drops pings
  * DELETE            -> { ok: true, deleted }   "Forget my passes": deletes every encounter and ping of this person, and turns it off
  */
-export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const err = await checkSession(id);
   if (err) return err;
   try {
-    return Response.json(await streetPassState(id));
+    return Response.json(await streetPassState(id, isDemo(req)));
   } catch (e) {
     console.error('streetpass failed', String(e));
     return bad('Temporarily unavailable', 503);

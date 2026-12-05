@@ -148,9 +148,10 @@ async function chat(env: AgentEnv, messages: Msg[], maxTokens = 600): Promise<Ms
     throw new GpuBusy(`HTTP ${res.status}`);
   }
   if (!res.ok) { release(); throw new Error(`HTTP ${res.status}`); }
-  const j = (await res.json().catch(() => null)) as { usage?: { prompt_tokens?: number; completion_tokens?: number }; choices?: { message?: Msg }[] } | null;
+  const j = (await res.json().catch(() => null)) as { model?: string; usage?: { prompt_tokens?: number; completion_tokens?: number }; choices?: { message?: Msg }[] } | null;
   release();
   lim.ok(Date.now() - t0);
+  if (j?.model) gpuStats.model = j.model;
   gpuStats.calls++; gpuStats.promptTokens += j?.usage?.prompt_tokens ?? 0; gpuStats.completionTokens += j?.usage?.completion_tokens ?? 0;
   env.tokens(j?.usage?.prompt_tokens ?? 0, j?.usage?.completion_tokens ?? 0);
   return { ...(j?.choices?.[0]?.message ?? { role: 'assistant', content: '' }), usage: { in: j?.usage?.prompt_tokens ?? 0, out: j?.usage?.completion_tokens ?? 0 } };

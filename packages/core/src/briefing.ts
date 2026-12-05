@@ -5,7 +5,7 @@ import { sessionSwarm, swarmLine, type Swarm } from './swarm';
 import { sessionReadiness } from './sessions';
 import { loadGraph, HERE_NOW } from './db';
 import { computeDoor, knows } from './graph';
-import { listPasses, type PassOut } from './streetpass';
+import { passesFor, type PassOut } from './streetpass';
 import { listCityEvents, type CityEvent } from './citydb';
 import { torontoDate, torontoDateTime } from './cityq';
 import type { Block } from './blocks';
@@ -223,7 +223,8 @@ export interface BriefingDeps {
   /** The session's swarm: ready/settled and the totals the stats line is written from (one source for both). */
   swarm(sessionId: string): Promise<Swarm>;
   graph(sessionId: string, fresh: boolean): Promise<Graph>;
-  passes(personId: string): Promise<PassOut[]>;
+  /** Real passes; sample ones only when demo is true and there are no real ones. */
+  passes(personId: string, demo?: boolean): Promise<PassOut[]>;
   companies(personIds: string[]): Promise<CompanyRow[]>;
   now(): number;
 }
@@ -231,17 +232,17 @@ const DEFAULT_DEPS: BriefingDeps = {
   ready: (id) => sessionReadiness(id).then((r) => r.ready),
   swarm: (id) => sessionSwarm(id),
   graph: (id, fresh) => loadGraph(id, { fresh }),
-  passes: (pid) => listPasses(pid, { demo: true }),
+  passes: (pid, demo) => passesFor(pid, !!demo),
   companies: companyRowsOf,
   now: () => Date.now(),
 };
 
-export async function computeBriefing(g: Graph, now = Date.now(), stats: string | null = null, deps: Pick<BriefingDeps, 'passes' | 'companies'> = DEFAULT_DEPS, settled = false): Promise<Briefing> {
+export async function computeBriefing(g: Graph, now = Date.now(), stats: string | null = null, deps: Pick<BriefingDeps, 'passes' | 'companies'> = DEFAULT_DEPS, settled = false, demo = false): Promise<Briefing> {
   const nd = nowDoor(g, now);
   const skip = nd ? nd.ref.id : null;
   const venue = skip ? g.places[g.events[skip]?.placeId ?? '']?.name : undefined;
   const [passes, co] = await Promise.all([
-    g.meId ? deps.passes(g.meId).catch(() => [] as PassOut[]) : Promise.resolve([] as PassOut[]),
+    g.meId ? deps.passes(g.meId, demo).catch(() => [] as PassOut[]) : Promise.resolve([] as PassOut[]),
     companyDoor(g, venue ? [venue] : [], deps.companies).catch(() => null),
   ]);
   const doors = rankDoors([nd, introDoor(g), hackathonDoor(g, now, skip), passDoor(g, passes, now), co, upcomingDoor(g, now, skip)].filter((d): d is Door => !!d));
@@ -256,25 +257,26 @@ export async function computeBriefing(g: Graph, now = Date.now(), stats: string 
 const cache = new Map<string, { key: string; p: Promise<Briefing>; v?: Briefing }>();
 const swarmKey = (s: Swarm) => [s.settled ? 'settled' : 'building', s.totals.agents, s.totals.done + s.totals.cached + s.totals.failed, s.totals.people, s.totals.events].join('|');
 
-export async function briefingFor(sessionId: string, deps: BriefingDeps = DEFAULT_DEPS): Promise<Briefing | BriefingNotReady> {
+export async function briefingFor(sessionId: string, deps: BriefingDeps = DEFAULT_DEPS, demo = false): Promise<Briefing | BriefingNotReady> {
   if (!(await deps.ready(sessionId))) return { ready: false, settled: false };
   const sw = await deps.swarm(sessionId);
   if (!sw.ready) return { ready: false, settled: false };
   const key = swarmKey(sw);
-  const c = cache.get(sessionId);
+  const ck = demo ? `${sessionId}|demo` : sessionId;
+  const c = cache.get(ck);
   if (c && c.key === key) return c.p;
   const entry: { key: string; p: Promise<Briefing>; v?: Briefing } = {
     key,
     // A new swarm state means the graph grew: read it fresh, never from the few-second graph cache, which may predate ready.
-    p: deps.graph(sessionId, true).then((g) => computeBriefing(g, deps.now(), swarmLine(sw.totals), deps, sw.settled)),
+    p: deps.graph(sessionId, true).then((g) => computeBriefing(g, deps.now(), swarmLine(sw.totals), deps, sw.settled, demo)),
   };
-  entry.p.then((v) => { entry.v = v; }, () => { if (cache.get(sessionId) === entry) cache.delete(sessionId); });
-  cache.set(sessionId, entry);
+  entry.p.then((v) => { entry.v = v; }, () => { if (cache.get(ck) === entry) cache.delete(ck); });
+  cache.set(ck, entry);
   if (cache.size > 500) cache.delete(cache.keys().next().value!);
   return entry.p;
 }
 /** The latest briefing computed for a ready session, if any (never waits). */
-export const cachedBriefing = (sessionId: string): Briefing | null => cache.get(sessionId)?.v ?? null;
+export const cachedBriefing = (sessionId: string, demo = false): Briefing | null => cache.get(demo ? `${sessionId}|demo` : sessionId)?.v ?? null;
 
 /** Chips for the end of an answer: the next door (not the one just asked about), phrased as actions. */
 export function nextDoorChips(b: Briefing | null, question: string, blocks: Block[]): Block | null {
