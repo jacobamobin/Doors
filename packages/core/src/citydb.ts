@@ -12,7 +12,7 @@ export interface CityEvent {
   /** Cover image from the Luma listing, when it gave one. */
   coverUrl?: string | null;
   id: string; name: string; startsAt: string | null; endsAt: string | null; lat: number | null; lng: number | null; placeName: string | null; url: string;
-  source: 'luma' | 'devpost'; hosts: { name: string; url: string | null }[]; attendeeCount: number | null; tags: string[]; postCount: number; mine: boolean;
+  source: 'luma' | 'devpost'; /** Where we found it: luma, devpost, mlh, eventbrite, meetup. */ origin?: string; hosts: { name: string; url: string | null }[]; attendeeCount: number | null; tags: string[]; postCount: number; mine: boolean;
   /** The listing gave only a date. Show "all day", never 12:00 a.m. */
   allDay?: boolean;
   /** Null for Toronto and its suburbs, else "Waterloo region", "Hamilton" or "outside Toronto". Lists show it when it is set. */
@@ -27,7 +27,7 @@ export interface CityEvent {
 }
 
 /** Stores one public listing as a plain event row marked city = true. No session is touched and no job is queued. */
-export async function upsertCityEvent(l: LumaListing & { tags: string[]; kind: string; source?: 'luma' | 'devpost' }, placeCache: Map<string, string>): Promise<string> {
+export async function upsertCityEvent(l: LumaListing & { tags: string[]; kind: string; source?: string }, placeCache: Map<string, string>): Promise<string> {
   const db = sql();
   l = { ...l, url: normEventUrl(l.url) };
   let placeId: string | null = null;
@@ -113,7 +113,7 @@ export async function listCityEvents(o: { from?: string; to?: string; q?: string
     return {
     ...(allDay ? { allDay: true } : {}), area: areaOf(r.lat, r.lng), ...(r.project_count ? { projectCount: r.project_count } : {}), ...(r.judge_count ? { judgeCount: r.judge_count } : {}), hackathon: isHackathon(r.name, r.source), mineLabel: isMine ? (now > end ? 'You were there' : now >= Date.parse(st) ? "On now · you're registered" : "You're registered") : null,
     id: r.id, name: r.name, startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null, endsAt: r.ends_at ? new Date(r.ends_at).toISOString() : null,
-    lat: r.lat, lng: r.lng, placeName: r.place_name, url: r.url, source: (r.source === 'devpost' ? 'devpost' : 'luma') as 'luma' | 'devpost',
+    lat: r.lat, lng: r.lng, placeName: r.place_name, url: r.url, source: (r.source === 'devpost' ? 'devpost' : 'luma') as 'luma' | 'devpost', origin: r.source ?? 'luma',
     hosts: r.hosts ?? [], attendeeCount: r.attendee_count, tags: r.tags ?? [], postCount: r.post_count ?? 0, coverUrl: r.cover_url ?? null, mine: isMine,
   }; });
 }

@@ -45,7 +45,10 @@ async function paged(base: string, origin: string, stop: (l: LumaListing) => boo
 }
 
 // 1. Upcoming events around Toronto and Waterloo (the discover geo feed is chronological).
-for (const [label, c] of [['toronto', TORONTO], ['waterloo', WATERLOO]] as const)
+// Tiles over the GTA box (43.4..44.3 N, -80.0..-78.7 W): the feed is "near this point", so one request chain per tile.
+const TILES = [['toronto', TORONTO], ['waterloo', WATERLOO], ['mississauga', { lat: 43.59, lng: -79.64 }], ['brampton', { lat: 43.73, lng: -79.76 }], ['vaughan', { lat: 43.84, lng: -79.5 }], ['markham', { lat: 43.86, lng: -79.34 }],
+  ['oakville', { lat: 43.45, lng: -79.68 }], ['burlington', { lat: 43.33, lng: -79.8 }], ['hamilton', { lat: 43.26, lng: -79.87 }], ['oshawa', { lat: 43.9, lng: -78.86 }], ['newmarket', { lat: 44.06, lng: -79.46 }], ['scarborough', { lat: 43.77, lng: -79.23 }], ['guelph', { lat: 43.55, lng: -80.25 }]] as const;
+for (const [label, c] of TILES)
   await paged(`discover/get-paginated-events?latitude=${c.lat}&longitude=${c.lng}&pagination_limit=50`, `discover:${label}`, (l) => Date.parse(l.startsAt ?? '') > TO);
 console.log('upcoming feed:', all.size);
 
@@ -62,13 +65,22 @@ for (const s of SEEDS) {
 for (const l of all.values()) if (l.calendarId && l.lat != null && keepArea(l.lat, l.lng!, false) && classifyTech(l) === 'tech') calendars.set(l.calendarId, l.calendarName ?? l.calendarId);
 console.log(`calendars: ${calendars.size} (seed slugs resolved: ${seedHits}/${SEEDS.length})`);
 
-// 3. History and future of each calendar, until before the start date.
+// 3. History and future of each calendar, until before the start date. Round 2 and 3 read the calendars behind the GTA tech events found so far.
 let done = 0;
-await Promise.all([...calendars.keys()].map(async (id) => {
+const readCal = async (id: string) => {
   await paged(`calendar/get-items?calendar_api_id=${id}&period=past&pagination_limit=50`, `calendar:${id}`, (l) => Date.parse(l.startsAt ?? '') < FROM, 20);
   await paged(`calendar/get-items?calendar_api_id=${id}&period=future&pagination_limit=50`, `calendar:${id}`, (l) => Date.parse(l.startsAt ?? '') > TO, 10);
-  if (++done % 25 === 0) console.log(`  calendars read ${done}/${calendars.size}, events ${all.size}`);
-}));
+  if (++done % 25 === 0) console.log(`  calendars read ${done}, events ${all.size}`);
+};
+const readSet = new Set<string>();
+for (let round = 0; round < 3; round++) {
+  const todo = [...calendars.keys()].filter((id) => !readSet.has(id));
+  if (!todo.length) break;
+  todo.forEach((id) => readSet.add(id));
+  await Promise.all(todo.map(readCal));
+  for (const l of all.values()) if (l.calendarId && l.lat != null && keepArea(l.lat, l.lng!, false) && classifyTech(l) !== 'no' && !calendars.has(l.calendarId)) calendars.set(l.calendarId, l.calendarName ?? l.calendarId);
+  console.log(`round ${round + 1}: calendars ${calendars.size}, events ${all.size}`);
+}
 console.log('events found before filters:', all.size, 'requests:', stats.requests);
 
 if (process.argv.includes('--covers-only')) {
