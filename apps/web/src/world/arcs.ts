@@ -17,6 +17,8 @@ interface Live {
   spec: ArcSpec;
   el: SVGPathElement;
   hit: SVGPathElement;
+  /** a bright bead that travels along the arc, for the links that matter */
+  pulse: SVGPathElement | null;
   born: number;
   dying: number | null;
 }
@@ -53,10 +55,18 @@ export class Arcs {
       hit.addEventListener('pointermove', (e) => this.moveTip(e));
       hit.addEventListener('pointerleave', () => this.tip.classList.remove('on'));
       hit.addEventListener('click', () => spec.sourceUrl && window.open(spec.sourceUrl, '_blank', 'noopener'));
+      let pulse: SVGPathElement | null = null;
+      if (spec.strength !== 'weak') {
+        pulse = document.createElementNS(NS, 'path');
+        pulse.setAttribute('class', 'arc-pulse');
+        pulse.setAttribute('pathLength', '1');
+        pulse.style.animationDelay = `${-((i * 0.37) % 2.6).toFixed(2)}s`;
+      }
       this.svg.appendChild(el);
+      if (pulse) this.svg.appendChild(pulse);
       this.svg.appendChild(hit);
       // stagger so a fan of arcs unfurls rather than popping at once
-      this.live.set(spec.key, { spec, el, hit, born: now + Math.min(i, 24) * 0.018, dying: null });
+      this.live.set(spec.key, { spec, el, hit, pulse, born: now + Math.min(i, 24) * 0.018, dying: null });
     });
   }
 
@@ -85,7 +95,7 @@ export class Arcs {
       const grow = 1 - Math.exp(-t * 9) * (1 + t * 9);
       const fade = l.dying == null ? 1 : Math.max(0, 1 - (now - l.dying) / 0.25);
       if (fade <= 0 || !a || !b) {
-        if (fade <= 0) { l.el.remove(); l.hit.remove(); this.live.delete(k); }
+        if (fade <= 0) { l.el.remove(); l.hit.remove(); l.pulse?.remove(); this.live.delete(k); }
         continue;
       }
       const dx = b.x - a.x, dz = b.z - a.z;
@@ -101,11 +111,15 @@ export class Arcs {
         if (!p.ok) ok = false;
         d += (i ? 'L' : 'M') + p.x.toFixed(1) + ' ' + p.y.toFixed(1);
       }
-      if (!ok) { l.el.setAttribute('d', ''); l.hit.setAttribute('d', ''); continue; }
+      if (!ok) { l.el.setAttribute('d', ''); l.hit.setAttribute('d', ''); l.pulse?.setAttribute('d', ''); continue; }
       l.el.setAttribute('d', d);
       l.hit.setAttribute('d', d);
       l.el.style.strokeDashoffset = String(1 - grow);
       l.el.style.opacity = String(fade);
+      if (l.pulse) {
+        l.pulse.setAttribute('d', d);
+        l.pulse.style.opacity = String(grow > 0.97 ? fade : 0);
+      }
     }
   }
 

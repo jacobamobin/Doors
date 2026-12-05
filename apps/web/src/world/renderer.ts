@@ -11,7 +11,7 @@ import { connectionsOf, eventTime, homeEvent, knows, otherEnd, pathBetween, refK
 import { startDrag } from '@/ui/drag';
 import { loadArea, groundMask } from './area';
 import { buildCity, ripple, cityFade, ACCENT } from './buildings';
-import { buildGround, GROUND } from './ground';
+import { buildGround, GROUND, scan } from './ground';
 import { Atlas } from './atlas';
 import { PeopleLayer, type PersonSprite } from './people';
 import { Particles } from './particles';
@@ -405,6 +405,17 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (hl) {
       hl.edges.forEach((e) => specs.push({ key: `hl:${refKey(e.src)}>${refKey(e.dst)}:${e.confirmed ? 'c' : e.kind === 'role_at' ? 'd' : 'p'}`, from: () => posOf(e.src), to: () => posOf(e.dst), strength: e.confirmed ? 'confirmed' : e.kind === 'role_at' ? 'dashed' : 'path', evidence: e.evidence, sourceUrl: e.sourceUrl }));
     }
+    // while the world builds, links draw themselves in as they are found: me to each room I was in,
+    // and me to each person I built something with
+    if (s.phase === 'building' && !sel && !hl) {
+      const me: NodeRef = { kind: 'person', id: g.meId };
+      for (const e of g.edges) {
+        if (specs.length >= 48) break;
+        const mine = e.src.id === g.meId ? e.dst : e.dst.id === g.meId ? e.src : null;
+        if (!mine || !s.revealed.has(mine.id) || !(e.kind === 'attended' || e.kind === 'teammate')) continue;
+        specs.push({ key: `b:${refKey(mine)}`, from: () => posOf(me), to: () => posOf(mine), strength: e.kind === 'teammate' ? 'strong' : 'weak', evidence: e.evidence, sourceUrl: e.sourceUrl });
+      }
+    }
     arcs.set(specs, now);
   }
 
@@ -445,17 +456,35 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (phase === 'ready') flyHome();
   }
 
-  /** Frame everything on the map: centre on the located markers, leave room for the chrome. */
+  /**
+   * Fly so the points fill the screen between the side panels (`leftPx`/`rightPx` of chrome), with
+   * room for the top bar and the ask bar.
+   */
+  function frameXZ(pts: [number, number][], leftPx: number, rightPx: number, o: { heading?: number; tilt?: number; k?: number; minR?: number } = {}) {
+    let cx = 0, cz = 0;
+    for (const [x, z] of pts) { cx += x; cz += z; }
+    cx /= pts.length; cz /= pts.length;
+    let r = o.minR ?? 120;
+    for (const [x, z] of pts) r = Math.max(r, Math.hypot(x - cx, z - cz));
+    const cur = rig.current();
+    const heading = o.heading ?? cur.heading;
+    const tilt = o.tilt ?? Math.min(cur.tilt, 0.8);
+    const usableW = Math.max(0.35, (W - leftPx - rightPx - 60) / W);
+    const usableH = Math.max(0.5, (H - 190) / H);
+    const distance = Math.min(4200, Math.max(520, (r * 2.5) / Math.min(usableW * (W / H), usableH)));
+    const pxPerM = H / (2 * distance * Math.tan((camera.fov * Math.PI) / 360));
+    const off = (rightPx - leftPx) / 2 / pxPerM;
+    // the ask bar is taller than the top bar: nudge the subject up the screen (south of the target)
+    const up = 30 / pxPerM;
+    rig.fly({ target: new THREE.Vector3(cx + Math.cos(heading) * off + Math.sin(heading) * up, 0, cz - Math.sin(heading) * off + Math.cos(heading) * up), distance, tilt, heading }, o.k ?? 3.2);
+  }
+
+  /** Frame everything on the map: me and every marker that has risen, clear of the panels. */
   function flyHome() {
-    let n = 0, cx = 0, cz = 0;
     const pts: [number, number][] = [[0, 0]];
     for (const m of markers.values()) if (m.tr > 0) pts.push([m.spot.x, m.spot.z]);
-    for (const [x, z] of pts) { cx += x; cz += z; n++; }
-    cx /= n; cz /= n;
-    let r = 350;
-    for (const [x, z] of pts) r = Math.max(r, Math.hypot(x - cx, z - cz));
-    // the ask bar sits low, so aim a little south of the centroid to lift the subject
-    rig.fly({ target: new THREE.Vector3(cx, 0, cz + r * 0.12), distance: Math.min(3600, 650 + r * 2.1), tilt: 0.86, heading: 0.22 }, 3.2);
+    const building = rooms().phase === 'building';
+    frameXZ(pts, building ? 330 : 0, building ? 350 : 0, { heading: 0.22, tilt: 0.86, minR: 300 });
   }
 
   // a spark per page read, from me towards the thing it found (or a random bearing)
@@ -659,6 +688,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       }
     }
     youRing.scale.setScalar(30 + Math.sin(now * 1.8) * 2);
+    { const ph = rooms().phase; const want = ph === 'building' ? 1 : ph === 'candidates' ? 0.55 : 0; scan.value += (want - scan.value) * Math.min(1, dt * 1.5); }
     cityFade.value += ((rooms().view === 'network' ? 1 : 0) - cityFade.value) * Math.min(1, dt * 3);
     rig.update(dt);
   });
@@ -727,20 +757,11 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       }
     },
     frame(nodes, rightPx = 0) {
-      const pts = nodes.map(posOf).filter((p): p is THREE.Vector3 => !!p);
+      const pts = nodes.map(posOf).filter((p): p is THREE.Vector3 => !!p).map((p): [number, number] => [p.x, p.z]);
       if (!pts.length) return;
-      const c = pts.reduce((a, p) => a.add(p), new THREE.Vector3()).divideScalar(pts.length);
-      let r = 120;
-      for (const p of pts) r = Math.max(r, Math.hypot(p.x - c.x, p.z - c.z));
-      const cur = rig.current();
-      const tilt = Math.min(cur.tilt, 0.8);
-      const usable = Math.max(0.4, (W - rightPx - 40) / W);
-      const distance = Math.min(4200, Math.max(520, (r * 2.6) / usable));
-      const pxPerM = H / (2 * distance * Math.tan((camera.fov * Math.PI) / 360));
-      const off = rightPx / 2 / pxPerM;
-      const h = cur.heading;
-      const target = new THREE.Vector3(c.x + Math.cos(h) * off, 0, c.z - Math.sin(h) * off);
-      rig.fly({ target, distance, tilt }, 5);
+      // a selection card sits on the left
+      const left = rooms().selected ? 350 : 0;
+      frameXZ(pts, left, rightPx, { k: 5 });
     },
     pick,
     screenOf(n) {
