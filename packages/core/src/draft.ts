@@ -230,11 +230,11 @@ function template(a: DraftArgs, r: Roles): { subject: string | null; body: strin
   }
   const prof = profileSentences(a, r);
   let own = about ? sentence(sf, af!, facts.meAbout) : sentence(sf, rf, facts.meTo);
-  // The profile line already names the shared project: do not say it twice.
-  if (!about && prof.length && facts.meTo.projects.some((t) => prof[0].includes(t))) own = facts.meTo.events.length ? `${sf} and ${rf} were both at ${facts.meTo.events.join(' and ')}` : '';
-  const blurb = about
-    ? [...prof, own ? `${own}.` : '', askLine(r, true)].filter(Boolean).join(' ')
-    : [`${a.me.name} is reaching out to ${rf}.`, own ? `${own}.` : '', askLine(r, true)].filter(Boolean).join(' ');
+  // The blurb describes the sender for whoever it is forwarded to, strongest evidence first: the
+  // profile line (a project built with the recipient when there is one), then the shared history only
+  // when the profile has not already named it (a shared project beats being at the same events).
+  if (prof.length && [...facts.meTo.projects, ...facts.meAbout.projects].some((t) => prof[0].includes(t))) own = about && !facts.meAbout.projects.some((t) => prof[0].includes(t)) ? own : '';
+  const blurb = [...prof, own ? `${own}.` : '', askLine(r, true)].filter(Boolean).join(' ');
   return { subject, body, blurb };
 }
 

@@ -98,7 +98,8 @@ async function companyDraft(b: Body, g: Awaited<ReturnType<typeof loadGraph>>, m
   const about = hop ? hop.person : null;
   if (!to) return bad('Unknown person or target', 404);
   let facts: ReturnType<typeof draftFacts>;
-  try { facts = g.people[to.id] ? draftFacts(g, g.meId, to.id, about && g.people[about.id] ? about.id : null) : { meTo: { projects: [], events: [] }, toAbout: { projects: [], events: [] }, meAbout: { projects: [], events: [] } }; }
+  // Someone outside the graph shares nothing with the sender, but the blurb still describes the sender (draftFacts with no recipient).
+  try { facts = draftFacts(g, g.meId, g.people[to.id] ? to.id : '', about && g.people[about.id] ? about.id : null); }
   catch { facts = { meTo: { projects: [], events: [] }, toAbout: { projects: [], events: [] }, meAbout: { projects: [], events: [] } }; }
   const tier: CompanyTier = hop ? 'oneHop' : direct!.k === 'known' ? (facts.meTo.projects.length ? 'teammate' : 'acquaintance') : 'outside';
   const stated = (hop ?? direct!.r).evidence.at(-1)?.text ?? '';
