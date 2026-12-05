@@ -1,0 +1,214 @@
+'use client';
+/**
+ * The hackathon half of a city card: Overview (winners, prize tracks, sponsors), People (judges,
+ * builders, who signed up), Projects (winners first, paged) and Posts, from
+ * GET /api/events/:id/details. Only the panel under the tabs scrolls; the card's head stays put.
+ */
+import { useEffect, useMemo, useState } from 'react';
+import { useRooms } from '@/state/store';
+import { useCity, type CityEvent } from '@/state/city';
+import { world } from '@/world/instance';
+import { AttendeesSection } from './Attendees';
+import { PostsSection } from './Posts';
+
+export interface Details {
+  event: { id: string; name: string; url: string; startsAt: string; endsAt: string | null; allDay: boolean; placeName: string | null; lat: number | null; lng: number | null; registered: number | null; coverUrl: string | null };
+  sponsors: { name: string; tier: string | null; url: string | null }[];
+  judges: { personId: string | null; name: string; title: string | null }[];
+  tracks: { name: string; prize: string | null }[];
+  winners: { projectId: string; name: string; prize: string }[];
+  projects: Project[];
+  stats: { projects: number; people: number; registered: number | null };
+}
+export interface Project { id: string; name: string; tagline: string | null; url: string; builtWith: string[]; team: { personId: string; name: string }[]; prizes: string[] }
+
+const PAGE = 40;
+const cache = new Map<string, Details>();
+
+async function fetchDetails(id: string, offset = 0): Promise<Details> {
+  const res = await fetch(`/api/events/${encodeURIComponent(id)}/details?limit=${PAGE}&offset=${offset}`);
+  if (!res.ok) throw new Error(`details ${res.status}`);
+  return (await res.json()) as Details;
+}
+
+/** Does this city event have a hackathon's details to show? */
+export function hasDetails(e: CityEvent) {
+  return (e.projectCount ?? 0) > 0 || (e.judgeCount ?? 0) > 0;
+}
+
+/** A person from a hackathon: on the map if they are in your world, else ask about them. */
+function openPerson(p: { personId: string | null; name: string }) {
+  const s = useRooms.getState();
+  if (p.personId && s.graph?.people[p.personId]) {
+    const r = { kind: 'person' as const, id: p.personId };
+    useCity.getState().openEvent(null);
+    s.select(r);
+    world()?.flyTo(r);
+    return;
+  }
+  useCity.getState().openEvent(null);
+  s.ask(`Which hackathons has ${p.name} been to?`);
+}
+
+function PersonChip({ p, sub }: { p: { personId: string | null; name: string }; sub?: string | null }) {
+  const inGraph = useRooms((s) => !!p.personId && !!s.graph?.people[p.personId]);
+  return (
+    <button className={`hk-person ${inGraph ? 'in' : ''}`} onClick={() => openPerson(p)} title={inGraph ? 'Show on the map' : `Ask about ${p.name}`}>
+      <b>{p.name}</b>{sub && <small>{sub}</small>}
+    </button>
+  );
+}
+
+type Tab = 'overview' | 'people' | 'projects' | 'posts';
+
+export function HackathonSection({ e }: { e: CityEvent }) {
+  const [d, setD] = useState<Details | null>(() => cache.get(e.id) ?? null);
+  const [err, setErr] = useState(false);
+  const [tab, setTab] = useState<Tab>('overview');
+  const [openProject, setOpenProject] = useState<string | null>(null);
+  const [more, setMore] = useState<'idle' | 'busy'>('idle');
+  useEffect(() => {
+    setTab('overview'); setOpenProject(null); setErr(false);
+    const hit = cache.get(e.id);
+    setD(hit ?? null);
+    if (hit) return;
+    let live = true;
+    fetchDetails(e.id).then((r) => { cache.set(e.id, r); if (live) setD(r); }).catch(() => { if (live) setErr(true); });
+    return () => { live = false; };
+  }, [e.id]);
+
+  const loadMore = async () => {
+    if (!d || more === 'busy') return;
+    setMore('busy');
+    try {
+      const r = await fetchDetails(e.id, d.projects.length);
+      const next = { ...d, projects: [...d.projects, ...r.projects.filter((p) => !d.projects.some((q) => q.id === p.id))] };
+      cache.set(e.id, next);
+      setD(next);
+    } catch { /* the button stays for another try */ }
+    setMore('idle');
+  };
+
+  const builders = useMemo(() => {
+    if (!d) return [];
+    const seen = new Map<string, { personId: string; name: string; n: number }>();
+    for (const p of d.projects) for (const t of p.team) { const x = seen.get(t.personId) ?? { ...t, n: 0 }; x.n++; seen.set(t.personId, x); }
+    return [...seen.values()].sort((a, b) => b.n - a.n || a.name.localeCompare(b.name));
+  }, [d]);
+
+  const show = (id: string) => { setTab('projects'); setOpenProject(id); };
+  const tabs: [Tab, string, number | null][] = [
+    ['overview', 'Overview', null],
+    ['people', 'People', d ? d.stats.people || null : null],
+    ['projects', 'Projects', d ? d.stats.projects || null : e.projectCount ?? null],
+    ['posts', 'Posts', e.postCount || null],
+  ];
+
+  return (
+    <div className="hk">
+      <div className="hk-tabs" role="tablist">
+        {tabs.map(([t, label, n]) => (
+          <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>
+            {label}{n ? <small>{n.toLocaleString('en-CA')}</small> : null}
+          </button>
+        ))}
+      </div>
+      <div className="hk-panel" role="tabpanel">
+        {err && <div className="cal-empty">The hackathon details could not be loaded. <button className="lnk" onClick={() => { setErr(false); fetchDetails(e.id).then((r) => { cache.set(e.id, r); setD(r); }).catch(() => setErr(true)); }}>Try again</button></div>}
+        {!d && !err && tab !== 'posts' && (
+          <div className="hk-wait">{[70, 90, 55, 80].map((w, i) => <div key={i} className="skel" style={{ width: `${w}%` }} />)}</div>
+        )}
+        {d && tab === 'overview' && (
+          <>
+            <div className="hk-stats">
+              <span><b>{d.stats.projects.toLocaleString('en-CA')}</b> projects</span>
+              <span><b>{d.stats.people.toLocaleString('en-CA')}</b> builders</span>
+              {d.stats.registered != null && <span><b>{d.stats.registered.toLocaleString('en-CA')}</b> registered</span>}
+            </div>
+            {d.winners.length > 0 && (
+              <>
+                <div className="sect">Winners</div>
+                {d.winners.map((w) => (
+                  <button key={w.projectId + w.prize} className="hk-win" onClick={() => show(w.projectId)}>
+                    <span className="hk-trophy" aria-hidden>★</span><b>{w.name}</b><small>{w.prize}</small>
+                  </button>
+                ))}
+              </>
+            )}
+            {d.tracks.length > 0 && (
+              <>
+                <div className="sect">Prize tracks · {d.tracks.length}</div>
+                <div className="hk-tracks">{d.tracks.map((t) => <span key={t.name} className="tag" title={t.prize ?? undefined}>{t.name}</span>)}</div>
+              </>
+            )}
+            {d.sponsors.length > 0 && <Sponsors list={d.sponsors} />}
+            {!d.winners.length && !d.tracks.length && !d.sponsors.length && <div className="cal-empty">No winners, tracks or sponsors listed yet.</div>}
+          </>
+        )}
+        {d && tab === 'people' && (
+          <>
+            {d.judges.length > 0 && (
+              <>
+                <div className="sect">Judges · {d.judges.length}</div>
+                <div className="hk-people">{d.judges.map((j, i) => <PersonChip key={(j.personId ?? j.name) + i} p={j} sub={j.title} />)}</div>
+              </>
+            )}
+            {builders.length > 0 && (
+              <>
+                <div className="sect">Builders · {d.stats.people.toLocaleString('en-CA')}</div>
+                <div className="hk-people">{builders.slice(0, 60).map((b) => <PersonChip key={b.personId} p={b} sub={b.n > 1 ? `${b.n} projects` : null} />)}</div>
+              </>
+            )}
+            <AttendeesSection eventId={e.id} attendeeCount={e.attendeeCount} />
+          </>
+        )}
+        {d && tab === 'projects' && (
+          <>
+            {d.projects.map((p) => <ProjectRow key={p.id} p={p} open={openProject === p.id} onToggle={() => setOpenProject(openProject === p.id ? null : p.id)} />)}
+            {d.projects.length < d.stats.projects && (
+              <button className="lnk att-more" disabled={more === 'busy'} onClick={loadMore}>{more === 'busy' ? 'Loading…' : `Show more (${(d.stats.projects - d.projects.length).toLocaleString('en-CA')} left)`}</button>
+            )}
+            {!d.projects.length && <div className="cal-empty">No projects listed yet.</div>}
+          </>
+        )}
+        {tab === 'posts' && (e.postCount > 0 ? <PostsSection eventId={e.id} count={e.postCount} cover={e.coverUrl ?? null} /> : <div className="cal-empty">No posts found for this hackathon yet.</div>)}
+      </div>
+    </div>
+  );
+}
+
+function Sponsors({ list }: { list: Details['sponsors'] }) {
+  const tiers = new Map<string, Details['sponsors']>();
+  for (const s of list) { const k = s.tier ?? 'Sponsors'; (tiers.get(k) ?? tiers.set(k, []).get(k)!).push(s); }
+  return (
+    <>
+      <div className="sect">Sponsors · {list.length}</div>
+      {[...tiers.entries()].map(([tier, ss]) => (
+        <div key={tier} className="hk-tier">
+          {tiers.size > 1 && <small>{tier}</small>}
+          <div className="hk-tracks">{ss.map((s) => s.url ? <a key={s.name} className="tag" href={s.url} target="_blank" rel="noreferrer">{s.name}</a> : <span key={s.name} className="tag">{s.name}</span>)}</div>
+        </div>
+      ))}
+    </>
+  );
+}
+
+function ProjectRow({ p, open, onToggle }: { p: Project; open: boolean; onToggle: () => void }) {
+  const won = p.prizes.length > 0;
+  return (
+    <div className={`hk-proj ${won ? 'won' : ''} ${open ? 'open' : ''}`} ref={(el) => { if (el && open) el.scrollIntoView({ block: 'nearest' }); }}>
+      <button className="hk-proj-h" aria-expanded={open} onClick={onToggle}>
+        <b>{won && <span className="hk-trophy" aria-hidden>★ </span>}{p.name}</b>
+        {p.tagline && <small>{p.tagline}</small>}
+      </button>
+      {open && (
+        <div className="hk-proj-b">
+          {won && <div className="hk-prizes">{p.prizes.join(' · ')}</div>}
+          {p.team.length > 0 && <div className="hk-people">{p.team.map((t) => <PersonChip key={t.personId} p={t} />)}</div>}
+          {p.builtWith.length > 0 && <div className="hk-tracks">{p.builtWith.slice(0, 12).map((b) => <span key={b} className="tag">{b}</span>)}</div>}
+          <a className="hchip" href={p.url} target="_blank" rel="noreferrer">Open on Devpost<span className="ext">↗</span></a>
+        </div>
+      )}
+    </div>
+  );
+}
