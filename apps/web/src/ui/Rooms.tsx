@@ -13,7 +13,7 @@ import { ConnectionCard } from './ConnectionCard';
 import { AnswerPanel } from './AnswerPanel';
 import { HereNow } from './HereNow';
 import { world } from '@/world/instance';
-import { useCity } from '@/state/city';
+import { useCity, type CityLayerFilter } from '@/state/city';
 import { CityCard } from './CityCard';
 import { Calendar } from './Calendar';
 import { Lightbox } from './Posts';
@@ -109,6 +109,8 @@ function LocationToggle() {
   );
 }
 
+const FILTERS: [CityLayerFilter, string][] = [['hackathons', 'Hackathons'], ['tech', 'Tech'], ['all', 'All']];
+
 /** The city layer and calendar switches, at the end of the top bar. Both off unless asked for. */
 function CityToggles() {
   const on = useCity((s) => s.on);
@@ -117,6 +119,8 @@ function CityToggles() {
   const setOn = useCity((s) => s.setOn);
   const setCalendar = useCity((s) => s.setCalendar);
   const phase = useRooms((s) => s.phase);
+  const filter = useCity((s) => s.filter);
+  const setFilter = useCity((s) => s.setFilter);
   // `?city=1` on arrival: fetch once the world is up
   useEffect(() => { if (on && (phase === 'ready' || phase === 'building')) void useCity.getState().load(); }, [on, phase]);
   return (
@@ -125,6 +129,13 @@ function CityToggles() {
         <svg className="ic" viewBox="0 0 18 18" fill="none"><path d="M2.5 15.5h13M4 15.5V8l3-1.5v9M7 15.5V4.5L11 3v12.5M11 15.5V7l3.5 1.5v7" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" /></svg>
         Toronto{on && status === 'loading' ? <i className="spin" /> : null}
       </button>
+      {on && (
+        <div className="city-f" role="radiogroup" aria-label="Which events">
+          {FILTERS.map(([f, label]) => (
+            <button key={f} role="radio" aria-checked={filter === f} className={filter === f ? 'on' : ''} onClick={() => setFilter(f)}>{label}</button>
+          ))}
+        </div>
+      )}
       <button className={`tg ${cal ? 'on' : ''}`} aria-pressed={cal} onClick={() => setCalendar(!cal)} title="Calendar of Toronto events">
         <svg className="ic" viewBox="0 0 18 18" fill="none"><rect x="2.5" y="3.5" width="13" height="12" rx="2.5" stroke="currentColor" strokeWidth="1.4" /><path d="M2.5 7.5h13M6 2v3M12 2v3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
         Calendar

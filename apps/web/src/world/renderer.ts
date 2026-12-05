@@ -17,13 +17,14 @@ import { PeopleLayer, type PersonSprite } from './people';
 import { Particles } from './particles';
 import { Arcs, type ArcSpec } from './arcs';
 import { CameraRig } from './camera';
-import { arcSlot, dry, eventSpots, ringSlot, placeLatLng, setCityView, type Spot } from './layout';
-import { STAN_HQ, toLatLng, distanceM, type LatLng } from './projection';
+import { arcSlot, dry, eventSpots, GTA, ringSlot, placeLatLng, setCityView, type Spot } from './layout';
+import { STAN_HQ, toLatLng, toLocal, distanceM, type LatLng } from './projection';
 import { clearRenderer, setRenderer, startLoop } from './loop';
 import { clearWorld, setWorld, type WorldApi } from './instance';
 import { NetworkLayout } from './network';
 import { CityLayer } from './city';
-import { useCity, type CityEvent } from '@/state/city';
+import { GtaMap } from './gta';
+import { inLayer, useCity, type CityEvent } from '@/state/city';
 
 const EXTENT = 1600;
 const PERSON_Y = 18;
@@ -41,6 +42,8 @@ interface Marker {
   spot: Spot;
   group: THREE.Group;
   alpha: number; ta: number;
+  /** label strength: 1, or less while the city view stands far up */
+  lk: number;
   rise: number; vr: number; tr: number;
   /** measured label size, for overlap tests */
   lw?: number; lh?: number;
@@ -147,6 +150,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
 
   /* ---------- the city layer (opt-in): every Toronto tech event as a quiet bead ---------- */
   const cityLayer = new CityLayer(scene, dom.labels);
+  /** the GTA under the city view: lake, freeways, town names */
+  const gta = new GtaMap(scene, dom.labels, EXTENT * 0.95);
   cityLayer.onOpen = (e) => { useCity.getState().openEvent(e); api.flyToCity(e.id); };
   cityLayer.onHover = (k) => useCity.getState().hover(k);
   let cityDirty = true;
@@ -158,11 +163,11 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     // events already standing as your rooms keep their own pillar
     const skip = new Set<string>();
     if (s.graph) for (const e of Object.values(s.graph.events)) if (e.url) skip.add(e.url);
-    cityLayer.setEvents(c.events, origin, wet, skip);
+    cityLayer.setEvents(c.filter === 'all' ? c.events : c.events.filter((e) => inLayer(e, c.filter)), origin, wet, skip);
     cityLayer.setTime(s.timeCursor);
   }
   const unsubCity = useCity.subscribe((c, prev) => {
-    if (c.events !== prev.events) cityDirty = true;
+    if (c.events !== prev.events || c.filter !== prev.filter) cityDirty = true;
     if (c.hovered !== prev.hovered) cityLayer.hovered = c.hovered;
   });
 
@@ -222,7 +227,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     s.textContent = sub;
     label.append(b, s);
     dom.labels.appendChild(label);
-    return { id, kind, spot, group, alpha: 0, ta: 0, rise: 0, vr: 0, tr: 0, height: 80, label, opacity, sx: 0, sy: 0, topY: 0, onScreen: false, revealedAt: clock.now };
+    return { id, kind, spot, group, alpha: 0, ta: 0, lk: 1, rise: 0, vr: 0, tr: 0, height: 80, label, opacity, sx: 0, sy: 0, topY: 0, onScreen: false, revealedAt: clock.now };
   }
 
   /* ---------- people ---------- */
@@ -722,7 +727,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
    * Fly so every point lands inside the inset rectangle, solved by projecting with the real camera
    * model (perspective and tilt included) rather than a flat estimate.
    */
-  function fit(pts: THREE.Vector3[], ins: { l: number; t: number; r: number; b: number }, o: { heading?: number; tilt?: number; k?: number; minD?: number; maxD?: number } = {}) {
+  function fit(pts: THREE.Vector3[], ins: { l: number; t: number; r: number; b: number }, o: { heading?: number; tilt?: number; k?: number; minD?: number; maxD?: number; dur?: number } = {}) {
     if (!pts.length) return;
     const cur = rig.current();
     const heading = o.heading ?? cur.heading, tilt = o.tilt ?? Math.min(cur.tilt, 0.8);
@@ -757,7 +762,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       target.z += -Math.sin(heading) * dx + Math.cos(heading) * dy;
       d = Math.min(maxD, Math.max(minD, d * (0.15 + 0.85 * sc)));
     }
-    rig.fly({ target, distance: d, tilt, heading }, o.k ?? 3.2);
+    if (o.dur) rig.glide({ target, distance: d, tilt, heading }, o.dur);
+    else rig.fly({ target, distance: d, tilt, heading }, o.k ?? 3.2);
   }
 
   /** Home: me, my rooms (pillar tops and labels included) and the people standing round them. */
@@ -844,6 +850,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
    * Turning it off puts every room back exactly where it stood.
    */
   const homeSpots = new Map<string, Spot>();
+  /** the camera's shot when the city view opened: turning it off goes back there exactly */
+  let homeShot: ReturnType<typeof rig.current> | null = null;
   const homeAnchors = new Map<string, { x: number; z: number }>();
   function setView(on: boolean) {
     if (on === cityView) return;
@@ -852,6 +860,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     cityLayer.wide = on;
     const g = rooms().graph;
     if (on) {
+      gta.load(origin);
+      homeShot = rig.destination();
       homeSpots.clear(); homeAnchors.clear();
       for (const [id, m] of markers) homeSpots.set(id, m.spot);
       for (const [id, a] of anchorOf) homeAnchors.set(id, a);
@@ -870,15 +880,25 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     }
     cityDirty = true;
     layoutDirty = true;
-    if (on) frameCity(); else if (!netOn) flyHome();
+    if (on) frameCity();
+    else if (!netOn) {
+      // back to exactly where the camera stood before (or headed, if it was still landing)
+      if (homeShot && !rooms().selected && !rooms().answers.length) rig.glide(homeShot, 1.4);
+      else flyHome();
+      homeShot = null;
+    }
   }
   /** Hold the visible city: you, your rooms and every venue inside the city's reach. */
   function frameCity() {
     if (layoutDirty) relayout();
     if (cityDirty) syncCity();
-    const pts = [new THREE.Vector3(0, PERSON_Y, 0), ...cityLayer.framePoints()];
-    for (const m of markers.values()) if (m.ta >= 0.5 && m.kind === 'event') pts.push(new THREE.Vector3(m.spot.x, 0, m.spot.z));
-    fit(pts, insets(), { heading: HOME_HEADING, tilt: 0.72, k: 2.6, minD: 1800, maxD: 11000 });
+    // the whole GTA, north up: Burlington to Oshawa, the lake shore to Newmarket
+    const pts = [[GTA.s + 0.09, GTA.w + 0.12], [GTA.s + 0.09, GTA.e - 0.12], [GTA.n - 0.24, GTA.w + 0.12], [GTA.n - 0.24, GTA.e - 0.12]]
+      .map(([lat, lng]) => { const l = toLocal(origin, { lat, lng }); return new THREE.Vector3(l.x, 0, l.z); });
+    // one eased move of about a second and a half, then the camera holds still until the user acts
+    // the free area: under the top bar, above the ask bar, beside whatever panel is open
+    const ins = insets();
+    fit(pts, { ...ins, t: 84, b: 140 }, { heading: 0, tilt: 0.16, minD: 1800, maxD: 280000, dur: 1.4 });
   }
 
   function flyHome(dimmedToo = false, right = 0) {
@@ -971,14 +991,23 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   };
   const onDown = (e: PointerEvent) => {
     if (e.button !== 0) return;
+    // the city's own badges, labels and chips handle their clicks: the map must not also act on them
+    if ((e.target as Element | null)?.closest?.('.cl, .cl-n, .cl-edge')) { down = null; return; }
     const hit = pick(e.clientX, e.clientY);
     const cc = hit ? null : cityAt(e.clientX, e.clientY);
     down = { x: e.clientX, y: e.clientY, hit, id: e.pointerId, city: cc?.shown[0] ?? null };
+    if (cc) {
+      // a bead takes the press (no map pan starts under it) and answers at once
+      cityLayer.press(cc.key);
+      e.stopPropagation();
+      e.preventDefault();
+    }
     if (hit) {
       e.stopPropagation(); // the map controls never see a grab
       e.preventDefault();
     }
   };
+  let cityLeave = 0;
   const onMove = (e: PointerEvent) => {
     if (down?.hit && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) {
       const hit = down.hit;
@@ -990,11 +1019,15 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       return;
     }
     if (e.buttons) return;
+    if ((e.target as Element | null)?.closest?.('.cl, .cl-n, .cl-edge')) return; // they keep their own hover
     const hit = pick(e.clientX, e.clientY);
     const cc = hit ? null : cityAt(e.clientX, e.clientY);
     host.style.cursor = hit ? 'grab' : cc ? 'pointer' : '';
     rooms().hover(hit);
-    useCity.getState().hover(cc?.key ?? null);
+    // a short grace before a city hover lets go, so the pointer can cross the gap to its label
+    if (cityLeave) { clearTimeout(cityLeave); cityLeave = 0; }
+    if (cc || hit) useCity.getState().hover(cc?.key ?? null);
+    else if (useCity.getState().hovered) cityLeave = window.setTimeout(() => { cityLeave = 0; if (!host.querySelector('.cl:hover, .cl-n:hover')) useCity.getState().hover(null); }, 240);
   };
   const onUp = (e: PointerEvent) => {
     if (!down || e.pointerId !== down.id) return;
@@ -1072,7 +1105,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (!netOn && !rig.flying && Math.abs(ws - spacing) / spacing > 0.08) { spacing = ws; layoutDirty = true; }
     // while the world builds, and just after it lands untouched, keep every room in the free area
     { const ph = rooms().phase, st = rooms();
-      const watch = ph === 'building' || (ph === 'ready' && st.readyAt != null && now - st.readyAt < 25 && rig.touchedAt < readyWall && !st.selected && !st.highlight && !st.answers.length && st.view === 'map');
+      // never while the city view is open: it frames itself once and then holds still
+      const watch = !cityView && !(useCity.getState().on && ph === 'ready') && (ph === 'building' || (ph === 'ready' && st.readyAt != null && now - st.readyAt < 25 && rig.touchedAt < readyWall && !st.selected && !st.highlight && !st.answers.length && st.view === 'map'));
       if (watch && !rig.flying && now - lastFrameAt > 1.6 && !inFrame()) { lastFrameAt = now; flyHome(); } }
     // for the first seconds in the network view, refit whenever the settling groups drift out of frame
     if (netOn && !rig.flying && rig.touchedAt < netWall && performance.now() - netWall < 10000 && performance.now() - netFitAt > 900 && !netInFrame()) frameNetwork();
@@ -1110,10 +1144,14 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       p.hidden = dragging?.kind === 'person' && dragging.id === p.id;
       list.push(p);
     }
+    const pinScale = cityView ? 1 + Math.max(0, rig.current().distance - 12000) / 2600 : 1;
     for (const m of markers.values()) {
       for (let i = 0; i < sub; i++) [m.rise, m.vr] = spring(m.rise, m.vr, m.tr, 34, 0.55, h);
       m.alpha += (m.ta - m.alpha) * Math.min(1, dt * 6);
       { const gp = m.group.position, f = Math.min(1, dt * 5); gp.x += (m.spot.x - gp.x) * f; gp.z += (m.spot.z - gp.z) * f; }
+      // from the whole-GTA height a room is a small accent pin: it grows with the camera's distance
+      // so it stays a few pixels on screen instead of vanishing
+      m.group.scale.setScalar(pinScale);
       m.opacity.value = m.alpha * Math.min(1, m.rise * 1.5);
       if (m.kind === 'event') {
         const beam = m.group.children[0], cap = m.group.children[1];
@@ -1129,19 +1167,36 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     }
     youRing.scale.setScalar(30 + Math.sin(now * 1.8) * 2);
     // the network view stands further back: keep its faces out of the haze
-    { const f = scene.fog as THREE.Fog; f.near = netOn ? 9000 : cityView ? 9000 : 3200; f.far = netOn ? 16000 : cityView ? 20000 : 9000; }
+    {
+      // the city view runs from the whole GTA down to a block: haze and the depth range follow the camera
+      const d = rig.current().distance;
+      const f = scene.fog as THREE.Fog;
+      f.near = netOn ? 9000 : cityView ? Math.max(9000, d * 1.6) : 3200; f.far = netOn ? 16000 : cityView ? Math.max(20000, d * 4) : 9000;
+      const near = cityView ? Math.max(4, d / 60) : 4, far = cityView ? Math.max(24000, d * 6) : 24000;
+      if (camera.near !== near || camera.far !== far) { camera.near = near; camera.far = far; camera.updateProjectionMatrix(); }
+    }
     // the Toronto layer holds still: a drifting city makes every badge and chip swim
     { const ph = rooms().phase; rig.drift = ph === 'enter' || ph === 'candidates' ? 0.035 : ph === 'building' ? 0.012 : ph === 'ready' && !rooms().selected && !rooms().highlight && rooms().view === 'map' && !useCity.getState().on ? 0.008 : 0; }
     // the city view may stand further back; on the way home the limit follows the camera down
-    ground.scale.setScalar(cityView ? 4 : 1); // the plane's edge would show from the city view's height
-    rig.controls.maxDistance = cityView ? 12000 : Math.max(7000, Math.min(12000, rig.current().distance + 1));
+    ground.scale.setScalar(cityView ? 60 : 1); // the plane's edge would show from the city view's height
+    // the city view stands near top-down from far up and tilts back as you zoom in toward the street
+    {
+      const c = rig.controls, d = rig.current().distance;
+      const ss = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+      const free = !cityView || rig.flying;
+      c.minPolarAngle = free ? 0 : 0.72 * ss(30000, 5000, d);
+      c.maxPolarAngle = free ? 1.22 : 0.3 + 0.92 * ss(70000, 9000, d);
+    }
+    rig.controls.maxDistance = cityView ? 300000 : Math.max(7000, Math.min(300000, rig.current().distance + 1));
     { const ph = rooms().phase; const want = ph === 'building' ? 1 : ph === 'candidates' ? 0.55 : 0; scan.value += (want - scan.value) * Math.min(1, dt * 1.5); }
     cityFade.value += ((rooms().view === 'network' ? 1 : 0) - cityFade.value) * Math.min(1, dt * 3);
     if (cityDirty) syncCity();
     const cityOn = useCity.getState().on && rooms().view === 'map' && (rooms().phase === 'ready' || rooms().phase === 'building');
     cityLayer.setOn(cityOn);
-    setView(cityOn && rooms().phase === 'ready' && !netOn);
+    // wait for the event list so the view frames once, not again when the venues arrive
+    { const cs = useCity.getState().status; setView(cityOn && rooms().phase === 'ready' && !netOn && (cs === 'ready' || cs === 'error')); }
     cityLayer.tick(dt, camera.position, (d) => H / (fov() * Math.max(1, d)));
+    gta.tick(cityView && !netOn, dt);
     rig.update(dt);
     if (rig.flying) arcs.hideTip();
   });
@@ -1164,13 +1219,17 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (sel && s.graph) for (const e of connectionsOf(s.graph, sel)) focusLabels.add(otherEnd(e, sel).id);
     // labels: the most important first, none drawn over another, over a portrait or under the top bar
     const cands: { m: Marker; x: number; y: number; pri: number }[] = [];
+    // the city view from far up: room names give way to the town names, the lake and the freeways,
+    // and fade back in on the way down to about the downtown scale (hover and selection always show)
+    const roomNames = cityView ? Math.min(1, Math.max(0, (16000 - rig.current().distance) / 6000)) : 1;
     for (const m of markers.values()) {
-      const topY = m.kind === 'event' ? m.height * m.rise : 34;
+      const topY = (m.kind === 'event' ? m.height * m.rise : 34) * m.group.scale.y;
       const base = project(v3.set(m.spot.x, 0, m.spot.z));
       const top = project(v3.set(m.spot.x, topY, m.spot.z));
       m.sx = base.x; m.sy = base.y; m.topY = top.y; m.onScreen = base.ok && top.ok;
       const forced = sel?.id === m.id || focusLabels.has(m.id) || s.hovered?.id === m.id;
-      const want = m.onScreen && m.alpha > 0.3 && m.rise > 0.4 && (forced || (!sel && !netOn));
+      const want = m.onScreen && m.alpha > 0.3 && m.rise > 0.4 && (forced || (!sel && !netOn && roomNames > 0.02));
+      m.lk = forced ? 1 : roomNames;
       m.lr = null;
       if (want) cands.push({ m, x: top.x, y: top.y, pri: (s.hovered?.id === m.id ? 1e6 : 0) + (sel?.id === m.id ? 1e5 : 0) + (forced ? 1e4 : 0) + (m.kind === 'event' ? 1000 + m.height : 40) });
       else m.label.style.opacity = '0';
@@ -1254,9 +1313,10 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         placed.push(best.r);
         c.m.lr = best.r;
         c.m.label.style.transform = `translate3d(${best.x.toFixed(1)}px, ${best.y.toFixed(1)}px, 0)`;
-        c.m.label.style.opacity = String(Math.min(1, c.m.alpha));
+        c.m.label.style.opacity = String(Math.min(1, c.m.alpha) * c.m.lk);
       } else { c.m.label.style.opacity = '0'; c.m.lr = null; }
     }
+    gta.draw(project, rig.current().distance, chrome, placed, TOP);
     cityLayer.draw(project, (d) => H / (fov() * Math.max(1, d)), chrome, placed, camera.position, TOP);
     if (tagFor) {
       const p = sprites.get(tagFor);
@@ -1333,6 +1393,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     dispose() {
       unsub(); unsubCity(); unTick(); ro.disconnect();
       cityLayer.dispose();
+      gta.dispose();
       host.removeEventListener('pointerdown', onDown, { capture: true });
       host.removeEventListener('pointermove', onMove);
       host.removeEventListener('pointerleave', onLeave);

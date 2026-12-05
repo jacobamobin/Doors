@@ -12,7 +12,7 @@
 import * as THREE from 'three/webgpu';
 import { smoothstep, uniform, uv } from 'three/tsl';
 import type { CityEvent } from '@/state/city';
-import { CITY_REACH, dry, placeLatLng, type Spot } from './layout';
+import { dry, inGta, placeLatLng, type Spot } from './layout';
 import { distanceM, toLocal, type LatLng } from './projection';
 
 export interface CityCluster {
@@ -21,8 +21,10 @@ export interface CityCluster {
   spot: Spot;
   /** eased ground position */
   px: number; pz: number;
-  /** true distance from the user, metres; beyond CITY_REACH the venue is an edge chip */
+  /** true distance from the user, metres */
   dist: number;
+  /** outside the Greater Toronto Area: in the city view an edge chip, not a bead */
+  out: boolean;
   /** true bearing from the user: atan2(z, x) on the ground */
   bearing: number;
   events: CityEvent[];
@@ -87,6 +89,10 @@ export class CityLayer {
   private v = new THREE.Vector3();
   private s = new THREE.Vector3();
   hovered: string | null = null;
+  private pressedKey: string | null = null;
+  private pressedAt = 0;
+  /** feedback for a press on a bead, its badge or its label */
+  press(key: string) { this.pressedKey = key; this.pressedAt = performance.now(); }
   /** the city view: chips at the edge, beads by screen gathering */
   wide = false;
   onOpen: (e: CityEvent) => void = () => {};
@@ -120,7 +126,13 @@ export class CityLayer {
     for (let i = 0; i < LABELS; i++) {
       const d = document.createElement('div');
       d.className = 'cl';
+      d.setAttribute('role', 'button');
       d.append(document.createElement('b'), document.createElement('small'));
+      // a label opens its event like its bead does, and keeps the hover while the pointer is on it
+      d.addEventListener('pointerdown', (e) => { e.stopPropagation(); d.classList.add('pressed'); });
+      d.addEventListener('click', () => { d.classList.remove('pressed'); const c = d.dataset.k ? this.byKey.get(d.dataset.k) : null; if (c?.shown[0]) { this.press(c.key); this.onOpen(c.shown[0]); } });
+      d.addEventListener('pointerenter', () => { if (d.dataset.k) this.onHover(d.dataset.k); });
+      d.addEventListener('pointerleave', () => { d.classList.remove('pressed'); if (this.hovered === d.dataset.k) this.onHover(null); });
       host.appendChild(d);
       this.labels.push(d);
     }
@@ -130,7 +142,7 @@ export class CityLayer {
       b.className = 'cl-n';
       b.tabIndex = -1;
       stop(b);
-      b.addEventListener('click', () => { const k = b.dataset.k; const c = k ? this.byKey.get(k) : null; if (c?.shown[0]) this.onOpen(c.shown[0]); });
+      b.addEventListener('click', () => { const k = b.dataset.k; const c = k ? this.byKey.get(k) : null; if (c?.shown[0]) { this.press(c.key); this.onOpen(c.shown[0]); } });
       b.addEventListener('pointerenter', () => this.onHover(b.dataset.k ?? null));
       b.addEventListener('pointerleave', () => { if (this.hovered === b.dataset.k) this.onHover(null); });
       host.appendChild(b);
@@ -163,7 +175,7 @@ export class CityLayer {
         const spot = dry(placeLatLng(origin, ll), wet);
         const l = toLocal(origin, ll);
         c = {
-          key, ll, spot, px: prev?.px ?? spot.x, pz: prev?.pz ?? spot.z, dist: Math.hypot(l.x, l.z), bearing: Math.atan2(l.z, l.x),
+          key, ll, spot, px: prev?.px ?? spot.x, pz: prev?.pz ?? spot.z, dist: Math.hypot(l.x, l.z), out: !inGta(ll), bearing: Math.atan2(l.z, l.x),
           events: [], shown: [], upcoming: false, mine: false, sx: 0, sy: 0, sr: 0, depth: 0, onScreen: false,
           rep: prev?.rep ?? false, gn: prev?.gn ?? 0, gv: prev?.gv ?? 0, a: prev?.a ?? 0, ta: 0,
         };
@@ -195,7 +207,7 @@ export class CityLayer {
   /** Points the city view should hold in frame: every venue inside the visible city. */
   framePoints(): THREE.Vector3[] {
     const out: THREE.Vector3[] = [];
-    for (const c of this.clusters) if (c.shown.length && (!this.wide || c.dist <= CITY_REACH)) out.push(new THREE.Vector3(c.spot.x, 0, c.spot.z));
+    for (const c of this.clusters) if (c.shown.length && (!this.wide || !c.out)) out.push(new THREE.Vector3(c.spot.x, 0, c.spot.z));
     return out;
   }
 
@@ -210,7 +222,7 @@ export class CityLayer {
     for (const c of this.clusters) {
       c.a += (c.ta - c.a) * Math.min(1, dt * 6);
       c.px += (c.spot.x - c.px) * ease; c.pz += (c.spot.z - c.pz) * ease;
-      if (c.a < 0.02 || (this.wide && c.dist > CITY_REACH)) continue;
+      if (c.a < 0.02 || (this.wide && c.out)) continue;
       const k = c.shown.length;
       const u = 1 / pxPerUnit(camPos.distanceTo(this.v.set(c.px, 0, c.pz)));
       const g = GLOW_PX(k) * u * c.a;
@@ -220,7 +232,9 @@ export class CityLayer {
       this.glows.setColorAt(n, this.c.set(c.mine ? '#d4552a' : c.upcoming ? '#e3804f' : '#d2b39c'));
       n++;
       if (!c.rep) continue;
-      const hov = this.hovered === c.key ? 1.25 : 1;
+      // a press dips the bead for a beat: the click landed
+      const pressed = this.pressedKey === c.key ? Math.max(0, 1 - (performance.now() - this.pressedAt) / 220) : 0;
+      const hov = (this.hovered === c.key ? 1.25 : 1) * (1 - 0.3 * Math.sin(pressed * Math.PI));
       const r = BEAD_PX(c.gn) * u * c.a * hov, lift = LIFT_PX * u * c.a;
       this.m.compose(this.v.set(c.px, lift, c.pz), this.q, this.s.set(r, r, r));
       this.beads.setMatrixAt(b, this.m);
@@ -241,7 +255,7 @@ export class CityLayer {
   }
 
   private hideDom() {
-    for (const l of this.labels) l.style.opacity = '0';
+    for (const l of this.labels) { l.style.opacity = '0'; l.style.pointerEvents = 'none'; }
     for (const p of [...this.pills, ...this.chips]) { p.style.opacity = '0'; p.style.pointerEvents = 'none'; }
   }
 
@@ -258,7 +272,7 @@ export class CityLayer {
     for (const c of this.clusters) {
       c.onScreen = false;
       c.rep = false;
-      if (c.a < 0.3 || !c.shown.length || (this.wide && c.dist > CITY_REACH)) continue;
+      if (c.a < 0.3 || !c.shown.length || (this.wide && c.out)) continue;
       const depth = camPos.distanceTo(this.v.set(c.px, 0, c.pz));
       const u = pxPerUnit(depth);
       const p = project(this.v.set(c.px, LIFT_PX / u, c.pz));
@@ -311,7 +325,7 @@ export class CityLayer {
       const dirs = new Map<number, { n: number; best: CityCluster; next: CityEvent | null }>();
       const now = Date.now();
       for (const c of this.clusters) {
-        if (c.dist <= CITY_REACH || !c.shown.length || c.a < 0.3) continue;
+        if (!c.out || !c.shown.length || c.a < 0.3) continue;
         const s = ((Math.round(c.bearing / (Math.PI / 4)) % 8) + 8) % 8;
         const d = dirs.get(s) ?? { n: 0, best: c, next: null };
         d.n += c.shown.length;
@@ -392,6 +406,14 @@ export class CityLayer {
         r = cand;
         break;
       }
+      // the hovered bead always gets its label: over the rooms' labels if nowhere is free
+      if (!r && isHov) for (const [x0, y0] of opts) {
+        const x = Math.max(8, Math.min(W - 8 - w, x0));
+        const cand: Rect = [x, y0, w, h];
+        if (y0 < top || y0 + h > H - 8 || clash(cand, chrome, 8)) continue;
+        r = cand;
+        break;
+      }
       if (!isHov) near++;
       if (!r) continue;
       (l.firstChild as HTMLElement).textContent = e.name;
@@ -400,11 +422,14 @@ export class CityLayer {
       l.style.width = `${w}px`;
       l.style.transform = `translate3d(${r[0].toFixed(1)}px, ${r[1].toFixed(1)}px, 0)`;
       l.style.opacity = String(Math.min(1, fade));
+      l.style.pointerEvents = 'auto';
+      l.dataset.k = c.key;
       l.classList.toggle('past', !c.upcoming);
+      l.classList.toggle('hov', isHov);
       taken.push(r);
       li++;
     }
-    for (; li < LABELS; li++) this.labels[li].style.opacity = '0';
+    for (; li < LABELS; li++) { this.labels[li].style.opacity = '0'; this.labels[li].style.pointerEvents = 'none'; }
   }
 
   /** The bead under a screen point (host coordinates): at least a 28 px target, nearest first. */

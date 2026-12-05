@@ -28,6 +28,18 @@ export interface CityEvent {
   mine: boolean;
   /** the event's cover image, when the listing has one */
   coverUrl?: string | null;
+  /** a date-only listing */
+  allDay?: boolean;
+  /** where it is when not in Toronto (e.g. "Waterloo"); null in the city */
+  area?: string | null;
+  hackathon?: boolean;
+  /** a hackathon's Devpost projects and judges, when the ingest has them (details: /api/events/:id/details) */
+  projectCount?: number;
+  judgeCount?: number;
+  /** the listing's category, when the API sends one (e.g. "tech", "arts", "sports") */
+  category?: string | null;
+  /** "You're registered", "On now · you're registered" or "You were there", for your own events */
+  mineLabel?: string | null;
 }
 
 export type Platform = 'instagram' | 'x' | 'tiktok' | 'linkedin' | 'youtube';
@@ -44,14 +56,24 @@ export interface Post {
 
 export type CityKind = 'hackathon' | 'meetup' | 'workshop' | 'other';
 /** A rough kind from tags and name, for the filter chips. */
-export function kindOf(e: Pick<CityEvent, 'name' | 'tags'>): CityKind {
-  if (e.tags.includes('hackathon')) return 'hackathon';
+export function kindOf(e: Pick<CityEvent, 'name' | 'tags' | 'hackathon'>): CityKind {
+  if (e.hackathon || e.tags.includes('hackathon')) return 'hackathon';
   if (e.tags.includes('meetup')) return 'meetup';
   const s = `${e.tags.join(' ')} ${e.name}`.toLowerCase();
   if (/hack(athon|\b)|hacks\b|datathon|buildathon|game jam/.test(s)) return 'hackathon';
   if (/workshop|bootcamp|course|class|tutorial|office hours/.test(s)) return 'workshop';
   if (/meetup|mixer|social|networking|night|drinks|demo day|talk|panel|summit|conference|founders/.test(s)) return 'meetup';
   return 'other';
+}
+
+/** What the layer shows: hackathons only (the default), every tech event, or everything. */
+export type CityLayerFilter = 'hackathons' | 'tech' | 'all';
+const TECH = /\b(ai|ml|tech|startup|founder|developer|dev|code|coding|data|web3|crypto|blockchain|product|design|ux|security|cyber|cloud|robotics|hardware|software|engineering|python|javascript|react|llm|gpt|saas|vc|venture|hack)/i;
+export function inLayer(e: CityEvent, f: CityLayerFilter): boolean {
+  if (f === 'all') return true;
+  if (f === 'hackathons') return kindOf(e) === 'hackathon';
+  if (e.category) return /tech|hackathon/i.test(e.category);
+  return kindOf(e) === 'hackathon' || e.source === 'devpost' || TECH.test(`${e.tags.join(' ')} ${e.name}`);
 }
 
 const DAY = 86400e3;
@@ -75,6 +97,9 @@ export interface CityState {
   calendar: boolean;
   events: CityEvent[];
   status: Status;
+  /** which events the layer shows */
+  filter: CityLayerFilter;
+  setFilter(f: CityLayerFilter): void;
   /** the city event whose card is open */
   open: CityEvent | null;
   hovered: string | null;
@@ -104,6 +129,8 @@ async function fetchEvents(q = ''): Promise<CityEvent[]> {
   const sid = useRooms.getState().sessionId;
   const u = new URLSearchParams({ from, to });
   if (q.trim()) u.set('q', q.trim());
+  // the whole GTA plus the towns at its edge; per-viewport requests come once the API takes bbox
+  u.set('bbox', '-80.6,43.0,-78.3,44.5');
   if (sid) u.set('sessionId', sid);
   const res = await fetch(`/api/city/events?${u}`);
   if (!res.ok) throw new Error(`city events ${res.status}`);
@@ -126,6 +153,8 @@ export async function fetchPosts(eventId: string): Promise<Post[]> {
 export const useCity = create<CityState>((set, get) => ({
   on: param('city'),
   calendar: false,
+  filter: 'hackathons',
+  setFilter(filter) { set({ filter }); },
   events: [],
   status: 'idle',
   open: null,
@@ -137,9 +166,8 @@ export const useCity = create<CityState>((set, get) => ({
   },
   setOn(on) {
     set({ on, ...(on ? {} : { open: null }) });
-    // without the layer the scrubber stops at now again
-    const tc = useRooms.getState().timeCursor;
-    if (!on && tc != null && tc > Date.now()) useRooms.getState().setTime(null);
+    // without the layer the map is back at now
+    if (!on && useRooms.getState().timeCursor != null) useRooms.getState().setTime(null);
     setParam('city', on);
     if (on) void get().load();
   },
@@ -188,6 +216,20 @@ export const useCity = create<CityState>((set, get) => ({
 }));
 
 export const city = () => useCity.getState();
+
+/** A listing with only a date arrives as midnight: such an event is "All day", never "12:00 a.m.". */
+export function isAllDay(e: { startsAt: string; endsAt: string | null; allDay?: boolean }): boolean {
+  if (e.allDay) return true;
+  const s = new Date(e.startsAt);
+  if (s.getHours() !== 0 || s.getMinutes() !== 0) return false;
+  if (!e.endsAt) return true;
+  const en = new Date(e.endsAt);
+  return (en.getHours() === 0 && en.getMinutes() === 0) || (en.getHours() === 23 && en.getMinutes() === 59);
+}
+/** The start time to show, or "All day". */
+export function timeOf(e: { startsAt: string; endsAt: string | null; allDay?: boolean }): string {
+  return isAllDay(e) ? 'All day' : new Date(e.startsAt).toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit' });
+}
 
 /** A url compared loosely: no scheme, no www, no query or trailing slash, lu.ma read as luma.com. */
 export function urlKey(u: string): string {

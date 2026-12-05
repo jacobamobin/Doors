@@ -18,6 +18,8 @@ export class CameraRig {
   readonly camera: THREE.PerspectiveCamera;
   readonly controls: MapControls;
   private flight: { to: Shot; k: number } | null = null;
+  /** a timed move: eased over a fixed duration, then exactly still (the city view uses it) */
+  private tween: { from: Shot; to: Shot; t: number; dur: number } | null = null;
   private vT = new THREE.Vector3();
   private vP = new THREE.Vector3();
   private idleCbs = new Set<() => void>();
@@ -39,7 +41,7 @@ export class CameraRig {
     c.zoomToCursor = true;
     c.zoomSpeed = 0.9;
     c.rotateSpeed = 0.5;
-    c.addEventListener('start', () => { this.flight = null; this.touchedAt = performance.now(); });
+    c.addEventListener('start', () => { this.flight = null; this.tween = null; this.touchedAt = performance.now(); });
     this.set({ target: new THREE.Vector3(0, 0, 0), distance: 3400, tilt: 0.5, heading: 0 });
   }
 
@@ -77,11 +79,29 @@ export class CameraRig {
     let heading = to.heading ?? cur.heading;
     while (heading - cur.heading > Math.PI) heading -= Math.PI * 2;
     while (heading - cur.heading < -Math.PI) heading += Math.PI * 2;
+    this.tween = null;
     this.flight = { to: { target: to.target ?? cur.target, distance: to.distance ?? cur.distance, tilt: to.tilt ?? cur.tilt, heading }, k };
   }
 
+  /** Move to a shot over `dur` seconds (eased in and out), then hold perfectly still. */
+  glide(to: Shot, dur = 1.4) {
+    const from = this.current();
+    let heading = to.heading;
+    while (heading - from.heading > Math.PI) heading -= Math.PI * 2;
+    while (heading - from.heading < -Math.PI) heading += Math.PI * 2;
+    this.flight = null;
+    this.vT.set(0, 0, 0); this.vP.set(0, 0, 0);
+    this.tween = { from, to: { target: to.target.clone(), distance: to.distance, tilt: to.tilt, heading }, t: 0, dur };
+  }
+
+  /** Where the camera is headed: the end of the current move, else where it stands. */
+  destination(): Shot {
+    const s = this.tween?.to ?? this.flight?.to;
+    return s ? { target: s.target.clone(), distance: s.distance, tilt: s.tilt, heading: s.heading } : this.current();
+  }
+
   get flying() {
-    return !!this.flight;
+    return !!this.flight || !!this.tween;
   }
 
   onIdle(cb: () => void) {
@@ -90,7 +110,25 @@ export class CameraRig {
   }
 
   update(dt: number) {
-    if (this.flight) {
+    if (this.tween) {
+      const tw = this.tween;
+      tw.t = Math.min(tw.dur, tw.t + dt);
+      const k = tw.t / tw.dur;
+      const e = k < 0.5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2;
+      const a = tw.from, b = tw.to;
+      const s: Shot = {
+        target: a.target.clone().lerp(b.target, e),
+        // distance eases in log space, so a long zoom feels even
+        distance: Math.exp(Math.log(a.distance) + (Math.log(b.distance) - Math.log(a.distance)) * e),
+        tilt: a.tilt + (b.tilt - a.tilt) * e,
+        heading: a.heading + (b.heading - a.heading) * e,
+      };
+      this.controls.autoRotate = false;
+      this.controls.enableDamping = false; // no inertia left over once it lands
+      this.set(s);
+      this.controls.enableDamping = true;
+      if (k >= 1) this.tween = null;
+    } else if (this.flight) {
       // the idle orbit must not keep turning under a flight, or the two settle in a tug of war and
       // the flight never lands
       this.controls.autoRotate = false;

@@ -20,7 +20,18 @@ export type Block =
   | { type: 'flyTo'; ref: NodeRef }
   | { type: 'confirm'; action: 'add_event' | 'research'; label: string; payload: Record<string, unknown> };
 
-export interface EventPost { url: string; embedUrl: string | null; platform: 'instagram' | 'x' | 'tiktok' | 'linkedin' | 'youtube'; author: string | null; personId: string | null; caption: string | null; postedAt: string | null; kind: 'reel' | 'post' | 'video' }
+export interface EventPost {
+  url: string; embedUrl: string | null; platform: 'instagram' | 'x' | 'tiktok' | 'linkedin' | 'youtube'; author: string | null; personId: string | null; caption: string | null; postedAt: string | null; kind: 'reel' | 'post' | 'video';
+  /** Accounts in the post (author first, then collaborators, tagged and @mentioned accounts); `personId` only when the handle is linked to a person by evidence. */
+  mentions: { handle: string; personId: string | null; name: string | null }[];
+  hashtags: string[];
+  /** The platform's own thumbnail URL (never downloaded or stored by us). */
+  thumbUrl: string | null;
+  likeCount: number | null;
+  /** Set on a person's posts (GET /api/people/:id/posts), which span events. */
+  eventId?: string;
+  eventName?: string;
+}
 export interface Answer { blocks: Block[]; followUps: string[] } // up to 3 follow-ups
 export interface Step { tool: string; label: string; nodes: NodeRef[] }
 

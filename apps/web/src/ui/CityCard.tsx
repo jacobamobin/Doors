@@ -4,19 +4,22 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
 import { confirmAction, isFixture } from '@/state/api';
-import { kindOf, urlKey, useCity, type CityEvent } from '@/state/city';
+import { isAllDay, kindOf, urlKey, useCity, type CityEvent } from '@/state/city';
 import { world } from '@/world/instance';
 import { CoverHero, PostsSection } from './Posts';
 import { AttendeesSection } from './Attendees';
+import { HackathonSection, hasDetails } from './Hackathon';
 
 const KIND: Record<string, string> = { hackathon: 'Hackathon', meetup: 'Meetup', workshop: 'Workshop', other: 'Event' };
 
-export function fmtWhen(e: Pick<CityEvent, 'startsAt' | 'endsAt'>) {
+export function fmtWhen(e: Pick<CityEvent, 'startsAt' | 'endsAt' | 'allDay'>) {
   const s = new Date(e.startsAt);
   const day = s.toLocaleDateString('en-CA', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
-  // a listing with only a date arrives as midnight: show the day alone
-  const t = s.getHours() === 0 && s.getMinutes() === 0 ? '' : s.toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit' });
-  if (!e.endsAt) return t ? `${day} · ${t}` : day;
+  // a listing with only a date arrives as midnight: that is "All day", not "12:00 a.m."
+  const midnight = !!e.allDay || (s.getHours() === 0 && s.getMinutes() === 0);
+  const t = midnight ? '' : s.toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit' });
+  if (!e.endsAt) return t ? `${day} · ${t}` : `${day} · All day`;
+  if (isAllDay(e) && Date.parse(e.endsAt) - s.getTime() <= 864e5) return `${day} · All day`;
   if (!t) return `${day} to ${new Date(e.endsAt).toLocaleDateString('en-CA', { month: 'short', day: 'numeric' })}`;
   const en = new Date(e.endsAt);
   const sameDay = en.toDateString() === s.toDateString();
@@ -68,9 +71,11 @@ function WhoButton({ e, inGraph, onAsk }: { e: CityEvent; inGraph: boolean; onAs
   return <button className="btn accent" disabled aria-disabled title="Add it to your map first, then ask who can get you in">Who can get me in?</button>;
 }
 
+/** One line under the actions, only while the event is not on your map: once added it is gone. */
 function WhoHint({ e }: { e: CityEvent }) {
   const added = useCity((s) => !!s.added[urlKey(e.url)]);
-  return <div className="cc-hint">{added ? 'Reading the event page and its guests. Its room rises in a moment.' : 'Add it to your map to see who can get you in.'}</div>;
+  if (added) return null;
+  return <div className="cc-hint">Add it to your map to see who can get you in.</div>;
 }
 
 export function CityCard() {
@@ -95,16 +100,17 @@ export function CityCard() {
   const upcoming = Date.parse(e.endsAt ?? e.startsAt) + (e.endsAt ? 0 : 864e5) >= Date.now();
   const site = e.source === 'luma' ? 'Luma' : 'Devpost';
   const inGraph = inGraphNow;
+  const rich = hasDetails(e);
   return (
-    <div className={`conn-card city-card glass glass-strong card below ${open ? '' : 'off'}`} key={e.id}>
+    <div className={`conn-card city-card glass glass-strong card below ${rich ? 'hk-card' : ''} ${open ? '' : 'off'}`} key={e.id}>
       <button className="x" aria-label="Close" onClick={() => openEvent(null)}>
         <svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
       </button>
       <CoverHero src={e.coverUrl} />
-      <div className="kicker">{KIND[kindOf(e)]} · {upcoming ? 'Coming up' : 'Past'}{e.mine ? ' · You were there' : ''}</div>
+      <div className="kicker">{KIND[kindOf(e)]} · {upcoming ? 'Coming up' : 'Past'}{e.mineLabel ? ` · ${e.mineLabel}` : e.mine ? ' · You were there' : ''}</div>
       <div className="title">{e.name}</div>
       <div className="sub">{fmtWhen(e)}</div>
-      {e.placeName && <div className="sub">{e.placeName}</div>}
+      {(e.placeName || e.area) && <div className="sub">{[e.placeName, e.area].filter(Boolean).join(' · ')}</div>}
       <div className="cc-facts">
         {e.hosts.length > 0 && <span>Hosted by {e.hosts.map((h, i) => <span key={h.name + i}>{i ? ', ' : ''}{h.url ? <a href={h.url} target="_blank" rel="noreferrer">{h.name}</a> : h.name}</span>)}</span>}
         {e.attendeeCount != null && <span>{e.attendeeCount.toLocaleString('en-CA')} going</span>}
@@ -116,9 +122,13 @@ export function CityCard() {
         <a className="hchip" href={e.url} target="_blank" rel="noreferrer">Open on {site}<span className="ext">↗</span></a>
         {!inGraph && !e.mine && <WhoHint e={e} />}
       </div>
-      <AttendeesSection eventId={e.id} attendeeCount={e.attendeeCount} />
-      <PostsSection eventId={e.id} count={e.postCount} cover={e.coverUrl ?? null} />
-      {others.length > 0 && (
+      {rich ? <HackathonSection e={e} /> : (
+        <>
+          <AttendeesSection eventId={e.id} attendeeCount={e.attendeeCount} />
+          <PostsSection eventId={e.id} count={e.postCount} cover={e.coverUrl ?? null} />
+        </>
+      )}
+      {!rich && others.length > 0 && (
         <>
           <div className="sect">Also at this venue · {others.length}</div>
           {others.slice(-6).reverse().map((o) => (
