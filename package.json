@@ -1,0 +1,16 @@
+{
+  "name": "rooms",
+  "private": true,
+  "packageManager": "pnpm@9.15.9",
+  "scripts": {
+    "dev": "pnpm --filter web dev",
+    "build": "pnpm --filter web build",
+    "start": "pnpm --filter web start",
+    "worker": "pnpm --filter @rooms/worker start",
+    "test": "pnpm --filter @rooms/core test",
+    "migrate": "node --env-file=.env scripts/migrate.mjs"
+  },
+  "devDependencies": {
+    "postgres": "^3.4.5"
+  }
+}

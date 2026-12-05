@@ -1,0 +1,80 @@
+export type NodeKind = 'person' | 'event' | 'place';
+export type EdgeKind = 'attended' | 'teammate' | 'works_at' | 'hosted' | 'role_at';
+
+export interface NodeRef {
+  kind: NodeKind;
+  id: string;
+}
+
+export interface Person {
+  id: string;
+  name: string;
+  photoUrl: string | null;
+  headline: string | null;
+  devpost: string | null;
+  github: string | null;
+  lumaId: string | null;
+  x: string | null;
+  instagram: string | null;
+  email: string | null;
+  site: string | null;
+  /** Set only when the person's role at a place or event is stated on a public page. */
+  publicRole: string | null;
+  confidence: number;
+  hidden: boolean;
+}
+
+export interface Event {
+  id: string;
+  name: string;
+  kind: 'hackathon' | 'meetup' | 'other';
+  url: string;
+  startsAt: string | null;
+  endsAt: string | null;
+  lat: number | null;
+  lng: number | null;
+  placeId: string | null;
+}
+
+export interface Place {
+  id: string;
+  name: string;
+  kind: string;
+  address: string | null;
+  lat: number;
+  lng: number;
+  photoUrl: string | null;
+  externalId: string | null;
+}
+
+export interface Edge {
+  id: string;
+  src: NodeRef;
+  dst: NodeRef;
+  kind: EdgeKind;
+  /** One human-readable line, e.g. `Built "Sourced" together`. */
+  evidence: string;
+  sourceUrl: string;
+  confidence: number;
+  confirmed: boolean;
+}
+
+export interface Graph {
+  meId: string;
+  people: Record<string, Person>;
+  events: Record<string, Event>;
+  places: Record<string, Place>;
+  edges: Edge[];
+}
+
+export interface AgentEvent {
+  seq: number;
+  at: string;
+  agent: string;
+  status: 'running' | 'done' | 'failed';
+  message: string;
+  url: string | null;
+}
+
+/** People below this confidence are never returned by an API. */
+export const MIN_CONFIDENCE = 0.6;
