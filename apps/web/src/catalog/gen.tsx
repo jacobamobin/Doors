@@ -13,6 +13,7 @@ import { world } from '@/world/instance';
 import { Avatar } from '@/ui/Avatar';
 import { MessagePreview } from './MessagePreview';
 import { doorMode } from './local';
+import { ANSWER_RIGHT_PX } from '@/ui/layout';
 
 type B<T extends Block['type']> = Extract<Block, { type: T }>;
 const arr = <T,>(x: unknown): T[] => (Array.isArray(x) ? (x as T[]) : []);
@@ -206,7 +207,7 @@ export function MinimapBlock({ block }: { block: B<'minimap'> }) {
   const refs = arr<NodeRef>(block.refs).filter((r) => r && (r.kind === 'person' ? g.people[r.id] : r.kind === 'event' ? g.events[r.id] : g.places[r.id]));
   if (!refs.length) return null;
   // the public map API: light these nodes and frame them clear of the answer column
-  const show = () => { setHighlight({ nodes: refs, edges: [] }); world()?.frame(refs, 432, 'people'); };
+  const show = () => { setHighlight({ nodes: refs, edges: [] }); world()?.frame(refs, ANSWER_RIGHT_PX, 'people'); };
   return (
     <div className="g-map comp">
       <button className="mm" onClick={show} onPointerEnter={() => world()?.pulse(refs)} aria-label={`Show on the map: ${block.caption}`}>

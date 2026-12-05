@@ -1343,9 +1343,8 @@ a.att-row:hover, button.att-row:hover { background: rgba(255,255,255,0.8); }
   .doors { --cp-w: calc(100vw - 32px); }
   .doors .conn-card { display: none; }
 }
-/* short screens (1280x720 recording): scale the companion so a full door card still fits unscrolled */
+/* short screens (1280x720 recording): tighter chrome; less important answer rows drop out below */
 @media (max-height: 780px) {
-  .companion { zoom: 0.86; height: calc((100vh - 32px) / 0.86); bottom: auto; top: calc(16px / 0.86); left: calc(16px / 0.86); }
   .cp-hd { height: 46px; }
   .cp-ask { padding-top: 8px; }
   .doors { --cp-w: 420px; }
@@ -1388,7 +1387,29 @@ a.att-row:hover, button.att-row:hover { background: rgba(255,255,255,0.8); }
 .companion.answering .cp-hd { height: 38px; }
 .companion.answering .cp-ask { padding-top: 8px; }
 @media (max-height: 780px) {
-  .companion { zoom: 0.8; height: calc((100vh - 32px) / 0.8); top: calc(16px / 0.8); left: calc(16px / 0.8); }
 }
 .dt-via { white-space: nowrap; flex: none; }
 .dt-why { -webkit-line-clamp: 2; }
+
+/* finding your doors (the briefing is on its way) */
+.cp-finding { display: flex; flex-direction: column; gap: var(--s-4); }
+.cp-ell::after { content: ""; display: inline-block; width: 1.2em; text-align: left; animation: ell 1.2s steps(4, end) infinite; }
+@keyframes ell { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
+@media (prefers-reduced-motion: reduce) { .cp-ell::after { animation: none; content: "..."; } }
+
+/* Short screens (a 1280x720 recording): text stays full size; the answer card drops its least
+   important rows so a door card still fits unscrolled: the stats strip, the "Next door" chips, the
+   follow-up chips, and the forwardable blurb under a draft. */
+@media (max-height: 780px) {
+  .companion .card.open :is(.blk.b-stats, .blk.b-chips, .fups) { display: none; }
+  .companion .card.open .msg .blurb { display: none; }
+  .cp-lead { font-size: 16px; }
+  .companion { top: 12px; bottom: 12px; }
+  .companion.answering .cp-hd { height: 34px; }
+  .companion.answering .cp-ask { padding-bottom: 10px; }
+}
+
+/* door tiles: the evidence line gets three lines, and the action has its own line under "via" */
+.door-tile .dt-why { -webkit-line-clamp: 3; line-clamp: 3; }
+.door-tile .dt-foot { flex-direction: column; align-items: flex-start; gap: 2px; }
+.door-tile .dt-act { margin-left: 0; max-width: 100%; }

@@ -14,6 +14,7 @@ import { CityBlock, PostsBlock } from './city';
 import { BarsBlock, CalloutBlock, ChipsBlock, CompareBlock, MinimapBlock, StatsBlock, StepsBlock, TimelineBlock } from './gen';
 import { PassesBlock } from './StreetPassBlock';
 import { DoorsBlock } from './Doors';
+import { ANSWER_RIGHT_PX } from '@/ui/layout';
 
 /** Every node an answer mentions, in order, without repeats. */
 function refsOf(blocks: Block[]): NodeRef[] {
@@ -147,10 +148,10 @@ export function AnswerView({ answer }: { answer: Answer }) {
       const hl = useRooms.getState().highlight;
       const g = useRooms.getState().graph;
       const elsewhere = framed?.type === 'path' && !!framed.fromId && framed.fromId !== g?.meId && !!g?.people[framed.fromId];
-      if (framed && hl) world()?.frame(hl.nodes, 432, elsewhere ? 'chain' : 'me');
-      else if (framed?.type === 'door') world()?.frame([framed.door.target], 432);
-      else if (mine) world()?.frame(mine.nodes, 432, 'people');
-      else if (fly?.type === 'flyTo') world()?.frame([fly.ref], 432);
+      if (framed && hl) world()?.frame(hl.nodes, ANSWER_RIGHT_PX, elsewhere ? 'chain' : 'me');
+      else if (framed?.type === 'door') world()?.frame([framed.door.target], ANSWER_RIGHT_PX);
+      else if (mine) world()?.frame(mine.nodes, ANSWER_RIGHT_PX, 'people');
+      else if (fly?.type === 'flyTo') world()?.frame([fly.ref], ANSWER_RIGHT_PX);
     }, 80);
     return () => {
       clearTimeout(t);
