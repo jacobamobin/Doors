@@ -14,6 +14,7 @@ import * as THREE from 'three/webgpu';
 import { ShapeUtils, Vector2 } from 'three';
 import { attribute, cameraPosition, clamp, color, float, fract, max, mix, normalLocal, positionLocal, positionWorld, smoothstep, step, uniform, vec3 } from 'three/tsl';
 import { cityFade, rim } from './buildings';
+import { night, windows } from './light';
 import { toLocal, type LatLng } from './projection';
 
 interface Data { box: { s: number; w: number; n: number; e: number }; b: number[][] }
@@ -27,8 +28,8 @@ export const LANDMARKS = {
 const CELL = 1100; // metres
 const CLASSES = [0, 22, 60]; // low, mid, tower (metres)
 
-/** 0 = day, 1 = night: lit windows on the towers (`?tod=night|dusk|day`) */
-export const night = uniform(0);
+/** 0 = day, 1 = night (`?tod=night|dusk`), shared with every material: see light.ts */
+export { night };
 const camDist = uniform(3000);
 const homeR = uniform(1600);
 
@@ -257,9 +258,8 @@ function material() {
   // high things catch a little more light: the skyline reads against the haze
   const lift = mix(float(0.97), float(1.03), smoothstep(20, 200, y));
   mat.colorNode = mix(wall, roof, isRoof).mul(ao).mul(glass).mul(lift);
-  // night: warm lit windows on the towers, some floors dark
-  const lit = step(0.45, fract(sd.mul(91.7).add(y.div(3.4).floor().mul(0.618))));
-  mat.emissiveNode = color('#ffcf8a').mul(band.mul(lit).mul(night).mul(0.85));
+  // after dark: lit windows on everything with floors
+  mat.emissiveNode = windows(y, normalLocal, sd, step(7, h));
   return mat;
 }
 

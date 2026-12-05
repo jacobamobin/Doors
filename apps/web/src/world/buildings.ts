@@ -8,6 +8,7 @@ import * as THREE from 'three/webgpu';
 import { ShapeUtils, Vector2 } from 'three';
 import { attribute, color, exp, float, Fn, mix, normalLocal, positionLocal, smoothstep, sin, cos, uniform, vec3, max } from 'three/tsl';
 import type { Area } from './area';
+import { windows } from './light';
 
 export const ripple = uniform(0); // wave front radius in metres
 export const cityFade = uniform(0); // 0 = city fully up, 1 = city sunk (network view)
@@ -103,6 +104,7 @@ export function buildCity(area: Area, radius: number, mark?: { x: number; z: num
   // the marked building (Stan HQ) wears a warm tint of the accent
   const tint = mix(base, mix(base, vec3(ACCENT.r, ACCENT.g, ACCENT.b), 0.32), attribute<'float'>('aHi', 'float'));
   mat.colorNode = mix(tint.mul(ao), vec3(ACCENT.r, ACCENT.g, ACCENT.b), front.mul(0.35));
+  mat.emissiveNode = windows(positionLocal.y.mul(grow), normalLocal, sd, float(1));
   const mesh = new THREE.Mesh(g, mat);
   mesh.castShadow = true;
   mesh.receiveShadow = true;

@@ -35,6 +35,12 @@ export class Arcs {
   constructor(private svg: SVGSVGElement, host: HTMLElement) {
     this.tip = document.createElement('div');
     this.tip.className = 'arc-tip';
+    // routes glow: a soft blur of the line under the line itself (the SVG side of the bloom)
+    if (!svg.querySelector('#arc-glow')) {
+      const defs = document.createElementNS(NS, 'defs');
+      defs.innerHTML = '<filter id="arc-glow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="3.2" result="b"/><feComponentTransfer in="b" result="g"><feFuncA type="linear" slope="0.75"/></feComponentTransfer><feMerge><feMergeNode in="g"/><feMergeNode in="SourceGraphic"/></feMerge></filter>';
+      svg.prepend(defs);
+    }
     host.appendChild(this.tip);
     // the tip never outlives the hover: any click, scroll, key or camera move clears it
     const hide = () => this.hideTip();
@@ -74,6 +80,8 @@ export class Arcs {
       const el = document.createElementNS(NS, 'path');
       el.setAttribute('class', `arc arc-${spec.strength}`);
       el.setAttribute('pathLength', '1');
+      const route = spec.strength === 'path' || spec.strength === 'confirmed';
+      if (route) el.setAttribute('filter', 'url(#arc-glow)');
       const hit = document.createElementNS(NS, 'path');
       hit.setAttribute('class', 'arc-hit');
       hit.addEventListener('pointerenter', (e) => this.showTip(spec, e));
@@ -85,6 +93,7 @@ export class Arcs {
         pulse = document.createElementNS(NS, 'path');
         pulse.setAttribute('class', 'arc-pulse');
         pulse.setAttribute('pathLength', '1');
+        if (route) pulse.setAttribute('filter', 'url(#arc-glow)');
         pulse.style.animationDelay = `${-((i * 0.37) % 2.6).toFixed(2)}s`;
       }
       this.svg.appendChild(el);
