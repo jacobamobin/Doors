@@ -84,7 +84,7 @@ async function loadSwarm(sessionId: string): Promise<Swarm> {
   if (need.length) {
     const got = await sql()<{ id: string; url: string | null; people: string[]; events: string[]; next: string[]; data: Record<string, unknown> | null }[]>`
       select j.id, j.result->>'url' as url,
-        case when j.kind like 'agent\\_%' then j.result->'data' - 'facts' end as data,
+        case when j.kind like 'agent\\_%' then (j.result->'data') - 'facts' end as data,
         array(select n->>'id' from jsonb_array_elements(case when jsonb_typeof(j.result->'nodes') = 'array' then j.result->'nodes' else '[]' end) n where n->>'kind' = 'person') as people,
         array(select n->>'id' from jsonb_array_elements(case when jsonb_typeof(j.result->'nodes') = 'array' then j.result->'nodes' else '[]' end) n where n->>'kind' = 'event') as events,
         array(select (n->>'kind') || ':' || (n->>'key') from jsonb_array_elements(case when jsonb_typeof(j.result->'next') = 'array' then j.result->'next' else '[]' end) n) as next

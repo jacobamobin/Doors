@@ -363,10 +363,14 @@ async function saveFinding(f: Finding, page: StoredPage, g: { subject: string | 
 async function toolRole(t: Task, ctx: AgentCtx, rec: Recorder, out: TaskOutcome): Promise<string | null> {
   const g = await goalFor(t);
   if (!g) { out.found = {}; return null; }
-  rec.page(t.url ?? t.target, g.goal.slice(0, 120), true);
+  // A page task names its page now; a person task shows the last page it read (set by each successful read below).
+  if (t.url) rec.page(t.url, g.goal.slice(0, 120), true); else rec.data.title = g.goal.slice(0, 120);
   const env = {
     lane: ctx.lane, spend: ctx.spend ?? new SpendGuard(LIVE_CAPS), claims: ctx.claims ?? new Map(), deadline: ctx.deadline ?? Date.now() + 60_000,
-    step: (st: ToolStep) => { rec.step(st, g.goal); out.found.toolCalls = (out.found.toolCalls ?? 0) + 1; },
+    step: (st: ToolStep) => {
+      if (st.ok && /^https?:\/\//.test(st.arg) && (st.tool === 'fetch_page' || st.tool === 'read_stored')) rec.page(st.arg, rec.data.title ?? '', st.tool === 'read_stored');
+      rec.step(st, g.goal); out.found.toolCalls = (out.found.toolCalls ?? 0) + 1;
+    },
     tokens: (p: number, c: number) => rec.tokens(p, c),
     save: (f: Finding, page: StoredPage) => saveFinding(f, page, g, t, ctx, rec, out),
     readStored,
