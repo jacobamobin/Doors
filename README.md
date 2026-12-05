@@ -22,3 +22,7 @@ pnpm migrate
 pnpm dev               # site on :3000
 pnpm worker            # in a second terminal
 ```
+
+## Map data
+
+The city view's Greater Toronto map (Lake Ontario, freeways, rivers, parks, municipal boundaries, TTC and GO lines, the downtown streets) and the 3D buildings round you are © OpenStreetMap contributors, available under the Open Database License (https://www.openstreetmap.org/copyright). The static GTA file `apps/web/public/geo/gta.json` is rebuilt with `node scripts/osm-geography.mts` (add `--refetch` to download fresh Overpass extracts).

@@ -80,7 +80,7 @@ export function Calendar() {
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => { listRef.current?.scrollTo({ top: 0 }); }, [sel, filters, found]);
   const shiftMonth = (d: number) => setMonth((m) => { const n = new Date(m); n.setMonth(m.getMonth() + d); return n; });
-  const pick = (e: CityEvent) => { openEvent(e); world()?.flyToCity(e.id); };
+  const pick = (e: CityEvent) => { openEvent(e); world()?.flyToCity(e.id, undefined, e); };
   const toggle = (f: Filter) => setFilters((s) => { const n = new Set(s); if (n.has(f)) n.delete(f); else n.add(f); return n; });
   const rangeLabel = found ? `${agenda.length} match${agenda.length === 1 ? '' : 'es'}` : sel.week
     ? `Week of ${startOfWeek(sel.day).toLocaleDateString('en-CA', { month: 'short', day: 'numeric' })}`
@@ -146,7 +146,7 @@ export function Calendar() {
               {found && past && !prevPast && <div className="ag-div" role="separator">Past</div>}
               <button className={`ag ${past ? 'past' : ''} ${openId === e.id ? 'on' : ''} ${e.mine ? 'mine' : ''}`} onClick={() => pick(e)}>
                 <span className="ag-t"><b>{found ? s.toLocaleDateString('en-CA', { month: 'short', day: 'numeric' }) : sel.week ? s.toLocaleDateString('en-CA', { weekday: 'short', day: 'numeric' }) : ''}</b>{found && otherYear ? s.getFullYear() : timeOf(e)}</span>
-                <span className="ag-bd"><b>{e.name}</b><small>{e.placeName ?? 'Venue to be announced'}{e.area ? ` · ${e.area}` : ''}{e.attendeeCount != null ? ` · ${e.attendeeCount} going` : ''}{e.postCount > 0 ? ` · ${e.postCount} posts` : ''}</small></span>
+                <span className="ag-bd"><b>{e.name}</b><small>{e.placeName ?? 'Venue to be announced'}{e.area ? ` · ${e.area}` : ''}{e.attendeeCount != null ? ` · ${e.attendeeCount} ${e.countLabel ?? 'going'}` : ''}{e.postCount > 0 ? ` · ${e.postCount} posts` : ''}</small></span>
               </button>
             </Fragment>
           );

@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Edge, Graph, NodeRef } from '@rooms/core';
 import { useRooms } from '@/state/store';
 import { connectionsOf, eventTime, knows, nodeName, otherEnd, sharedEvents } from '@/state/graph';
@@ -9,7 +9,8 @@ import { grabbable } from './drag';
 import { More } from '@/catalog/cards';
 import { CoverHero, PersonPosts, PostsSection } from './Posts';
 import { AttendeesSection } from './Attendees';
-import { details, HackathonSection, richEnough, useDetails } from './Hackathon';
+import { LinkIcons, metaLine } from './PersonMeta';
+import { CardTabs, details, HackathonSection, richEnough, useDetails, type CardTab } from './Hackathon';
 
 /** rows per group before "+N more"; tighter when several groups share the card */
 const capFor = (groups: number) => (groups > 1 ? 4 : 6);
@@ -88,10 +89,10 @@ export function ConnectionCard() {
       return (
         <div className="who-hd" style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
           <Avatar name={p.name} photoUrl={p.photoUrl} size={52} refNode={n} kind={n.id === g.meId ? 'me' : data.known.has(n.id) ? 'known' : undefined} />
-          <div style={{ minWidth: 0 }}>
-            <div className="kicker">{n.id === g.meId ? 'You' : data.known.has(n.id) ? 'In your rooms' : p.publicRole ? p.publicRole : 'Via your network'}</div>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div className="kicker who-k"><span>{n.id === g.meId ? 'You' : data.known.has(n.id) ? 'In your rooms' : p.publicRole && !metaLine(p).includes(p.publicRole) ? p.publicRole : 'Via your network'}</span><LinkIcons p={p} /></div>
             <div className="title">{p.name}</div>
-            <div className="sub">{p.headline}</div>
+            {metaLine(p) && <div className="sub one" title={metaLine(p)}>{metaLine(p)}</div>}
             {n.id !== g.meId && shared.length > 0 && (
               <div className="sub" style={{ color: 'var(--accent-ink)', marginTop: 2 }}>{shared.length} room{shared.length === 1 ? '' : 's'} together · last at {g.events[shared[0]]?.name}</div>
             )}
@@ -141,7 +142,7 @@ export function ConnectionCard() {
   const ev = n.kind === 'event' ? g.events[n.id] : null;
   const evAttendees = ev ? (ev as { attendeeCount?: number | null }).attendeeCount ?? null : null;
   const evPosts = ev ? (ev as { postCount?: number }).postCount ?? 0 : 0;
-  const roomTabs: RoomTab[] = ev
+  const roomTabs: CardTab[] = ev
     ? [
         { key: 'overview', label: 'Overview', body: <>{groupsView}{!(evAttendees && evAttendees > 0) && <AttendeesSection eventId={n.id} attendeeCount={evAttendees} />}</> },
         ...(evAttendees && evAttendees > 0 ? [{ key: 'people', label: 'People', n: evAttendees, body: <AttendeesSection eventId={n.id} attendeeCount={evAttendees} /> }] : []),
@@ -159,30 +160,8 @@ export function ConnectionCard() {
       {ev && rich ? (
         <HackathonSection e={{ id: n.id, attendeeCount: evAttendees, postCount: evPosts, coverUrl: ev.coverUrl ?? null }} lead={groupsView} />
       ) : ev ? (
-        <RoomTabs tabs={roomTabs} />
+        <CardTabs tabs={roomTabs} />
       ) : groupsView}
-    </div>
-  );
-}
-
-interface RoomTab { key: string; label: string; n?: number | null; body: ReactNode }
-/** A room's sections as tabs (one section needs no tab bar); the panel scrolls, the card does not. */
-function RoomTabs({ tabs }: { tabs: RoomTab[] }) {
-  const [tab, setTab] = useState(tabs[0]?.key ?? '');
-  const cur = tabs.find((t) => t.key === tab) ?? tabs[0];
-  if (!cur) return null;
-  return (
-    <div className="hk">
-      {tabs.length > 1 && (
-        <div className="hk-tabs" role="tablist">
-          {tabs.map((t) => (
-            <button key={t.key} role="tab" aria-selected={t.key === cur.key} className={t.key === cur.key ? 'on' : ''} onClick={() => setTab(t.key)}>
-              {t.label}{t.n ? <small>{t.n.toLocaleString('en-CA')}</small> : null}
-            </button>
-          ))}
-        </div>
-      )}
-      <div className="hk-panel" role={tabs.length > 1 ? 'tabpanel' : undefined}>{cur.body}</div>
     </div>
   );
 }

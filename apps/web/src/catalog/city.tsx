@@ -34,15 +34,15 @@ export function CityBlock({ block }: { block: object }) {
     if (!c.on) c.setOn(true);
     if (!c.events.some((x) => x.id === e.id)) useCity.setState({ events: [...c.events, e].sort((x, y) => x.startsAt.localeCompare(y.startsAt)) });
     c.openEvent(e);
-    setTimeout(() => world()?.flyToCity(e.id), 60);
+    setTimeout(() => world()?.flyToCity(e.id, undefined, e), 60);
   };
   return (
     <div className="c-city comp">
       {b.title && <div className="sect">{b.title}</div>}
       {list.slice(0, 12).map((e) => (
         <button key={e.id} className="ag" onClick={() => open(e)}>
-          <span className="ag-t"><b>{new Date(e.startsAt).toLocaleDateString('en-CA', { weekday: 'short', day: 'numeric' })}</b>{timeOf(e)}</span>
-          <span className="ag-bd"><b>{e.name}</b><small>{e.placeName ?? 'Venue to be announced'}{e.area ? ` · ${e.area}` : ''}{e.attendeeCount != null ? ` · ${e.attendeeCount} going` : ''}</small></span>
+          <span className="ag-t"><b>{new Date(e.startsAt).toLocaleDateString('en-CA', { month: 'short', day: 'numeric' })}</b>{new Date(e.startsAt).toLocaleDateString('en-CA', { weekday: 'short' })} · {timeOf(e)}</span>
+          <span className="ag-bd"><b>{e.name}</b><small>{e.placeName ?? 'Venue to be announced'}{e.area ? ` · ${e.area}` : ''}{e.attendeeCount != null ? ` · ${e.attendeeCount} ${e.countLabel ?? 'going'}` : ''}</small></span>
         </button>
       ))}
     </div>

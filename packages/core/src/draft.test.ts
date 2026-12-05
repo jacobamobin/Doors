@@ -32,4 +32,26 @@ describe('draft roles', () => {
     expect(roleProblem(args, body.replace('with her', 'with Isabella'), blurb)).toBeNull();
     expect(roleProblem(args, body.replace('with her', 'with Isabella') + ' You know hackathons well.', blurb)).toBe('claim not in the facts');
   });
+  it('person door: recipient is the via person, target is the person, no door, never garbled', async () => {
+    const david = P('d', 'David Vu');
+    const a: DraftArgs = { me, to, about: david, target: { kind: 'person', id: 'd' }, targetName: 'David Vu', evidence: [], channel: 'gmail',
+      facts: { meTo: { projects: ['Bin Buddy'], events: [] }, toAbout: { projects: [], events: ['SolutionHacks', 'HackAI'] }, meAbout: { projects: [], events: [] } } };
+    const garbled = async () => JSON.stringify({ subject: 'x', body: 'Hi David, want to catch up? note: role check failed', blurb: 'They want to meet.' });
+    const d = await draftMessage(a, garbled);
+    expect(d.body).toContain('Hi Aathithya');
+    expect(d.body).toContain('David Vu');
+    expect(d.body).not.toMatch(/role check|failed|catch up/);
+    expect(d.blurb).toContain('wants to meet David');
+    expect(d.subject).toBe('Intro to David Vu?');
+  });
+});
+
+import { test } from 'vitest';
+describe('draft facts', () => {
+  test('a project the pair did not build together is rejected', () => {
+    const a: DraftArgs = { me: P('m', 'Jacob Mobin'), to: P('a', 'Aathithya Ananth'), about: null, target: { kind: 'person', id: 'a' }, targetName: 'Aathithya Ananth', channel: 'gmail',
+      evidence: ['Built "Ability" together', 'Built "JustAStartUp" together'], facts: { meTo: { projects: ['Bin Buddy'], events: [] }, toAbout: { projects: [], events: [] }, meAbout: { projects: [], events: [] } } };
+    expect(roleProblem(a, 'Hi Aathithya,\n\nWant to catch up? We built Bin Buddy together, and also Ability and JustAStartUp.\n\nJacob', 'Jacob Mobin built Bin Buddy with Aathithya.')).toMatch(/not shared/);
+    expect(roleProblem(a, 'Hi Aathithya,\n\nWant to catch up? We built Bin Buddy together.\n\nJacob', 'Jacob Mobin built Bin Buddy with Aathithya.')).toBeNull();
+  });
 });

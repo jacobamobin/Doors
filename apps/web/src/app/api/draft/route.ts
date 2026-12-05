@@ -22,8 +22,11 @@ export async function POST(req: Request) {
   if (!g) return bad('Temporarily unavailable', 503);
   const me = g.people[g.meId], to = g.people[b.toId];
   if (!me || !to || !inGraph(g, t)) return bad('Unknown person or target', 404);
+  // An intro asks the bridge about someone else: never fall back to a catch-up with the same person.
+  if (b.aboutId && b.aboutId === b.toId) return bad('aboutId must differ from toId');
   if (!allow(`draft:${b.sessionId}`)) return bad('Slow down a little', 429);
-  const about = b.aboutId ? g.people[b.aboutId] ?? null : null;
+  // A person door: the recipient is the via person, the target person is who to be introduced to.
+  const about = b.aboutId ? g.people[b.aboutId] ?? null : t.kind === 'person' && t.id !== b.toId ? g.people[t.id] ?? null : null;
   const targetName = t.kind === 'person' ? g.people[t.id]?.name : t.kind === 'event' ? g.events[t.id]?.name : g.places[t.id]?.name;
   const channel = b.channel ?? pickChannel(to, b.mode === 'hired' ? 'hired' : 'in');
   const evidence = g.edges.filter((e) => (e.src.id === b.toId || e.dst.id === b.toId)).slice(0, 5).map((e) => e.evidence);

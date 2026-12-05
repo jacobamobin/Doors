@@ -3,32 +3,43 @@ import type React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { NodeRef, Person } from '@rooms/core';
 import { useRooms } from '@/state/store';
-import { clock } from '@/state/clock';
 import { nodeName } from '@/state/graph';
 import { Avatar } from '@/ui/Avatar';
 import { CHANNELS, draftLocal, openUrl, pickChannel, type Channel, type Draft } from './draft';
 import { introUrl } from './intro';
 import { fetchDraft, isFixture } from '@/state/api';
 
-/** Types text in on the shared clock (so it also plays under a deterministic tick). */
-function useTyped(text: string, cps = 90) {
+/** The whole type-in, from the moment a draft is shown (waiting for the server's text included), in ms. */
+const TYPE_BUDGET_MS = 2000;
+/** On its own a draft types at this rate, and never slower than the budget allows. */
+const CPS = 90;
+/**
+ * Types text in by wall time (performance.now, not the shared clock, which caps a frame at 50 ms
+ * and so ran slow on a busy page), finishing by `deadline` whatever the channel or length: time spent
+ * waiting for the server's draft comes out of the same budget. A timer finishes it even if no frame runs.
+ */
+function useTyped(text: string, deadline: number) {
   const [n, setN] = useState(0);
   useEffect(() => {
+    const start = performance.now();
+    const dur = Math.min(text.length / CPS * 1000, Math.max(0, deadline - start));
+    if (!text.length || dur < 60) { setN(text.length); return; }
     setN(0);
-    const start = clock.now;
-    const speed = Math.max(cps, text.length / 1.6);
-    const off = clock.onTick(() => {
-      const k = Math.min(text.length, Math.floor((clock.now - start) * speed));
+    let raf = 0;
+    const tick = () => {
+      const k = Math.min(text.length, Math.floor(((performance.now() - start) / dur) * text.length));
       setN(k);
-      if (k >= text.length) off();
-    });
-    return () => { off(); };
-  }, [text, cps]);
+      if (k < text.length) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    const end = setTimeout(() => { cancelAnimationFrame(raf); setN(text.length); }, dur + 30);
+    return () => { cancelAnimationFrame(raf); clearTimeout(end); };
+  }, [text, deadline]);
   return { shown: text.slice(0, n), typing: n < text.length };
 }
 
-function Screen({ d, to, pending }: { d: Draft; to: Person; pending?: boolean }) {
-  const typed = useTyped(pending ? '' : d.body);
+function Screen({ d, to, pending, deadline }: { d: Draft; to: Person; pending?: boolean; deadline: number }) {
+  const typed = useTyped(pending ? '' : d.body, deadline);
   // the full text is laid out invisibly underneath, so the bubble has its final size from the first
   // letter and nothing below it moves while it types
   // while the server writes, the local draft holds the space invisibly and a quiet typing indicator
@@ -87,6 +98,8 @@ export function MessagePreview({ toId, aboutId, target, mode, initial }: { toId:
   const tm = useRef<ReturnType<typeof setTimeout> | null>(null);
   const useServer = !isFixture() && !!sessionId && mode !== 'hi';
   const got = server[channel];
+  // the type-in budget runs from when this channel's draft is first shown
+  const deadline = useMemo(() => performance.now() + TYPE_BUDGET_MS, [channel]);
   useEffect(() => {
     if (!useServer || got) return;
     setServer((m) => ({ ...m, [channel]: 'loading' }));
@@ -117,7 +130,7 @@ export function MessagePreview({ toId, aboutId, target, mode, initial }: { toId:
           ))}
         </div>
       </div>
-      <Screen d={d} to={to} pending={pending} key={d.channel + (pending ? '…' : d.body)} />
+      <Screen d={d} to={to} pending={pending} deadline={deadline} key={d.channel + (pending ? '…' : d.body)} />
       <div className={`acts ${pending ? 'wait' : ''}`}>
         <button className="btn sm" onClick={() => copy(d.subject ? `${d.subject}\n\n${d.body}` : d.body, 'msg')}>{copied === 'msg' ? 'Copied' : 'Copy'}</button>
         <a className="btn sm" href={openUrl(d, to)} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }}>Open in {CHANNELS.find((c) => c.id === d.channel)!.label}</a>

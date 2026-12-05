@@ -20,6 +20,8 @@ for (const raw of urls) {
     ev = { id: row.id, name: row.name };
   }
   await addEdge({ src: { kind: 'person', id: person.id }, dst: { kind: 'event', id: ev.id }, kind: 'attended', evidence: `${LUMA_GOING}: ${ev.name}`, sourceUrl: ev.url ?? url, confidence: 0.95 });
+  // A same-url edge written by an earlier paste would block the insert above: upgrade its evidence.
+  await db`update edges set evidence = ${`${LUMA_GOING}: ${ev.name}`} where src_id = ${person.id} and dst_id = ${ev.id} and kind = 'attended' and evidence = 'You added this event'`;
   console.log(`${person.name} -> ${ev.name} (${url})`);
 }
 forgetGraphs();

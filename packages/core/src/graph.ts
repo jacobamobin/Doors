@@ -166,7 +166,7 @@ function closeEvidence(idx: Index, counts: Map<string, number>, a: string, b: st
 
 export interface PathStep { personId: string; evidence: string; sourceUrl: string }
 
-function pathIn(idx: Index, from: string, to: string, maxHops: number): PathStep[] | null {
+function pathIn(idx: Index, from: string, to: string, maxHops: number, edgeOk?: (a: string, b: string) => boolean): PathStep[] | null {
   if (!(from in idx.g.people) || !(to in idx.g.people) || from === to) return null;
   const prev = new Map<string, string>();
   let frontier = [from];
@@ -175,14 +175,14 @@ function pathIn(idx: Index, from: string, to: string, maxHops: number): PathStep
     const next: string[] = [];
     for (const id of frontier) {
       for (const nb of [...idx.neighbours(id)].sort()) {
-        if (seen.has(nb)) continue;
+        if (seen.has(nb) || (edgeOk && !edgeOk(id, nb))) continue;
         seen.add(nb);
         prev.set(nb, id);
         if (nb === to) {
           const ids: string[] = [];
           for (let c: string | undefined = to; c && c !== from; c = prev.get(c)) ids.unshift(c);
           return ids.map((pid, i) => {
-            const best = idx.evidence(i === 0 ? from : ids[i - 1], pid).sort((a, b) => b.w - a.w)[0];
+            const best = idx.evidence(i === 0 ? from : ids[i - 1], pid).sort((a, b) => b.w - a.w || Number(a.text.startsWith('Both ')) - Number(b.text.startsWith('Both ')))[0];
             return { personId: pid, evidence: best.text, sourceUrl: best.sourceUrl };
           });
         }
@@ -192,6 +192,26 @@ function pathIn(idx: Index, from: string, to: string, maxHops: number): PathStep
     frontier = next;
   }
   return null;
+}
+
+export type PathStrength = 'teammates' | 'close' | 'crowd';
+/**
+ * The route to prefer for an introduction: teammate links first (shortest such chain), then teammate or small-event or confirmed ties,
+ * and only when neither exists any co-attendance of a big event, flagged as 'crowd'.
+ */
+export function strongPathBetween(input: Graph, from: string, to: string, maxHops = 3, avoid?: string): { steps: PathStep[]; strength: PathStrength } | null {
+  const g = visible(input);
+  const idx = new Index(g);
+  const counts = attendeeCounts(g);
+  const team = (a: string, b: string) => (idx.teammates.get(a) ?? []).some((e) => e.src.id === b || e.dst.id === b);
+  const ok = (f: (a: string, b: string) => boolean) => (a: string, b: string) => b !== avoid && f(a, b);
+  const closeOk = (a: string, b: string) => team(a, b) || closeEvidence(idx, counts, a, b).length > 0;
+  const steps1 = pathIn(idx, from, to, maxHops, ok(team));
+  if (steps1) return { steps: steps1, strength: 'teammates' };
+  const steps2 = pathIn(idx, from, to, maxHops, ok(closeOk));
+  if (steps2) return { steps: steps2, strength: 'close' };
+  const steps3 = pathIn(idx, from, to, maxHops, ok(() => true));
+  return steps3 ? { steps: steps3, strength: 'crowd' } : null;
 }
 
 export function pathBetween(g: Graph, from: string, to: string, maxHops = 3): PathStep[] | null {
@@ -262,10 +282,17 @@ export function computeDoor(input: Graph, target: NodeRef): DoorAnswer {
     for (const k of [...known].sort()) {
       if (k === pid) continue;
       const shared = closeEvidence(idx, counts, k, pid);
-      if (shared.length && total(shared) > total(viaEv)) { via = k; viaEv = shared; }
+      const strength = (x: Ev[]) => total(x) + (x.some((v) => !v.text.startsWith('Both ')) ? 10 : 0);
+      if (shared.length && strength(shared) > strength(viaEv)) { via = k; viaEv = shared; }
     }
     if (via) {
-      const all = [...evs, ...viaEv, ...cross(pid)];
+      // Say plainly how this person is linked to the via person, and when that link is a different event from the door.
+      const vName = g.people[via].name;
+      const doorName = target.kind === 'event' ? g.events[target.id]?.name : null;
+      const viaLines: Ev[] = viaEv.map((v) => v.text.startsWith('Both at ')
+        ? { ...v, text: `${v.text} with ${vName}${doorName && v.text !== `Both at ${doorName}` ? ` (a different event from ${doorName})` : ''}` }
+        : { ...v, text: `With ${vName}: ${v.text.charAt(0).toLowerCase()}${v.text.slice(1)}` });
+      const all = [...viaLines, ...evs, ...cross(pid)];
       answer.oneHop.push({ personId: pid, via, evidence: strip(all), score: total(all) });
     } else if (g.people[pid].publicRole) {
       const path = pathIn(idx, g.meId, pid, 3);
@@ -334,7 +361,7 @@ export function sharedHistory(input: Graph, a: string, b: string): SharedHistory
     projects,
     lastSeen: dated ? { eventId: dated.eventId, name: dated.name, startsAt: dated.startsAt!, placeName: dated.placeName } : null,
     totalHours: Math.round(events.reduce((s, e) => s + (e.hours ?? 0), 0) * 10) / 10,
-    totalLabel: durationLabel(events.reduce((s, e) => s + (e.hours ?? 0), 0)),
+    totalLabel: null, // hours are not a reliable measure of time together; the card shows the event count
     mutual: [...na].filter((x) => nb.has(x) && x !== a && x !== b).sort(),
   };
 }

@@ -1,11 +1,11 @@
 'use client';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useRooms, type Answer } from '@/state/store';
 import { world } from '@/world/instance';
 import { cleanMsg } from '@/ui/format';
 import type { NodeRef } from '@rooms/core';
 import type { Block } from './blocks';
-import { EventCard, IntroCard, Lead, Note, PathView, PeopleRow, PlaceCard, ScheduleCard } from './cards';
+import { EventCard, IntroCard, Lead, ListBlock, Note, PathView, PeopleRow, PlaceCard, ScheduleCard } from './cards';
 import { DoorAnswer } from './DoorAnswer';
 import { MessagePreview } from './MessagePreview';
 import { doorMode } from './local';
@@ -29,12 +29,30 @@ function refsOf(blocks: Block[]): NodeRef[] {
 
 /** Each person once per answer: a door's rows win over a people list naming the same people. */
 function tidy(blocks: Block[]): Block[] {
+  // a drafted message never opens by itself: next to an intro card it waits behind that card's
+  // draft button (which starts from this draft); elsewhere it shows as a button
+  const intro = blocks.find((b) => b.type === 'intro');
+  if (intro) {
+    const draft = blocks.find((b) => b.type === 'draft');
+    blocks = blocks.filter((b) => b.type !== 'draft').map((b) => (b === intro && draft ? ({ ...b, draft } as Block) : b));
+  }
   const door = blocks.find((b) => b.type === 'door');
   if (!door || door.type !== 'door') return blocks;
   const inDoor = new Set([...door.door.known, ...door.door.oneHop, ...door.door.outside].map((r) => r.personId));
   return blocks
     .map((b) => (b.type === 'people' ? { ...b, people: b.people.filter((p) => !inDoor.has(p.personId)) } : b))
     .filter((b) => b.type !== 'people' || b.people.length > 0);
+}
+
+/** A drafted message behind a button: opening it is the user's choice. */
+function DraftBlock({ name, children }: { name: string | null; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="c-draft">
+      <button className={`btn sm ${open ? '' : 'accent'}`} onClick={() => setOpen(!open)}>{open ? 'Hide draft' : `Draft message${name ? ` to ${name.split(' ')[0]}` : ''}`}</button>
+      {open && children}
+    </div>
+  );
 }
 
 /** The catalogue: every block type an answer may use. Unknown types render nothing. */
@@ -44,7 +62,11 @@ function BlockView({ block, query, cap }: { block: Block; query: string; cap: nu
   switch (block.type) {
     case 'text': return <Lead text={block.text} />;
     case 'people': return <PeopleRow title={block.title || undefined} cap={cap} people={block.people.map((p) => ({ personId: p.personId, reason: p.reason, sourceUrl: p.sourceUrl ?? undefined }))} />;
-    case 'intro': return <IntroCard personId={block.personId} why={block.why} history={block.history} path={block.path} />;
+    case 'intro': {
+      const d = (block as { draft?: Extract<Block, { type: 'draft' }> }).draft;
+      const dt = d ? d.target ?? { kind: 'person' as const, id: d.aboutId ?? d.toId } : null;
+      return <IntroCard personId={block.personId} why={block.why} history={block.history} path={block.path} draft={d && dt ? { toId: d.toId, aboutId: d.aboutId, target: dt, mode: d.aboutId ? doorMode(g, dt, query) : 'hi', draft: { ...d.draft } } : undefined} />;
+    }
     case 'path': return <PathView from={block.fromId && g.people[block.fromId] ? block.fromId : g.meId} to={block.toId} given={block.steps} />;
     case 'event': return <><EventCard eventId={block.eventId} /><Note text={block.note} /></>;
     case 'schedule': return <ScheduleCard title={block.title} items={block.items} />;
@@ -52,13 +74,14 @@ function BlockView({ block, query, cap }: { block: Block; query: string; cap: nu
     case 'door': return <DoorAnswer door={block.door} mode={doorMode(g, block.door.target, query)} />;
     case 'draft': {
       const target = block.target ?? { kind: 'person' as const, id: block.aboutId ?? block.toId };
-      return <MessagePreview toId={block.toId} aboutId={block.aboutId} target={target} mode={block.aboutId ? doorMode(g, target, query) : 'hi'} initial={{ ...block.draft }} />;
+      return <DraftBlock name={g.people[block.toId]?.name ?? null}><MessagePreview toId={block.toId} aboutId={block.aboutId} target={target} mode={block.aboutId ? doorMode(g, target, query) : 'hi'} initial={{ ...block.draft }} /></DraftBlock>;
     }
     case 'confirm': return <ConfirmCard action={block.action} label={block.label} payload={block.payload} />;
     case 'flyTo': return null;
     case 'posts': return <PostsBlock block={block} />;
     case 'cityEvents': return <CityBlock block={block} />;
-    default: return null;
+    // not in the typed contract yet: the data side may send it first
+    default: return (block as { type: string }).type === 'list' ? <ListBlock block={block} /> : null;
   }
 }
 

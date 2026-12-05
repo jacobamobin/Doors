@@ -52,7 +52,7 @@ export async function hackathonsOfPerson(who: string, personId?: string): Promis
   const [p] = personId ? await db`select id, name from people where id = ${personId}` : await db`select id, name from people where not hidden and (lower(name) = ${w} or lower(devpost) = ${w}) order by (devpost is not null) desc limit 1`;
   if (!p) return null;
   const rows = await db`select ev.name, ev.starts_at, ed.kind, ed.evidence from edges ed join events ev on ev.id = ed.dst_id
-    where ed.src_id = ${p.id} and ev.kind = 'hackathon' and ev.merged_into is null and not ed.hidden and ed.kind in ('attended', 'role_at', 'hosted') order by ev.starts_at desc nulls last`;
+    where ed.src_id = ${p.id} and ev.kind = 'hackathon' and ev.merged_into is null and ev.name not ilike '%[redacted]%' and not ed.hidden and ed.kind in ('attended', 'role_at', 'hosted') order by ev.starts_at desc nulls last`;
   const by = new Map<string, { name: string; startsAt: string | null; how: string }>();
   for (const r of rows) by.set(r.name, by.get(r.name) ?? { name: r.name, startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null, how: r.kind === 'role_at' ? 'judged' : r.kind === 'hosted' ? 'hosted' : /^Submitted/.test(r.evidence) ? 'built a project' : 'was there' });
   return { person: p.name, events: [...by.values()] };
@@ -61,7 +61,7 @@ export async function hackathonsOfPerson(who: string, personId?: string): Promis
 /** People whose projects list a technology ("react", "Node.js") at city hackathons. */
 export async function techUsers(tech: string, limit = 12): Promise<{ tech: string; projects: number; people: { name: string; projects: string[] }[] }> {
   const key = techKey(tech);
-  const rows = await sql()`select p.name as project, p.built_with, pe.name as person, ev.name as event from projects p join events ev on ev.id = p.event_id and ev.city and not ev.city_hidden
+  const rows = await sql()`select p.name as project, p.built_with, pe.name as person, ev.name as event from projects p join events ev on ev.id = p.event_id and ev.city and not ev.city_hidden and ev.name not ilike '%[redacted]%'
     left join project_members m on m.project_id = p.id left join people pe on pe.id = m.person_id and not pe.hidden
     where exists (select 1 from unnest(p.built_with) t where regexp_replace(regexp_replace(lower(t), '\\.js$', 'js'), '[^a-z0-9+#]+', '', 'g') = ${key})`;
   const people = new Map<string, Set<string>>(); const projects = new Set<string>();
@@ -72,7 +72,7 @@ export async function techUsers(tech: string, limit = 12): Promise<{ tech: strin
 /** Who judges the most city hackathons. */
 export async function topJudges(limit = 8): Promise<{ name: string; title: string | null; hackathons: number }[]> {
   const rows = await sql()`select pe.name, max(pe.public_role) as role, count(distinct ev.id)::int n from edges ed join people pe on pe.id = ed.src_id join events ev on ev.id = ed.dst_id
-    where ed.kind = 'role_at' and ed.evidence like 'Judge at %' and not ed.hidden and not pe.hidden and ev.merged_into is null and ev.kind = 'hackathon' and (ev.city or ev.lat is not null)
+    where ed.kind = 'role_at' and ed.evidence like 'Judge at %' and not ed.hidden and not pe.hidden and ev.merged_into is null and ev.kind = 'hackathon' and ev.name not ilike '%[redacted]%' and (ev.city or ev.lat is not null)
     group by pe.id, pe.name order by n desc, pe.name limit ${limit}`;
   return rows.map((r) => ({ name: r.name, title: (r.role as string | null)?.replace(/^Judge:\s*/, '') ?? null, hackathons: r.n }));
 }

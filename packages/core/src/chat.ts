@@ -1,10 +1,14 @@
 import type OpenAI from 'openai';
 import { z } from 'zod';
+import { isJunkTitle } from './city';
+import { twoSentences, scrubRedacted } from './text';
+import { eventFromTeamUp, teamUpBlocks, ensureLead } from './teamup';
 import { buildDoorResponse, bestSource, inGraph, type Answer, type Block, type Step } from './blocks';
 import { sql } from './sql';
 import { loadGraph, projectsOf, HERE_NOW } from './db';
 import { eventDetails, hackathonsOfPerson, techUsers, topJudges } from './hackq';
-import { parseCityQuestion, torontoDate, torontoDateTime } from './cityq';
+import { routeOf, INTRO_RE, CONNECT_RE, DOOR_RE, TEAM_RE, COMING_UP_RE, BUILT_MOST_RE } from './route';
+import { parseCityQuestion, torontoDate, torontoDateTime, upcomingOnly } from './cityq';
 import { findEventsByWords, listAttendees, listCityEvents, listPosts } from './citydb';
 import { draftMessage, draftFacts, momentsBetween, pickChannel, type Channel, type Draft } from './draft';
 import { computeDoor, knows, pathBetween, sharedHistory } from './graph';
@@ -15,7 +19,8 @@ import { describeConnection, findPersonLoose } from './connect';
 import { enqueue } from './queue';
 import { addEventUrl } from './sessions';
 import { classifyUserEventUrl } from './luma';
-import type { Graph, NodeRef } from './types';
+import type { Graph, NodeRef, Person } from './types';
+import type { PathStep, PathStrength } from './graph';
 import { socialAnswer } from './chatsocial';
 import { POST_PRESENCE } from './social';
 
@@ -42,7 +47,7 @@ const modelBlock = z.discriminatedUnion('type', [
 const answerArgs = z.object({ blocks: z.array(z.unknown()), followUps: z.array(z.string()).nullish() });
 
 const firstName = (n: string) => n.split(' ')[0];
-const twoSentences = (t: string) => (t.match(/[^.!?]+[.!?]+(\s|$)|[^.!?]+$/g) ?? [t]).slice(0, 2).join('').trim();
+
 
 const TOOLS: OpenAI.Chat.ChatCompletionTool[] = [
   fn('find_people', 'Find people in the graph by name, headline or public role.', { query: { type: 'string' } }, ['query']),
@@ -95,10 +100,19 @@ function systemPrompt(g: Graph, chips: NodeRef[]): string {
 
 export const CHAT_DEADLINE_MS = 25_000;
 
-export async function runChat(a: { sessionId: string; text: string; chips: NodeRef[]; signal?: AbortSignal }, emit: Emit): Promise<void> {
+/** Guard: an answer always opens with a sentence. */
+const leaded = (d: unknown, g?: Graph): unknown => {
+  const a = d as { blocks?: Block[] } | null;
+  return a && Array.isArray(a.blocks) && a.blocks.length ? { ...a, blocks: ensureLead(a.blocks, g) } : d;
+};
+export async function runChat(a: { sessionId: string; text: string; chips: NodeRef[]; signal?: AbortSignal }, emitRaw: Emit): Promise<void> {
+  // Redacted placeholder titles never reach the user, whatever code or model wrote the text.
+  let leadGraph: Graph | undefined;
+  const emit: Emit = (ev, d) => emitRaw(ev, ev === 'answer' ? leaded(scrubRedacted(d), leadGraph) : d);
   const step = (s: Step) => emit('step', s);
   step({ tool: 'graph', label: 'Reading your graph', nodes: [] });
   const g = await loadGraph(a.sessionId);
+  leadGraph = g;
   const text = a.text.trim();
 
   // A pasted link skips the model.
@@ -113,18 +127,73 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
     emit('answer', answer); emit('done', {}); return;
   }
 
+  // "Who have I built the most with?": teammate edges grouped by person, counted in code (no model, no invented figures).
+  if (BUILT_MOST_RE.test(text) && !TEAM_RE.test(text)) {
+    const by = new Map<string, { titles: Set<string>; url: string }>();
+    for (const e of g.edges) {
+      if (e.kind !== 'teammate' || e.src.kind !== 'person' || e.dst.kind !== 'person') continue;
+      const other = e.src.id === g.meId ? e.dst.id : e.dst.id === g.meId ? e.src.id : null;
+      if (!other || !(other in g.people)) continue;
+      const title = e.evidence.match(/"([^"]+)"/)?.[1] ?? e.evidence;
+      const cur = by.get(other) ?? { titles: new Set<string>(), url: e.sourceUrl };
+      cur.titles.add(title); by.set(other, cur);
+    }
+    // Real shared projects first, then real shared events (both counted from the graph), then name.
+    const evCount = new Map([...by.keys()].map((id) => [id, sharedHistory(g, g.meId, id).events.length] as const));
+    const ranked = [...by].sort((x, y) => y[1].titles.size - x[1].titles.size || (evCount.get(y[0]) ?? 0) - (evCount.get(x[0]) ?? 0) || (g.people[x[0]]?.name ?? '').localeCompare(g.people[y[0]]?.name ?? '')).slice(0, 5);
+    if (ranked.length) {
+      step({ tool: 'shared_history', label: 'Counting the projects you built with each teammate', nodes: ranked.map(([id]) => ({ kind: 'person' as const, id })) });
+      const n = (t: Set<string>, id: string) => `${t.size} project${t.size === 1 ? '' : 's'}${evCount.get(id) ? `, ${evCount.get(id)} event${evCount.get(id) === 1 ? '' : 's'} together` : ''}`;
+      const answer: Answer = {
+        blocks: [
+          { type: 'text', text: `You have built the most with ${ranked.slice(0, 3).map(([id, v]) => `${g.people[id].name} (${n(v.titles, id)})`).join('; ')}.` },
+          { type: 'people', title: 'Built the most with', people: ranked.map(([id, v]) => ({ personId: id, reason: `Built ${[...v.titles].slice(0, 4).map((t) => `"${t}"`).join(', ')} together${evCount.get(id) ? `; ${evCount.get(id)} event${evCount.get(id) === 1 ? '' : 's'} together` : ''}`, sourceUrl: v.url })) },
+        ],
+        followUps: [`How do ${firstName(g.people[ranked[0][0]].name)} and I connect?`, 'Who should I meet next?'],
+      };
+      emit('answer', answer); emit('done', {}); return;
+    }
+  }
+
+  // "How do I get introduced to X?": the strongest route (teammates first) in code, with the bridge as the intro card; the draft goes to the bridge.
+  const introQ = INTRO_RE.test(text) ? /(?:introduced|intro'?d|introduce me) to\s+(.+?)\s*[?.!]*$/i.exec(text) : null;
+  if (introQ) {
+    const target = findPersonLoose(g, introQ[1]);
+    const c = target ? describeConnection(g, g.meId, target.id) : null;
+    if (target && c) {
+      step({ tool: 'path_between', label: `Finding the best route to ${firstName(target.name)}`, nodes: [{ kind: 'person', id: g.meId }, ...c.steps.map((s) => ({ kind: 'person' as const, id: s.personId }))] });
+      const via = c.steps.length > 1 ? g.people[c.steps[0].personId] : null;
+      emit('answer', { blocks: introBlocks(g, target, c.steps, c.strength), followUps: via ? [`Draft a message to ${via.name} asking for an intro to ${target.name}`, `How do ${firstName(via.name)} and ${firstName(target.name)} connect?`] : [`Draft a message to ${target.name}`] } satisfies Answer); emit('done', {}); return;
+    }
+  }
+
+  // "What's coming up?": what is on now or upcoming in the user's own graph first, then a few upcoming city hackathons.
+  if (COMING_UP_RE.test(text)) {
+    step({ tool: 'upcoming_events', label: 'Looking at what is on now and coming up', nodes: [] });
+    const now = Date.now();
+    const endOf = (e: { startsAt: string | null; endsAt: string | null; kind: string }) => e.endsAt ? Date.parse(e.endsAt) : Date.parse(e.startsAt ?? '') + (e.kind === 'hackathon' ? 48 : 4) * 3600_000;
+    const mine = Object.values(g.events).filter((e) => e.startsAt && endOf(e) >= now).sort((x, y) => Number(isOn(y)) - Number(isOn(x)) || Date.parse(x.startsAt!) - Date.parse(y.startsAt!)).slice(0, 8);
+    const mineIds = new Set(mine.map((e) => e.id));
+    const city = (await listCityEvents({ from: new Date(now).toISOString(), to: new Date(now + 120 * 86400_000).toISOString(), sessionId: a.sessionId }).catch(() => [])).filter((e) => e.hackathon && !e.mine && !mineIds.has(e.id) && inPersonUpcoming(e, now)).sort((x, y) => Date.parse(x.startsAt!) - Date.parse(y.startsAt!)).slice(0, 5);
+    const lines = mine.map((e) => `${e.name}${isOn(e) ? ' (on now)' : ` (${(torontoDateTime(e.startsAt, e.endsAt) ?? '').replace(/, \d{4}/, '')})`}`);
+    const blocks: Block[] = [{ type: 'text', text: mine.length ? `In your world: ${lines.slice(0, 4).join('; ')}${mine.length > 4 ? ` and ${mine.length - 4} more` : ''}.` : city.length ? 'Nothing in your own world is coming up; here are upcoming Toronto hackathons.' : 'Nothing is coming up in your world or in the Toronto hackathon list.' }];
+    if (mine.length) blocks.push({ type: 'schedule', title: 'On now and coming up for you', items: mine.map((e) => ({ eventId: e.id, peopleIds: [] })) });
+    if (city.length) blocks.push({ type: 'cityEvents', title: 'Upcoming Toronto hackathons', events: city });
+    emit('answer', { blocks, followUps: ['What hackathons are coming up?', 'Who should I meet next?'] } satisfies Answer); emit('done', {}); return;
+  }
+
   // "What's on in Toronto this week?" / "What hackathons are coming up?": the city layer, no model.
   const cq = parseCityQuestion(text);
   if (cq) {
     step({ tool: 'city_events', label: 'Looking through Toronto tech events', nodes: [] });
     let events = await listCityEvents({ from: cq.from.toISOString(), to: cq.to.toISOString(), sessionId: a.sessionId });
     if (cq.hackathonsOnly) events = events.filter((e) => e.hackathon);
+    events = upcomingOnly(events);
     // Hackathon questions show the next eight by date, with the area when it is not Toronto.
     const shown = events.slice(0, cq.hackathonsOnly ? 8 : 12);
     const when = (e: (typeof events)[number]) => torontoDateTime(e.startsAt, e.endsAt) ?? 'date to be confirmed';
-    const lines = cq.hackathonsOnly ? shown.map((e) => `${e.name}${e.area ? ` (${e.area})` : ''}, ${when(e)}`) : [];
     const answer: Answer = shown.length
-      ? { blocks: [{ type: 'text', text: cq.hackathonsOnly ? `The next ${shown.length} hackathon${shown.length === 1 ? '' : 's'}${events.length > shown.length ? ` (of ${events.length})` : ''}: ${lines.join('; ')}.` : `${events.length} tech event${events.length === 1 ? '' : 's'} in Toronto ${cq.label}${events.length > shown.length ? `, showing the first ${shown.length}` : ''}.` }, { type: 'cityEvents', title: `${cq.hackathonsOnly ? 'Hackathons' : 'Tech events'} ${cq.label}`, events: shown }], followUps: ['Who is going to HackAI Toronto?', 'What hackathons are coming up?', 'Who should I meet next?'] }
+      ? { blocks: [{ type: 'text', text: cq.hackathonsOnly ? `The next ${shown.length} hackathon${shown.length === 1 ? '' : 's'}${events.length > shown.length ? ` (of ${events.length})` : ''}, starting ${when(shown[0]).replace(/\.$/, '')}.` : `${events.length} tech event${events.length === 1 ? '' : 's'} in Toronto ${cq.label}${events.length > shown.length ? `, showing the first ${shown.length}` : ''}.` }, { type: 'cityEvents', title: `${cq.hackathonsOnly ? 'Hackathons' : 'Tech events'} ${cq.label}`, events: shown }], followUps: ['Who is going to HackAI Toronto?', 'What hackathons are coming up?', 'Who should I meet next?'] }
       : { blocks: [{ type: 'text', text: `I don't have any Toronto tech ${cq.hackathonsOnly ? 'hackathons' : 'events'} listed ${cq.label}.` }], followUps: ['What hackathons are coming up?', "What's on in Toronto this week?"] };
     emit('answer', answer); emit('done', {}); return;
   }
@@ -179,8 +248,17 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
     }
   }
 
+  // "Who should I team with at X?": fixed structure built in code from the graph (no model) when X is in the graph.
+  if (TEAM_RE.test(text) && !BUILT_MOST_RE.test(text)) {
+    const tev = eventFromTeamUp(g, text);
+    if (tev) {
+      step({ tool: 'people_at', label: `Looking at who is at ${tev.name}`, nodes: [{ kind: 'event', id: tev.id }] });
+      emit('answer', { blocks: teamUpBlocks(g, tev), followUps: [`Who can get me into ${tev.name}?`, "What's coming up?", 'Who have I built the most with?'] } satisfies Answer); emit('done', {}); return;
+    }
+  }
+
   // "How do A and B connect?": the route between those two people, in a sentence the code writes.
-  const conn = /\bhow (?:do|are|does|did)\s+(.+?)\s+(?:and|&)\s+(.+?)\s+(?:connect|connected|related|know each other|linked)\b/i.exec(text);
+  const conn = CONNECT_RE.exec(text);
   if (conn) {
     const pa = findPersonLoose(g, conn[1]), pb = findPersonLoose(g, conn[2]);
     if (pa && pb && pa.id !== pb.id) {
@@ -194,7 +272,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   }
 
   // "Who can get me into / hired at / to X": resolve X from the graph and answer with a door block, no model round trips.
-  const doorQ = /\bwho (?:can|could|might) (?:get|help|introduce|connect|bring|put) me\b[^?]*?\b(?:into|in at|in to|hired (?:at|by)|a job at|an? (?:interview|intro(?:duction)?) (?:at|with|to)|to|at|in)\s+(.+?)\s*[?.!]*$/i.exec(text);
+  const doorQ = DOOR_RE.exec(text);
   if (doorQ || a.chips.length === 1 && /\b(who can|get me)\b/i.test(text)) {
     const phrase = (doorQ?.[1] ?? '').trim();
     const words = phrase.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !['the', 'a', 'an', 'next', 'year', 'this', 'there', 'here'].includes(w));
@@ -235,7 +313,9 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   ];
   // A fast model answers; Sonnet is the automatic fallback (and the whole chat's model once the fast one returns a bad step).
   const fallback = process.env.OPENROUTER_MODEL ?? 'anthropic/claude-sonnet-5.5';
-  let model = process.env.OPENROUTER_CHAT_MODEL ?? 'anthropic/claude-haiku-5.5';
+  // The demo questions that still need the model (team-up, introductions) stay on Sonnet; the rest may use the fast model.
+  const pinned = ['team_up', 'intro'].includes(routeOf(text)) || a.chips.length > 0;
+  let model = pinned ? fallback : (process.env.OPENROUTER_CHAT_MODEL ?? 'anthropic/claude-haiku-5.5');
   const sort = process.env.OPENROUTER_CHAT_SORT;
   const known = new Set(TOOLS.map((t) => (t as { function: { name: string } }).function.name));
   const badStep = (m: OpenAI.Chat.ChatCompletionMessage | undefined) => !m || (!m.tool_calls?.length && !(m.content ?? '').trim()) || !!m.tool_calls?.some((tc) => tc.type !== 'function' || !known.has(tc.function.name) || (() => { try { JSON.parse(tc.function.arguments || '{}'); return false; } catch { return true; } })());
@@ -389,6 +469,8 @@ async function getDraft(c: Ctx, toId: string, aboutId: string | null, target: No
   const { g } = c;
   const to = g.people[toId], me = g.people[g.meId];
   if (!to || !me) throw new Error('unknown person');
+  // A person door: the recipient is the via person and the target person is who to be introduced to, with no door.
+  if (!aboutId && target?.kind === 'person' && target.id !== toId && g.people[target.id]) aboutId = target.id;
   const t = target && inGraph(g, target) ? target : aboutId && g.people[aboutId] ? ({ kind: 'person', id: aboutId } as NodeRef) : ({ kind: 'person', id: toId } as NodeRef);
   const ch = channel ?? pickChannel(to, 'in');
   const key = [toId, aboutId, t.kind, t.id, ch].join('|');
@@ -507,6 +589,34 @@ export async function performConfirm(sessionId: string, action: string, payload:
 
 
 const STOP = new Set(['the', 'a', 'an', 'this', 'that', 'event', 'hackathon', 'there', 'at', 'in', 'for', 'of']);
+/**
+ * Blocks for "how do I get introduced to X": the intro card is ABOUT the target (personId = target), and its path starts with the bridge,
+ * so the card's button asks the bridge for an intro to the target (never a plain catch-up with the bridge).
+ */
+export function introBlocks(g: Graph, target: Person, steps: PathStep[], strength: PathStrength): Block[] {
+  const via = steps.length > 1 ? g.people[steps[0].personId] : null;
+  const blocks: Block[] = [];
+  if (via) {
+    const link = steps[0].evidence.replace(/[.!?]+$/, '');
+    const hop = steps[1].evidence.replace(/[.!?]+$/, '');
+    blocks.push({ type: 'text', text: `Ask ${via.name}: ${link}, and ${firstName(via.name)} and ${firstName(target.name)}: ${hop}.${strength === 'crowd' ? ' This route is weak: it only rests on being in the same large event.' : ''}` });
+    blocks.push({ type: 'path', toId: target.id, steps });
+    blocks.push({ type: 'intro', personId: target.id, why: `${via.name} is the bridge to ${target.name}.`, history: sharedHistory(g, g.meId, target.id), path: steps });
+  } else blocks.push({ type: 'text', text: `You are directly linked to ${target.name}: ${steps[0].evidence.replace(/[.!?]+$/, '')}, so no introduction is needed.` }, { type: 'path', toId: target.id, steps });
+  return blocks;
+}
+
+/** For the coming-up list: starts from now on, in person (has a place), and not a call for judges, mentors or volunteers. */
+export const inPersonUpcoming = (e: { name: string; startsAt: string | null; lat: number | null; lng: number | null }, now: number) =>
+  !!e.startsAt && Date.parse(e.startsAt) >= now && e.lat != null && e.lng != null && !/judges?\s+(?:needed|wanted)|mentors?\s+(?:needed|wanted)|volunteers?\s+(?:needed|wanted)|call for (?:judges|mentors|volunteers)/i.test(e.name);
+
+const LIST_CAP = 8;
+/** A list block of at most 8 items; the rest are counted in `more`. Junk titles never show. */
+export function listBlock(title: string, items: { title: string; subtitle?: string | null; url?: string | null }[]): Block {
+  const ok = items.filter((i) => i.title && !isJunkTitle(i.title));
+  return { type: 'list', title, items: ok.slice(0, LIST_CAP).map((i) => ({ title: i.title, subtitle: i.subtitle ?? null, url: i.url ?? null })), ...(ok.length > LIST_CAP ? { more: ok.length - LIST_CAP } : {}) };
+}
+
 async function hackFast(text: string, g: Graph, step: (s: { tool: string; label: string; nodes: NodeRef[] }) => void): Promise<Answer | null> {
   const t = text.trim();
   const evOf = async (phrase: string) => {
@@ -517,6 +627,7 @@ async function hackFast(text: string, g: Graph, step: (s: { tool: string; label:
   };
   const when = (d: { event: { startsAt: string | null; endsAt: string | null } }) => torontoDateTime(d.event.startsAt, d.event.endsAt) ?? '';
   const text1 = (s: string, followUps: string[] = []): Answer => ({ blocks: [{ type: 'text', text: s }], followUps });
+  const withList = (s: string, l: Block, followUps: string[] = []): Answer => ({ blocks: [{ type: 'text', text: s }, l], followUps });
   let m = /\bwho won\s+(.+?)\s*[?.!]*$/i.exec(t);
   if (m) {
     const ev = await evOf(m[1]); const d = ev ? await eventDetails(ev.id, { projectLimit: 1 }) : null;
@@ -524,16 +635,17 @@ async function hackFast(text: string, g: Graph, step: (s: { tool: string; label:
     step({ tool: 'hackathon_winners', label: `Looking up the winners of ${ev.name}`, nodes: [] });
     if (!d.winners.length) return text1(`I have no published winners for ${ev.name} (${when(d)}).`, [`Who sponsored ${ev.name}?`]);
     const byPrize = new Map<string, string[]>(); for (const w of d.winners) (byPrize.get(w.prize) ?? byPrize.set(w.prize, []).get(w.prize)!).push(w.name);
-    const lines = [...byPrize].slice(0, 12).map(([p, n]) => `${p}: ${n.join(', ')}`);
-    return text1(`${ev.name} (${when(d)}), ${d.stats.projects} projects. Winners: ${lines.join('; ')}.`, [`What did people build at ${ev.name}?`, `Who sponsored ${ev.name}?`]);
+    return withList(`${ev.name} (${when(d)}) had ${d.stats.projects} projects and ${byPrize.size} prize${byPrize.size === 1 ? '' : 's'} with published winners.`, listBlock(`Winners of ${ev.name}`, [...byPrize].map(([p, n]) => ({ title: p, subtitle: n.join(', ') }))), [`What did people build at ${ev.name}?`, `Who sponsored ${ev.name}?`]);
   }
   m = /\bwhat did (?:people|everyone|folks|teams?|hackers?) (?:build|make|submit|ship)(?: at| for| in)?\s+(.+?)\s*[?.!]*$/i.exec(t);
   if (m) {
     const ev = await evOf(m[1]); const d = ev ? await eventDetails(ev.id, { projectLimit: 8 }) : null;
     if (!ev || !d || !d.projects.length) return null;
     step({ tool: 'hackathon_projects', label: `Looking at what was built at ${ev.name}`, nodes: [] });
-    const lines = d.projects.map((p) => `${p.name}${p.tagline ? `: ${p.tagline.replace(/[.!]+$/, '')}` : ''}${p.prizes.length ? ` (won ${p.prizes[0]})` : ''}${p.builtWith.length ? ` [${p.builtWith.slice(0, 4).join(', ')}]` : ''}`);
-    return text1(`${d.stats.projects} projects at ${ev.name}. Winners first: ${lines.join(' | ')}.`, [`Who won ${ev.name}?`, `Who sponsored ${ev.name}?`]);
+    const items = d.projects.map((p) => ({ title: p.name, subtitle: [p.prizes.length ? `Won ${p.prizes[0]}` : null, p.tagline?.replace(/[.!]+$/, ''), p.builtWith.length ? p.builtWith.slice(0, 4).join(', ') : null].filter(Boolean).join(' · ') || null, url: p.url }));
+    const lb = listBlock(`Built at ${ev.name}`, items) as Extract<Block, { type: 'list' }>;
+    if (d.stats.projects > lb.items.length) lb.more = d.stats.projects - lb.items.length;
+    return withList(`${d.stats.projects} projects were submitted to ${ev.name}; winners come first.`, lb, [`Who won ${ev.name}?`, `Who sponsored ${ev.name}?`]);
   }
   m = /\b(?:who (?:sponsored|sponsors|were the sponsors of|are the sponsors of)|sponsors (?:of|for|at))\s+(.+?)\s*[?.!]*$/i.exec(t);
   if (m) {
@@ -541,7 +653,7 @@ async function hackFast(text: string, g: Graph, step: (s: { tool: string; label:
     if (!ev || !d || !d.sponsors.length) return null;
     step({ tool: 'hackathon_sponsors', label: `Looking up the sponsors of ${ev.name}`, nodes: [] });
     const tiers = new Map<string, string[]>(); for (const s of d.sponsors) (tiers.get(s.tier ?? 'Sponsors') ?? tiers.set(s.tier ?? 'Sponsors', []).get(s.tier ?? 'Sponsors')!).push(s.name);
-    return text1(`${ev.name} had ${d.sponsors.length} sponsors. ${[...tiers].map(([k, v]) => `${k}: ${v.join(', ')}`).join('. ')}.`, [`Who won ${ev.name}?`]);
+    return withList(`${ev.name} had ${d.sponsors.length} sponsors.`, listBlock(`Sponsors of ${ev.name}`, [...tiers].map(([k, v]) => ({ title: k, subtitle: v.slice(0, 10).join(', ') + (v.length > 10 ? ` and ${v.length - 10} more` : '') }))), [`Who won ${ev.name}?`]);
   }
   m = /\bwhich hackathons (?:has|did|have)\s+(.+?)\s+(?:been to|attended|gone to|done|joined|competed in|entered)\s*[?.!]*$/i.exec(t);
   if (m) {
@@ -550,20 +662,20 @@ async function hackFast(text: string, g: Graph, step: (s: { tool: string; label:
     const r = who ? await hackathonsOfPerson(who, inG?.id) : null;
     if (!r || !r.events.length) return null;
     step({ tool: 'person_hackathons', label: `Looking up ${r.person}'s hackathons`, nodes: [] });
-    return text1(`${r.person} has ${r.events.length} hackathon${r.events.length === 1 ? '' : 's'} on record: ${r.events.slice(0, 15).map((e) => `${e.name}${e.startsAt ? ` (${torontoDate(e.startsAt)?.slice(0, 7)})` : ''}, ${e.how}`).join('; ')}.`, [`How could I meet ${r.person}?`]);
+    return withList(`${r.person} has ${r.events.length} hackathon${r.events.length === 1 ? '' : 's'} on record.`, listBlock(`${r.person}'s hackathons`, r.events.map((e) => ({ title: e.name, subtitle: [e.startsAt ? torontoDate(e.startsAt)?.slice(0, 7) : null, e.how].filter(Boolean).join(' · ') }))), [`How could I meet ${r.person}?`]);
   }
   m = /\bwho (?:has|have|had)\s+(?:used|built with|worked with|shipped with)\s+(.+?)\s+(?:at|in|for)\s+(?:toronto |gta |city )?hackathons?\s*[?.!]*$/i.exec(t);
   if (m) {
     const r = await techUsers(m[1]);
     if (!r.projects) return text1(`I found no Toronto hackathon projects built with ${m[1]}.`);
     step({ tool: 'tech_search', label: `Searching hackathon projects built with ${m[1]}`, nodes: [] });
-    return text1(`${r.projects} Toronto hackathon projects list ${m[1]}. Most active: ${r.people.map((p) => `${p.name} (${p.projects[0]})`).join('; ')}.`, [`Who judges the most Toronto hackathons?`]);
+    return withList(`${r.projects} Toronto hackathon projects list ${m[1]}.`, listBlock(`Most active with ${m[1]}`, r.people.map((p) => ({ title: p.name, subtitle: p.projects.slice(0, 2).join(', ') }))), [`Who judges the most Toronto hackathons?`]);
   }
   if (/\bwho judges the most\b/i.test(t)) {
     const r = await topJudges();
     if (!r.length) return null;
     step({ tool: 'top_judges', label: 'Counting judges across Toronto hackathons', nodes: [] });
-    return text1(`Judges on the most Toronto hackathons: ${r.map((j) => `${j.name}${j.title ? ` (${j.title})` : ''}, ${j.hackathons}`).join('; ')}.`, ['Who won Hack the Valley X?']);
+    return withList('These people have judged the most Toronto hackathons.', listBlock('Top judges', r.map((j) => ({ title: j.name, subtitle: `${j.hackathons} hackathons${j.title ? ` · ${j.title}` : ''}` }))), ['Who won Hack the Valley X?']);
   }
   return null;
 }

@@ -12,7 +12,7 @@ export interface CityEvent {
   /** Cover image from the Luma listing, when it gave one. */
   coverUrl?: string | null;
   id: string; name: string; startsAt: string | null; endsAt: string | null; lat: number | null; lng: number | null; placeName: string | null; url: string;
-  source: 'luma' | 'devpost'; hosts: { name: string; url: string | null }[]; attendeeCount: number | null; tags: string[]; postCount: number; mine: boolean;
+  source: 'luma' | 'devpost'; /** Where we found it: luma, devpost, mlh, eventbrite, meetup. */ origin?: string; hosts: { name: string; url: string | null }[]; attendeeCount: number | null; /** What the count means: Devpost and MLH show registrants, Luma and the rest show people going. */ countLabel?: 'registered' | 'going'; tags: string[]; postCount: number; mine: boolean;
   /** The listing gave only a date. Show "all day", never 12:00 a.m. */
   allDay?: boolean;
   /** Null for Toronto and its suburbs, else "Waterloo region", "Hamilton" or "outside Toronto". Lists show it when it is set. */
@@ -27,7 +27,7 @@ export interface CityEvent {
 }
 
 /** Stores one public listing as a plain event row marked city = true. No session is touched and no job is queued. */
-export async function upsertCityEvent(l: LumaListing & { tags: string[]; kind: string; source?: 'luma' | 'devpost' }, placeCache: Map<string, string>): Promise<string> {
+export async function upsertCityEvent(l: LumaListing & { tags: string[]; kind: string; source?: string }, placeCache: Map<string, string>): Promise<string> {
   const db = sql();
   l = { ...l, url: normEventUrl(l.url) };
   let placeId: string | null = null;
@@ -43,7 +43,7 @@ export async function upsertCityEvent(l: LumaListing & { tags: string[]; kind: s
   const [r] = await db`insert into events (name, kind, url, starts_at, ends_at, lat, lng, place_id, city, tags, attendee_count, hosts, source, place_name, calendar_id, cover_url)
     values (${l.name}, ${l.kind}, ${l.url}, ${l.startsAt}, ${l.endsAt}, ${l.lat}, ${l.lng}, ${placeId}, true, ${l.tags}, ${l.attendeeCount}, ${db.json(hosts as never)}, ${l.source ?? 'luma'}, ${l.venueName}, ${l.calendarId}, ${l.coverUrl ?? null})
     on conflict (url) do update set
-      city = true, tags = excluded.tags, attendee_count = coalesce(excluded.attendee_count, events.attendee_count),
+      city = true, tags = excluded.tags, attendee_count = nullif(greatest(coalesce(excluded.attendee_count, 0), coalesce(events.attendee_count, 0)), 0),
       hosts = case when jsonb_array_length(excluded.hosts) > 0 then excluded.hosts else events.hosts end,
       source = coalesce(events.source, excluded.source), place_name = coalesce(excluded.place_name, events.place_name), calendar_id = coalesce(excluded.calendar_id, events.calendar_id), cover_url = coalesce(excluded.cover_url, events.cover_url),
       starts_at = coalesce(excluded.starts_at, events.starts_at), ends_at = coalesce(excluded.ends_at, events.ends_at),
@@ -113,8 +113,8 @@ export async function listCityEvents(o: { from?: string; to?: string; q?: string
     return {
     ...(allDay ? { allDay: true } : {}), area: areaOf(r.lat, r.lng), ...(r.project_count ? { projectCount: r.project_count } : {}), ...(r.judge_count ? { judgeCount: r.judge_count } : {}), hackathon: isHackathon(r.name, r.source), mineLabel: isMine ? (now > end ? 'You were there' : now >= Date.parse(st) ? "On now · you're registered" : "You're registered") : null,
     id: r.id, name: r.name, startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null, endsAt: r.ends_at ? new Date(r.ends_at).toISOString() : null,
-    lat: r.lat, lng: r.lng, placeName: r.place_name, url: r.url, source: (r.source === 'devpost' ? 'devpost' : 'luma') as 'luma' | 'devpost',
-    hosts: r.hosts ?? [], attendeeCount: r.attendee_count, tags: r.tags ?? [], postCount: r.post_count ?? 0, coverUrl: r.cover_url ?? null, mine: isMine,
+    lat: r.lat, lng: r.lng, placeName: r.place_name, url: r.url, source: (r.source === 'devpost' ? 'devpost' : 'luma') as 'luma' | 'devpost', origin: r.source ?? 'luma',
+    hosts: r.hosts ?? [], attendeeCount: r.attendee_count, countLabel: r.source === 'devpost' || r.source === 'mlh' ? 'registered' as const : 'going' as const, tags: r.tags ?? [], postCount: r.post_count ?? 0, coverUrl: r.cover_url ?? null, mine: isMine,
   }; });
 }
 
