@@ -1,5 +1,5 @@
 import {
-  addEdge, fetchPage, parseDevpostGallery, parseDevpostHackathon, parseDevpostProfile, parseDevpostProject,
+  addEdge, fetchPage, findPersonByNameRole, parseDevpostGallery, parseDevpostHackathon, parseDevpostProfile, parseDevpostProject,
   safeTitle, upsertEvent, upsertPerson, type Handler, type JobSpec, type NodeRef,
 } from '@rooms/core';
 import { geocode } from './geocode';
@@ -59,6 +59,15 @@ export const devpostHackathon: Handler = async (payload, ctx) => {
   const geo = h.location ? await geocode(h.location).catch(() => null) : null;
   const ev = await upsertEvent({ name: h.name, kind: 'hackathon', url, startsAt: h.startsAt, endsAt: h.endsAt, lat: geo?.lat ?? null, lng: geo?.lng ?? null, placeId: geo?.placeId ?? null });
 
+  // Named judges are public roles stated by the page itself.
+  const judgeNodes: NodeRef[] = [];
+  for (const j of h.judges.filter((x) => !/judging|judges|mentor|panel|committee|\btb[ad]\b|organi[sz]er|sponsor|team\b/i.test(x.name) && x.name.includes(' '))) {
+    // The same named person with the same stated role elsewhere (e.g. a Luma host) is the same person.
+    const person = (await findPersonByNameRole(j.name, j.title)) ?? await upsertPerson({ name: j.name, photoUrl: j.photoUrl, headline: j.title, publicRole: j.title ? `Judge: ${j.title}` : 'Judge', confidence: 0.8 }, url);
+    await addEdge({ src: { kind: 'person', id: person.id }, dst: { kind: 'event', id: ev.id }, kind: 'role_at', evidence: `Judge at ${h.name}${j.title ? `: ${j.title}` : ''}`, sourceUrl: url, confidence: 0.9 });
+    judgeNodes.push({ kind: 'person', id: person.id });
+  }
+
   const slugs = new Set<string>();
   for (let n = 1; n <= 3; n++) {
     const gurl = `${url}project-gallery?page=${n}`;
@@ -68,5 +77,5 @@ export const devpostHackathon: Handler = async (payload, ctx) => {
     g.projectSlugs.forEach((s) => slugs.add(s));
     if (!g.hasNext) break;
   }
-  return { nodes: [{ kind: 'event', id: ev.id }], next: [...slugs].slice(0, payload.full ? 24 : 3).map((s) => ({ ...projectJob(s), depthStep: 0 })), summary: slugs.size === 0 ? '' : `${h.name}: found ${slugs.size} gallery ${slugs.size === 1 ? 'project' : 'projects'}${geo ? ' and placed it on the map' : ''}`, url };
+  return { nodes: [{ kind: 'event', id: ev.id }, ...judgeNodes], next: [...slugs].slice(0, payload.full ? 24 : 3).map((s) => ({ ...projectJob(s), depthStep: 0 })), summary: slugs.size === 0 ? '' : `${h.name}: found ${slugs.size} gallery ${slugs.size === 1 ? 'project' : 'projects'}${geo ? ' and placed it on the map' : ''}`, url };
 };

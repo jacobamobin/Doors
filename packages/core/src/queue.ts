@@ -41,7 +41,9 @@ export interface JobStore {
   /** Inserts a pending job. `created` is false when the key already existed (a race), and the existing row is returned. */
   insert(spec: JobSpec): Promise<{ job: JobRow; created: boolean }>;
   /** Links a session to a job. Returns false when it was already linked. */
-  attach(sessionId: string, jobId: string, depth: number): Promise<boolean>;
+  attach(sessionId: string, jobId: string, depth: number, delivering?: boolean): Promise<boolean>;
+  /** Optional: a finished job's follow-ups have all been handed on for this session. */
+  doneDelivering?(sessionId: string, jobId: string): Promise<void>;
   sessionsOf(jobId: string): Promise<{ sessionId: string; depth: number }[]>;
   countForSession(sessionId: string): Promise<number>;
   countAtDepth(sessionId: string, depth: number): Promise<number>;
@@ -60,10 +62,10 @@ export interface JobStore {
   userAddedEvents?(sessionId: string, eventIds: string[]): Promise<void>;
 }
 
-export const MAX_DEPTH = 2;
-export const MAX_JOBS_PER_SESSION = 150;
+export const MAX_DEPTH = 3;
+export const MAX_JOBS_PER_SESSION = 200;
 /** Depth-2 jobs are background enrichment: at most this many per session so the first graph appears quickly. */
-export const MAX_DEEP_JOBS_PER_SESSION = 40;
+export const MAX_DEEP_JOBS_PER_SESSION = 90;
 export const MAX_ATTEMPTS = 3;
 export const REUSE_MS = 7 * 24 * 3600 * 1000;
 export const DEAD_RETRY_MS = 3600 * 1000;
@@ -85,7 +87,7 @@ export async function enqueue(store: JobStore, sessionId: string, spec: JobSpec,
     return job.status === 'done' || job.status === 'dead' ? 'reused' : 'attached';
   }
   if ((await store.countForSession(sessionId)) >= MAX_JOBS_PER_SESSION) return 'capped';
-  if (depth >= MAX_DEPTH && (await store.countAtDepth(sessionId, MAX_DEPTH)) >= MAX_DEEP_JOBS_PER_SESSION) return 'capped';
+  if (depth >= 2 && (await store.countAtDepth(sessionId, 2)) >= MAX_DEEP_JOBS_PER_SESSION) return 'capped';
 
   if (job?.status === 'dead' && now - (job.finishedAt ?? 0) < DEAD_RETRY_MS) return 'reused';
   let fresh = false;
@@ -99,9 +101,11 @@ export async function enqueue(store: JobStore, sessionId: string, spec: JobSpec,
     job = ins.job;
     fresh = ins.created;
   }
-  await store.attach(sessionId, job.id, depth);
-  if (job.status === 'done') {
-    await deliver(store, sessionId, job, job.result ?? { nodes: [], next: [] }, depth, true);
+  const cachedNow = job.status === 'done';
+  await store.attach(sessionId, job.id, depth, cachedNow);
+  if (cachedNow) {
+    // The session counts as busy until every follow-up of this cached job has been queued.
+    try { await deliver(store, sessionId, job, job.result ?? { nodes: [], next: [] }, depth, true); } finally { await store.doneDelivering?.(sessionId, job.id); }
     return 'reused';
   }
   return fresh ? 'queued' : 'attached';
@@ -122,7 +126,8 @@ async function deliver(store: JobStore, sessionId: string, job: JobRow, result: 
     url: result.url ?? null,
   });
   // Cached jobs deliver their follow-ups right here, so run them side by side (the db limiter bounds the load).
-  await Promise.all(result.next.map((n) => enqueue(store, sessionId, n, depth + (n.depthStep ?? 1))));
+  // A hackathon found on a deep project page is still worth reading (its organisers and judges), so it stays at the last depth.
+  await Promise.all(result.next.map((n) => enqueue(store, sessionId, n, n.kind === 'devpost_hackathon' ? Math.min(MAX_DEPTH, depth + (n.depthStep ?? 1)) : depth + (n.depthStep ?? 1))));
 }
 
 export async function complete(store: JobStore, jobId: string, result: JobResult): Promise<void> {

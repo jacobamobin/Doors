@@ -286,3 +286,11 @@ export async function hideHereNowExcept(keepDevposts: string[]): Promise<number>
   forgetGraphs();
   return rows.length;
 }
+
+/** An existing person with this name whose stated public role or headline equals the given title (same person, different page). */
+export async function findPersonByNameRole(name: string, title: string | null): Promise<Person | null> {
+  if (!title) return null;
+  const rows = await sql()`select * from people where lower(name) = lower(${name}) and not hidden
+    and (lower(public_role) = lower(${title}) or lower(headline) = lower(${title})) limit 2`;
+  return rows.length === 1 ? personOf(rows[0]) : null;
+}

@@ -83,14 +83,54 @@ class Index {
   }
 }
 
+/** An event with this many attendees or more is "a big room": sharing it is not knowing someone. */
+export const SMALL_EVENT_MAX = 60;
+const HERE = "You're here now";
+
+/** Attendee count per event (hosts not counted). */
+function attendeeCounts(g: Graph): Map<string, number> {
+  const c = new Map<string, number>();
+  for (const e of g.edges) if (e.kind === 'attended' && e.dst.kind === 'event' && e.src.kind === 'person' && e.src.id in g.people) c.set(e.dst.id, (c.get(e.dst.id) ?? 0) + 1);
+  return c;
+}
+
+/**
+ * People the owner actually knows: a teammate edge, two or more shared events, a confirmed link, here-now at the same event, or a host
+ * of a small event (under SMALL_EVENT_MAX attendees) the owner attended. Attending the same big event is only "shared a room".
+ */
 export function knows(input: Graph): Set<string> {
   const g = visible(input);
   const idx = new Index(g);
+  const counts = attendeeCounts(g);
   const out = new Set<string>();
   for (const e of idx.teammates.get(g.meId) ?? []) out.add(e.src.id === g.meId ? e.dst.id : e.src.id);
-  for (const ev of idx.eventsOf.get(g.meId) ?? []) for (const o of idx.atEvent.get(ev)!.keys()) out.add(o);
+  const shared = new Map<string, number>();
+  for (const ev of idx.eventsOf.get(g.meId) ?? []) {
+    for (const [pid, e] of idx.atEvent.get(ev)!) {
+      if (pid === g.meId) continue;
+      shared.set(pid, (shared.get(pid) ?? 0) + 1);
+      if (e.kind === 'hosted' && (counts.get(ev) ?? 0) < SMALL_EVENT_MAX) out.add(pid);
+    }
+  }
+  for (const [pid, n] of shared) if (n >= 2) out.add(pid);
+  // Here now at the same event (several edges can exist per person and event, so look at all of them).
+  const hereAt = new Map<string, Set<string>>();
+  for (const e of g.edges) if (e.evidence === HERE && e.src.kind === 'person' && e.dst.kind === 'event') hereAt.set(e.dst.id, (hereAt.get(e.dst.id) ?? new Set()).add(e.src.id));
+  for (const ids of hereAt.values()) if (ids.has(g.meId)) for (const id of ids) out.add(id);
+  for (const e of g.edges) {
+    if (!e.confirmed || e.src.kind !== 'person' || e.dst.kind !== 'person') continue;
+    if (e.src.id === g.meId) out.add(e.dst.id); else if (e.dst.id === g.meId) out.add(e.src.id);
+  }
   out.delete(g.meId);
   return new Set([...out].filter((id) => id in g.people));
+}
+
+/** Evidence of a close link between two people: teammates, or both at a small event (not a big room). */
+function closeEvidence(idx: Index, counts: Map<string, number>, a: string, b: string): Ev[] {
+  return idx.evidence(a, b).filter((ev) => !ev.text.startsWith('Both at ') || (() => {
+    for (const evId of idx.eventsOf.get(a) ?? []) if (idx.atEvent.get(evId)?.has(b) && `Both at ${idx.g.events[evId]?.name ?? 'an event'}` === ev.text && (counts.get(evId) ?? 0) < SMALL_EVENT_MAX) return true;
+    return false;
+  })());
 }
 
 export interface PathStep { personId: string; evidence: string; sourceUrl: string }
@@ -173,6 +213,7 @@ export function computeDoor(input: Graph, target: NodeRef): DoorAnswer {
   const g = visible(input);
   const idx = new Index(g);
   const known = knows(g);
+  const counts = attendeeCounts(g);
   const tied = ties(idx, target);
   tied.delete(g.meId);
   const answer: DoorAnswer = { known: [], oneHop: [], outside: [] };
@@ -186,7 +227,7 @@ export function computeDoor(input: Graph, target: NodeRef): DoorAnswer {
     let viaEv: Ev[] = [];
     for (const k of [...known].sort()) {
       if (k === pid) continue;
-      const shared = idx.evidence(k, pid);
+      const shared = closeEvidence(idx, counts, k, pid);
       if (shared.length && total(shared) > total(viaEv)) { via = k; viaEv = shared; }
     }
     if (via) {

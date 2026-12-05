@@ -111,15 +111,15 @@ export async function sessionStatus(sessionId: string) {
     (select count(*) from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and j.status = 'running')::int as running,
     (select count(*) from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and j.status = 'done')::int as done,
     (select count(*) from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and j.status = 'dead')::int as dead,
-    (select count(*) from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and j.status in ('pending','running'))::int as open_all,
-    (select count(*) from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and sj.depth <= 1 and j.status in ('pending','running'))::int as open_shallow,
+    (select count(*) from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and (j.status in ('pending','running') or sj.delivering))::int as open_all,
+    (select count(*) from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and sj.depth <= 1 and (j.status in ('pending','running') or sj.delivering))::int as open_shallow,
     (select count(*) from session_jobs where session_id = ${sessionId})::int as total,
     extract(epoch from now() - greatest(
       coalesce((select max(at) from agent_events where session_id = ${sessionId}), 'epoch'),
       coalesce((select max(added_at) from session_items where session_id = ${sessionId}), 'epoch')))::float as quiet_s`;
   // ready: the owner's own profile, teammates and hackathons (depth 0-1) are in; later depth-2 results are quiet additions.
   // settled: nothing left to do at all. Both need a short quiet period so cached chains that are still delivering do not count.
-  const started = s?.person_id != null && (o.total as number) > 0 && (o.quiet_s as number) > 1.5;
+  const started = s?.person_id != null && (o.total as number) > 0 && (o.quiet_s as number) > 0.6;
   return { status: (s?.status as string) ?? 'unknown', pending: o.pending as number, running: o.running as number, done: o.done as number, dead: o.dead as number,
     ready: started && o.open_shallow === 0, settled: started && o.open_all === 0, ...(await sessionTotals(sessionId)) };
 }
@@ -151,8 +151,8 @@ export async function sessionTotals(sessionId: string) {
 }
 
 /** Starts a session for a known Devpost username without the name search (used by the load test). */
-export async function startSessionForDevpost(name: string, devpost: string): Promise<string> {
-  const sessionId = await createSession(name, null, null);
+export async function startSessionForDevpost(name: string, devpost: string, test = false): Promise<string> {
+  const sessionId = await createSession(name, null, null, test);
   const db = sql();
   const person = await upsertPerson({ name, devpost, confidence: 0.95 }, `https://devpost.com/${devpost}`);
   await db`update sessions set person_id = ${person.id}, status = 'building' where id = ${sessionId}`;

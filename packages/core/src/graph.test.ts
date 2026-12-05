@@ -119,3 +119,53 @@ describe('graph', () => {
     expect(connectionsOf(g, P('ghost'))).toEqual([]);
   });
 });
+
+describe('who counts as known', () => {
+  const base = (): Graph => ({
+    meId: 'me',
+    people: Object.fromEntries(['me', 'a', 'b', 'c', 'host', 'bighost', 'bigmate', 'twice', 'here', ...Array.from({ length: 69 }, (_, i) => `x${i + 1}`)].map((id) => [id, person(id)])),
+    places: {},
+    events: {
+      BIG: { id: 'BIG', name: 'Big Jam', kind: 'hackathon', url: 'https://x/big', startsAt: null, endsAt: null, lat: null, lng: null, placeId: null },
+      SMALL: { id: 'SMALL', name: 'Small Meetup', kind: 'meetup', url: 'https://x/small', startsAt: null, endsAt: null, lat: null, lng: null, placeId: null },
+      TWO: { id: 'TWO', name: 'Second', kind: 'meetup', url: 'https://x/two', startsAt: null, endsAt: null, lat: null, lng: null, placeId: null },
+    },
+    edges: [
+      edge('attended', P('me'), EV('BIG'), 'a'), edge('hosted', P('bighost'), EV('BIG'), 'a'),
+      ...Array.from({ length: 70 }, (_, i) => edge('attended', P(i === 0 ? 'bigmate' : `x${i}`), EV('BIG'), 'a')),
+      edge('attended', P('me'), EV('SMALL'), 'a'), edge('hosted', P('host'), EV('SMALL'), 'a'), edge('attended', P('c'), EV('SMALL'), 'a'),
+      edge('attended', P('me'), EV('TWO'), 'a'), edge('attended', P('twice'), EV('TWO'), 'a'), edge('attended', P('twice'), EV('SMALL'), 'a'),
+      edge('attended', P('me'), EV('SMALL'), "You're here now", { sourceUrl: 'https://x/small#here' }), edge('attended', P('here'), EV('SMALL'), "You're here now", { sourceUrl: 'https://x/small#here2' }),
+      edge('teammate', P('me'), P('a'), 'Built "A" together'),
+    ],
+  });
+
+  test('knowing means teammates, repeat events, here now, or hosts of small events', () => {
+    const k = knows(base());
+    expect(k.has('a')).toBe(true);        // teammate
+    expect(k.has('twice')).toBe(true);    // two shared events
+    expect(k.has('here')).toBe(true);     // here now at the same event
+    expect(k.has('host')).toBe(true);     // host of a small event I attended
+    expect(k.has('bigmate')).toBe(false); // only shared a big room
+    expect(k.has('bighost')).toBe(false); // host of a big event
+    expect(k.has('c')).toBe(false);       // one small event, not a host
+  });
+
+  test('a stranger tied to the target is one hop only through a teammate or small event', () => {
+    const g2 = base();
+    g2.places = { T: { id: 'T', name: 'Target', kind: 'company', address: null, lat: null, lng: null, photoUrl: null, externalId: null } };
+    g2.people.b = person('b', { name: 'b' });
+    g2.people.d = person('d', { publicRole: 'Founder' });
+    g2.edges.push(
+      edge('works_at', P('b'), PL('T'), 'Works at Target'), edge('teammate', P('a'), P('b'), 'Built "B" together'),   // b: teammate of my teammate
+      edge('works_at', P('bigmate'), PL('T'), 'Works at Target'),                                                  // only a big room with me
+      edge('role_at', P('d'), PL('T'), 'Founder of Target'),
+    );
+    const d = computeDoor(g2, { kind: 'place', id: 'T' });
+    expect(d.oneHop.map((r) => r.personId)).toEqual(['b']);
+    expect(d.oneHop[0].via).toBe('a');
+    expect(d.known).toEqual([]);
+    expect(d.outside.map((r) => r.personId)).toEqual(['d']);
+    expect([...d.known, ...d.oneHop, ...d.outside].map((r) => r.personId)).not.toContain('bigmate');
+  });
+});
