@@ -29,7 +29,9 @@ function useTyped(text: string, cps = 90) {
 
 function Screen({ d, to, pending }: { d: Draft; to: Person; pending?: boolean }) {
   const typed = useTyped(pending ? '' : d.body);
-  const shown: React.ReactNode = pending ? <span className="dots"><i /><i /><i /></span> : typed.shown;
+  // the full text is laid out invisibly underneath, so the bubble has its final size from the first
+  // letter and nothing below it moves while it types
+  const shown: React.ReactNode = pending ? <span className="dots"><i /><i /><i /></span> : <span className="tw"><span className="tw-full" aria-hidden>{d.body}</span><span className="tw-live">{typed.shown}</span></span>;
   const typing = !pending && typed.typing;
   const handle = to.x ?? to.instagram ?? to.devpost ?? to.name.toLowerCase().replace(/\s+/g, '');
   const bubble = <div className={`bub ${typing ? 'typing' : ''}`}>{shown}</div>;
@@ -115,13 +117,13 @@ export function MessagePreview({ toId, aboutId, target, mode, initial }: { toId:
         <a className="btn sm" href={openUrl(d, to)} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }}>Open in {CHANNELS.find((c) => c.id === d.channel)!.label}</a>
         <span className="dtag">{pending ? 'Writing…' : 'Draft · not sent'}</span>
       </div>
-      {aboutId && !pending && (
-        <div className="blurb">
-          <div className="bh">A blurb {to.name.split(' ')[0]} can forward</div>
-          {d.blurb}
+      {d.blurb && (
+        <div className={`blurb ${pending ? 'wait' : ''}`}>
+          <div className="bh">{aboutId ? `A blurb ${to.name.split(' ')[0]} can forward` : `A blurb about you ${to.name.split(' ')[0]} can pass on`}</div>
+          {pending ? <span className="skel" style={{ display: 'block', height: 34 }} /> : d.blurb}
           <div className="acts" style={{ marginTop: 8 }}>
-            <button className="btn sm" onClick={() => copy(intro, 'link')}>{copied === 'link' ? 'Link copied' : 'Copy one-tap intro link'}</button>
-            <a className="btn sm" href={intro} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }}>Preview</a>
+            <button className="btn sm" disabled={pending} onClick={() => copy(aboutId ? intro : d.blurb, 'link')}>{copied === 'link' ? 'Copied' : aboutId ? 'Copy one-tap intro link' : 'Copy blurb'}</button>
+            {aboutId && <a className="btn sm" href={intro} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }}>Preview</a>}
           </div>
         </div>
       )}

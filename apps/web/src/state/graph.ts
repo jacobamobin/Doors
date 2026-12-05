@@ -1,4 +1,5 @@
 /** Client-side graph helpers for rendering (layout, connections, paths). Pure; no I/O. */
+import { plain } from '@/ui/format';
 import type { Edge, Graph, NodeRef } from '@rooms/core';
 
 const MIN_CONFIDENCE = 0.6;
@@ -6,7 +7,12 @@ export const refKey = (n: NodeRef) => `${n.kind}:${n.id}`;
 export const sameRef = (a: NodeRef | null | undefined, b: NodeRef | null | undefined) => !!a && !!b && a.kind === b.kind && a.id === b.id;
 
 export function visible(g: Graph): Graph {
-  const people = Object.fromEntries(Object.entries(g.people).filter(([id, p]) => id === g.meId || (!p.hidden && p.confidence >= MIN_CONFIDENCE)));
+  // headlines and roles reach the screen only as plain text (never a raw array or a row of emoji)
+  const people = Object.fromEntries(
+    Object.entries(g.people)
+      .filter(([id, p]) => id === g.meId || (!p.hidden && p.confidence >= MIN_CONFIDENCE))
+      .map(([id, p]) => [id, { ...p, headline: plain(p.headline), publicRole: plain(p.publicRole) }]),
+  );
   const has = (r: NodeRef) => (r.kind === 'person' ? !!people[r.id] : r.kind === 'event' ? !!g.events[r.id] : !!g.places[r.id]);
   return { ...g, people, edges: g.edges.filter((e) => has(e.src) && has(e.dst)) };
 }

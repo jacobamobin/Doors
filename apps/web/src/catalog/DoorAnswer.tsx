@@ -29,7 +29,10 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
   const rows = useMemo(() => {
     // only rows whose people are on this map can draw arcs; the server may know a few more
     const ok = (r: DoorResponseRow) => !!g?.people[r.personId] && (!r.via || !!g?.people[r.via]);
-    return { known: door.known.filter(ok), oneHop: door.oneHop.filter(ok), outside: door.outside.filter(ok) };
+    // each person once, under the closest tier they reach
+    const seen = new Set<string>();
+    const once = (r: DoorResponseRow) => ok(r) && !seen.has(r.personId) && !!seen.add(r.personId);
+    return { known: door.known.filter(once), oneHop: door.oneHop.filter(once), outside: door.outside.filter(once) };
   }, [door, g]);
   const CAP: Record<Tier, number> = { known: 3, oneHop: 3, outside: 2 };
   const shown = useMemo(() => ({
