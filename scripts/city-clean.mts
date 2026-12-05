@@ -7,7 +7,7 @@ const hide: { id: string; why: string; name: string }[] = [];
 const weak: typeof rows = [];
 for (const r of rows) {
   if (isJunkTitle(r.name)) { hide.push({ id: r.id, why: 'junk title', name: r.name }); continue; }
-  if (r.lat == null || !keepArea(r.lat, r.lng, isHackathon(r.name, r.source))) { hide.push({ id: r.id, why: 'distance', name: r.name }); continue; }
+  if (r.lat == null ? !isHackathon(r.name, r.source) : !keepArea(r.lat, r.lng, isHackathon(r.name, r.source))) { hide.push({ id: r.id, why: 'distance', name: r.name }); continue; }
   if (wrongCity(r.name, r.place_name)) { hide.push({ id: r.id, why: 'other city', name: r.name }); continue; }
   const v = classifyTech({ name: r.name, calendarName: null, calendarDesc: null });
   if (v === 'no') hide.push({ id: r.id, why: 'not tech', name: r.name });

@@ -19,6 +19,9 @@ export interface CityEvent {
   area?: string | null;
   /** True for a real hackathon (Devpost listing, or hack/hackathon/hacks in the title). */
   hackathon?: boolean;
+  /** Submitted projects and named judges we hold for this event (hackathons from Devpost). */
+  projectCount?: number;
+  judgeCount?: number;
   /** Set when `mine`: "You're registered" (upcoming), "On now · you're registered", or "You were there" only once it has ended. */
   mineLabel?: string | null;
 }
@@ -63,11 +66,13 @@ export async function linkPublicPeople(eventId: string, l: Pick<LumaListing, 'na
   for (const g of l.featuredGuests) await one(g, 'attended', 'Attended');
 }
 
-type Row = { id: string; name: string; starts_at: Date | null; ends_at: Date | null; lat: number | null; lng: number | null; place_name: string | null; url: string; kind: string; source: string | null; hosts: { name: string; url: string | null }[]; attendee_count: number | null; tags: string[]; post_count: number; cover_url: string | null };
+type Row = { id: string; name: string; starts_at: Date | null; ends_at: Date | null; lat: number | null; lng: number | null; place_name: string | null; url: string; kind: string; source: string | null; hosts: { name: string; url: string | null }[]; attendee_count: number | null; tags: string[]; post_count: number; cover_url: string | null; project_count: number; judge_count: number };
 let cache: { at: number; rows: Row[] } | null = null;
 let loading: Promise<Row[]> | null = null;
 async function allCity(): Promise<Row[]> {
-  const load = () => (loading ??= sql()<Row[]>`select id, name, starts_at, ends_at, lat, lng, place_name, url, kind, source, hosts, attendee_count, tags, post_count, cover_url from events
+  const load = () => (loading ??= sql()<Row[]>`select id, name, starts_at, ends_at, lat, lng, place_name, url, kind, source, hosts, attendee_count, tags, post_count, cover_url,
+    (select count(*)::int from projects p where p.event_id = events.id) as project_count,
+    (select count(distinct ed.src_id)::int from edges ed where ed.dst_id = events.id and ed.kind = 'role_at' and ed.evidence like 'Judge at %' and not ed.hidden) as judge_count from events
     where city and not city_hidden and merged_into is null and starts_at is not null order by starts_at`
     .then((rows) => { cache = { at: Date.now(), rows }; return rows; }).finally(() => { loading = null; }));
   if (!cache) return load();
@@ -99,7 +104,7 @@ export async function listCityEvents(o: { from?: string; to?: string; q?: string
     const end = en ? Date.parse(en) : Date.parse(st) + (allDay ? 24 : r.kind === 'hackathon' ? 48 : 4) * 3600_000;
     const isMine = mine.has(r.id);
     return {
-    ...(allDay ? { allDay: true } : {}), area: areaOf(r.lat, r.lng), hackathon: isHackathon(r.name, r.source), mineLabel: isMine ? (now > end ? 'You were there' : now >= Date.parse(st) ? "On now · you're registered" : "You're registered") : null,
+    ...(allDay ? { allDay: true } : {}), area: areaOf(r.lat, r.lng), ...(r.project_count ? { projectCount: r.project_count } : {}), ...(r.judge_count ? { judgeCount: r.judge_count } : {}), hackathon: isHackathon(r.name, r.source), mineLabel: isMine ? (now > end ? 'You were there' : now >= Date.parse(st) ? "On now · you're registered" : "You're registered") : null,
     id: r.id, name: r.name, startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null, endsAt: r.ends_at ? new Date(r.ends_at).toISOString() : null,
     lat: r.lat, lng: r.lng, placeName: r.place_name, url: r.url, source: (r.source === 'devpost' ? 'devpost' : 'luma') as 'luma' | 'devpost',
     hosts: r.hosts ?? [], attendeeCount: r.attendee_count, tags: r.tags ?? [], postCount: r.post_count ?? 0, coverUrl: r.cover_url ?? null, mine: isMine,
