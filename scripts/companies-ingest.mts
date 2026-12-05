@@ -108,6 +108,25 @@ if (run('links')) {
     await db`insert into company_people (company_id, person_id, title, role, evidence, source_url) select * from unnest(${b.map((x) => x.c)}::uuid[], ${b.map((x) => x.p)}::uuid[], ${b.map((x) => x.t)}::text[], ${b.map((x) => x.r)}::text[], ${b.map((x) => x.ev)}::text[], ${b.map((x) => x.u)}::text[]) on conflict (company_id, person_id) do update set title = excluded.title, role = excluded.role, evidence = excluded.evidence, source_url = excluded.source_url`;
   }
   const n = out.length;
+  // A person's own profile headline in the form "<title> @ <company>" (or "at"), exact normalised company match only. Students, past roles and degrees are skipped.
+  {
+    const hrows = await db`select id, headline, linkedin, github, devpost from people where not hidden and (company is null or company = '') and headline ~* '( at |@)'`;
+    const bad = /\b(student|intern(?:ship)?\s+at\s+school|prev(?:iously|\.)?|former(?:ly)?|ex-|alumn|graduate|class of|bachelor|b\.?sc|computer science|engineering student|phd candidate)\b/i;
+    const hout: typeof out = [];
+    for (const p of hrows) {
+      const h = String(p.headline);
+      const m = /^(.{2,80}?)\s+(?:at|@)\s+(.{2,60}?)\s*(?:[|,·•]|\s-\s|$)/i.exec(h);
+      if (!m || bad.test(m[1]) || /\b(?:prev|former|ex)\b/i.test(h)) continue;
+      const id = co.get(normCompany(m[2])); if (!id || NOT_A_COMPANY.test(m[2])) continue;
+      const url = p.linkedin ? (String(p.linkedin).startsWith('http') ? p.linkedin : `https://www.linkedin.com/in/${p.linkedin}`) : p.github ? `https://github.com/${p.github}` : p.devpost ? `https://devpost.com/${p.devpost}` : null;
+      hout.push({ c: id, p: p.id as string, t: m[1].trim(), r: roleFromTitle(m[1]), ev: `Headline: ${h.slice(0, 160)}`, u: url });
+    }
+    for (let i = 0; i < hout.length; i += 500) {
+      const b = hout.slice(i, i + 500);
+      await db`insert into company_people (company_id, person_id, title, role, evidence, source_url) select * from unnest(${b.map((x) => x.c)}::uuid[], ${b.map((x) => x.p)}::uuid[], ${b.map((x) => x.t)}::text[], ${b.map((x) => x.r)}::text[], ${b.map((x) => x.ev)}::text[], ${b.map((x) => x.u)}::text[]) on conflict (company_id, person_id) do nothing`;
+    }
+    bump('headline_links', hout.length);
+  }
   await db`update companies c set employee_count = (select count(*) from company_people cp where cp.company_id = c.id)`;
   bump('person_links', n);
 }
