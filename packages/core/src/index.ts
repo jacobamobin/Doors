@@ -16,6 +16,8 @@ export * from './places';
 export * from './draft';
 export * from './blocks';
 export * from './genui';
+export * from './briefing';
+export * from './swarm';
 export * from './chat';
 export * from './intros';
 export * from './net';

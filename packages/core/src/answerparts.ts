@@ -7,7 +7,7 @@ export function companyLead(name: string, door: Pick<DoorResponse, 'known' | 'on
   const n = door.known.length + door.oneHop.length + door.outside.length;
   if (!n) return `I have no one linked to ${name} yet.`;
   if (!door.known.length && !door.oneHop.length) return `No one you know at ${name} yet. ${door.outside.length} ${door.outside.length === 1 ? 'person works' : 'people work'} there:`;
-  return `${name}: ${door.known.length} ${door.known.length === 1 ? 'person' : 'people'} you know, ${door.oneHop.length} one hop away, ${door.outside.length} more there.`;
+  return `Here is who can open ${name}.`;
 }
 
 const ROLE_LINE = { host: 'Host', judge: 'Judge', participant: 'Has a project here', guest: 'Public guest' } as const;
