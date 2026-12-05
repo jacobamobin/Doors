@@ -5,9 +5,10 @@ import type { DoorResponse, DoorResponseRow } from './blocks';
 import { useRooms } from '@/state/store';
 import { nodeName } from '@/state/graph';
 import { world } from '@/world/instance';
-import { Avatar, SourceLink } from '@/ui/Avatar';
+import { Avatar, hostOf } from '@/ui/Avatar';
 import { grabbable } from '@/ui/drag';
 import { MessagePreview } from './MessagePreview';
+import { More } from './cards';
 
 const P = (id: string): NodeRef => ({ kind: 'person', id });
 type Tier = 'known' | 'oneHop' | 'outside';
@@ -24,11 +25,19 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
   const introYes = useRooms((s) => s.introYes);
   const [open, setOpen] = useState<string | null>(null);
   const [focus, setFocus] = useState<string | null>(null);
-  const shown = useMemo(() => {
+  const [more, setMore] = useState<Tier | null>(null);
+  const rows = useMemo(() => {
     // only rows whose people are on this map can draw arcs; the server may know a few more
     const ok = (r: DoorResponseRow) => !!g?.people[r.personId] && (!r.via || !!g?.people[r.via]);
-    return { known: door.known.filter(ok).slice(0, 4), oneHop: door.oneHop.filter(ok).slice(0, 4), outside: door.outside.filter(ok).slice(0, 3) };
+    return { known: door.known.filter(ok), oneHop: door.oneHop.filter(ok), outside: door.outside.filter(ok) };
   }, [door, g]);
+  const CAP: Record<Tier, number> = { known: 3, oneHop: 3, outside: 2 };
+  const shown = useMemo(() => ({
+    known: rows.known.slice(0, more === 'known' ? 12 : CAP.known),
+    oneHop: rows.oneHop.slice(0, more === 'oneHop' ? 12 : CAP.oneHop),
+    outside: rows.outside.slice(0, more === 'outside' ? 12 : CAP.outside),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [rows, more]);
 
   // arcs: me → (via →) person → door, for every row shown (or just the focused one)
   useEffect(() => {
@@ -40,7 +49,8 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
       edges.push({ id: `door${edges.length}`, src: a, dst: b, kind, evidence: text, sourceUrl: url, confidence: 1, confirmed });
     for (const t of TIERS)
       for (const r of shown[t.id]) {
-        if (focus && focus !== r.personId) continue;
+        const f = open ?? focus;
+        if (f && f !== r.personId) continue;
         const p = P(r.personId);
         nodes.push(p);
         const tie = r.evidence[0];
@@ -54,7 +64,7 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
         edge(p, target, tie?.text ?? '', tie?.sourceUrl ?? '', t.id === 'outside' ? 'role_at' : 'attended');
       }
     setHighlight({ nodes, edges });
-  }, [g, shown, focus, target, setHighlight, introYes]);
+  }, [g, shown, focus, open, target, setHighlight, introYes]);
   useEffect(() => () => setHighlight(null), [setHighlight]);
 
   if (!g) return null;
@@ -65,20 +75,25 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
     if (!p) return null;
     const via = r.via ? g.people[r.via] : null;
     const isOpen = open === r.personId;
+    const ev = r.evidence[0];
+    const to = via ? via.name.split(' ')[0] : p.name.split(' ')[0];
     return (
-      <div key={r.personId} className={`drow ${focus === r.personId ? 'hl' : ''}`} onPointerEnter={() => setFocus(r.personId)} onPointerLeave={() => setFocus(null)}>
-        <Avatar name={p.name} photoUrl={p.photoUrl} size={38} refNode={P(r.personId)} kind={t === 'known' ? 'known' : t === 'outside' ? 'outside' : undefined} onClick={() => world()?.flyTo(P(r.personId))} />
-        <div className="bd">
-          <div className="nm2">{p.name}<small>{p.publicRole ?? p.headline?.split(' · ')[0]}</small></div>
-          {via && <div className="route">{t === 'outside' ? 'Best route' : 'Via'}: {via.name.split(' ')[0]}{introYes.includes(via.id) ? <span className="yes">Intro confirmed</span> : null}</div>}
-          {r.evidence.slice(0, 2).map((e, i) => (
-            <div key={i} className="evd">{e.text} <SourceLink url={e.sourceUrl} /></div>
-          ))}
-          <div className="ac">
-            <button className="btn sm" onClick={() => setOpen(isOpen ? null : r.personId)}>{isOpen ? 'Hide draft' : `Draft message${via ? ` to ${via.name.split(' ')[0]}` : ''}`}</button>
+      <div key={r.personId} className={`drow ${focus === r.personId ? 'hl' : ''} ${isOpen ? 'open' : ''}`} onPointerEnter={() => setFocus(r.personId)} onPointerLeave={() => setFocus(null)}>
+        <div className="dline">
+          <Avatar name={p.name} photoUrl={p.photoUrl} size={34} refNode={P(r.personId)} kind={t === 'known' ? 'known' : t === 'outside' ? 'outside' : undefined} onClick={() => world()?.flyTo(P(r.personId))} />
+          <div className="bd">
+            <div className="nm2"><span className="nmx" title={p.name}>{p.name}</span><small>{p.publicRole ?? p.headline?.split(' · ')[0]}</small></div>
+            <div className="evd">
+              {via && <span className="route">{t === 'outside' ? 'best route' : 'via'} {via.name.split(' ')[0]}{introYes.includes(via.id) ? <span className="yes">Intro confirmed</span> : null}</span>}
+              <span className="evt" title={ev?.text}>{ev?.text}</span>
+              {ev?.sourceUrl && <a className="srci" href={ev.sourceUrl} target="_blank" rel="noreferrer" title={`Open ${hostOf(ev.sourceUrl)}`} onPointerDown={(e) => e.stopPropagation()}>↗</a>}
+            </div>
           </div>
-          {isOpen && <MessagePreview toId={via ? via.id : r.personId} aboutId={via ? r.personId : null} target={target} mode={mode} />}
+          <button className={`btn xs ${isOpen ? '' : 'ghost'}`} onClick={() => setOpen(isOpen ? null : r.personId)} aria-label={`Draft a message to ${to}`} title={`Draft a message to ${to}`}>
+            {isOpen ? 'Close' : <>Draft<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M1.5 6h8M6.5 2.5 10 6l-3.5 3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg></>}
+          </button>
         </div>
+        {isOpen && <MessagePreview toId={via ? via.id : r.personId} aboutId={via ? r.personId : null} target={target} mode={mode} />}
       </div>
     );
   };
@@ -87,11 +102,18 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
       {empty ? (
         <div className="sub" style={{ padding: 6 }}>{door.researching ? <><span className="dot live" style={{ marginRight: 8 }} />Researching who runs {name} and who works there. People will appear on the map as they are found.</> : `No path to ${name} yet.`}</div>
       ) : (
-        TIERS.map((t) =>
+        open && TIERS.some((t) => shown[t.id].some((r) => r.personId === open)) ? (
+          // drafting: just that route, so the message fits without scrolling
+          <>
+            <button className="more back" onClick={() => setOpen(null)}>← All routes to {name}</button>
+            {TIERS.map((t) => shown[t.id].filter((r) => r.personId === open).map((r) => row(t.id, r)))}
+          </>
+        ) : TIERS.map((t) =>
           shown[t.id].length ? (
             <div key={t.id} className={`tier t-${t.id}`}>
               <div className="th"><i />{t.label}<small>{t.hint}</small></div>
               {shown[t.id].map((r) => row(t.id, r))}
+              {rows[t.id].length > CAP[t.id] && <More n={Math.min(12, rows[t.id].length) - CAP[t.id]} open={more === t.id} onClick={() => setMore(more === t.id ? null : t.id)} />}
             </div>
           ) : null,
         )

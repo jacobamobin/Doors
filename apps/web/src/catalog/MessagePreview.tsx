@@ -108,12 +108,12 @@ export function MessagePreview({ toId, aboutId, target, mode, initial }: { toId:
             <button key={c.id} className={c.id === channel ? 'on' : ''} onClick={() => setChannel(c.id)} role="tab" aria-selected={c.id === channel}>{c.label}</button>
           ))}
         </div>
-        <span className="dtag">{pending ? 'Writing…' : 'Draft — not sent'}</span>
       </div>
       <Screen d={d} to={to} pending={pending} key={d.channel + (pending ? '…' : d.body)} />
       <div className={`acts ${pending ? 'wait' : ''}`}>
         <button className="btn sm" onClick={() => copy(d.subject ? `${d.subject}\n\n${d.body}` : d.body, 'msg')}>{copied === 'msg' ? 'Copied' : 'Copy'}</button>
         <a className="btn sm" href={openUrl(d, to)} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }}>Open in {CHANNELS.find((c) => c.id === d.channel)!.label}</a>
+        <span className="dtag">{pending ? 'Writing…' : 'Draft · not sent'}</span>
       </div>
       {aboutId && !pending && (
         <div className="blurb">

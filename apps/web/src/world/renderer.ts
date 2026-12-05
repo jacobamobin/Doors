@@ -34,6 +34,8 @@ interface Marker {
   group: THREE.Group;
   alpha: number; ta: number;
   rise: number; vr: number; tr: number;
+  /** measured label size, for overlap tests */
+  lw?: number; lh?: number;
   height: number;
   label: HTMLDivElement;
   opacity: { value: number };
@@ -710,14 +712,29 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     const focusLabels = new Set<string>();
     if (sel && s.graph) for (const e of connectionsOf(s.graph, sel)) focusLabels.add(otherEnd(e, sel).id);
     const ranked = [...markers.values()].filter((m) => m.kind === 'event').sort((a, b) => b.height - a.height).slice(0, 9).map((m) => m.id);
+    // labels: the most important first, and none drawn over another
+    const cands: { m: Marker; x: number; y: number; pri: number }[] = [];
     for (const m of markers.values()) {
       const topY = m.kind === 'event' ? m.height * m.rise : 34;
       const base = project(v3.set(m.spot.x, 0, m.spot.z));
       const top = project(v3.set(m.spot.x, topY, m.spot.z));
       m.sx = base.x; m.sy = base.y; m.topY = top.y; m.onScreen = base.ok && top.ok;
-      const show = m.onScreen && m.alpha > 0.3 && m.rise > 0.4 && (sel?.id === m.id || focusLabels.has(m.id) || s.hovered?.id === m.id || (!sel && (m.kind === 'place' || ranked.includes(m.id))));
-      m.label.style.opacity = show ? String(Math.min(1, m.alpha)) : '0';
+      const forced = sel?.id === m.id || focusLabels.has(m.id) || s.hovered?.id === m.id;
+      const want = m.onScreen && m.alpha > 0.3 && m.rise > 0.4 && (forced || (!sel && (m.kind === 'place' || ranked.includes(m.id))));
       if (m.onScreen) m.label.style.transform = `translate3d(${top.x.toFixed(1)}px, ${top.y.toFixed(1)}px, 0)`;
+      if (want) cands.push({ m, x: top.x, y: top.y, pri: (s.hovered?.id === m.id ? 1e6 : 0) + (sel?.id === m.id ? 1e5 : 0) + (forced ? 1e4 : 0) + (m.kind === 'event' ? m.height : 40) });
+      else m.label.style.opacity = '0';
+    }
+    cands.sort((a, b) => b.pri - a.pri);
+    const placed: [number, number, number, number][] = [];
+    for (const c of cands) {
+      const w = (c.m.lw ||= c.m.label.offsetWidth || 120), h = (c.m.lh ||= c.m.label.offsetHeight || 36);
+      // events sit above their cap, places beside their diamond (see .wl-event / .wl-place)
+      const r: [number, number, number, number] = c.m.kind === 'event' ? [c.x - w / 2, c.y - h - 12, w, h] : [c.x + 10, c.y - h / 2, w, h];
+      const hit = placed.some((p) => r[0] < p[0] + p[2] + 4 && p[0] < r[0] + r[2] + 4 && r[1] < p[1] + p[3] + 2 && p[1] < r[1] + r[3] + 2);
+      if (hit && c.pri < 1e4) { c.m.label.style.opacity = '0'; continue; }
+      placed.push(r);
+      c.m.label.style.opacity = String(Math.min(1, c.m.alpha));
     }
     if (tagFor) {
       const p = sprites.get(tagFor);

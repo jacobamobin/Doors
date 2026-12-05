@@ -16,6 +16,7 @@ function findPlace(g: Graph, q: string) {
   const t = norm(q);
   let best: { id: string; score: number } | null = null;
   for (const p of Object.values(g.places)) {
+    if (NOT_VENUE.test(p.kind.trim())) continue;
     const n = norm(p.name);
     const f = n.split(' ')[0];
     const score = t.includes(n) ? 3 : f.length > 2 && t.split(' ').includes(f) ? 2 : 0;
@@ -34,6 +35,8 @@ function findEvent(g: Graph, q: string) {
   const t = norm(q);
   return Object.values(g.events).find((e) => norm(e.name).length > 3 && t.includes(norm(e.name)))?.id ?? null;
 }
+
+const NOT_VENUE = /^(city|town|village|hamlet|suburb|quarter|neighbou?rhood|borough|state|province|country|county|region|municipality|administrative|locality|island|defibrillator|bench)$/i;
 
 const isCompany = (g: Graph, id: string) => /company|office|startup|employer/i.test(g.places[id]?.kind ?? '');
 
@@ -85,6 +88,48 @@ export function chatLocal(query: string, chips: NodeRef[], g: Graph, ix: Index):
     );
   }
 
+  if (!chips.length && /team|who should i|build with|work with/.test(q)) {
+    const now = Date.now();
+    const hack = Object.values(g.events).filter((e) => e.kind === 'hackathon' && eventTime(g, e.id) <= now + 864e5).sort((a, b) => eventTime(g, b.id) - eventTime(g, a.id))[0];
+    if (hack) {
+      const mates = ix.mates.get(g.meId) ?? new Map();
+      const here = [...(ix.attendees.get(hack.id) ?? [])].filter((id) => id !== g.meId && !mates.has(id));
+      const ranked = here
+        .map((id) => ({ id, shared: sharedEvents(g, ix, g.meId, id).length, teams: ix.mates.get(id)?.size ?? 0 }))
+        .sort((a, b) => b.shared - a.shared || b.teams - a.teams)
+        .slice(0, 5);
+      steps.push({ tool: 'event', label: `People at ${hack.name}`, nodes: [{ kind: 'event', id: hack.id }, ...here.slice(0, 12).map(P)] });
+      steps.push({ tool: 'rank', label: "Ranking who's shipped the most", nodes: ranked.map((r) => P(r.id)) });
+      return done(
+        [
+          { type: 'text', text: `${here.length} people at ${hack.name} you haven't built with yet. These have shipped the most.` },
+          { type: 'people', title: '', people: ranked.map((r) => ({ personId: r.id, reason: `${g.people[r.id].headline ?? ''}${r.shared > 1 ? ` · ${r.shared} rooms with you` : ''}${r.teams ? ` · ${r.teams} past teammates` : ''}`, sourceUrl: hack.url })) },
+          { type: 'event', eventId: hack.id, note: null },
+        ],
+        ranked[0] ? [`Tell me about ${first(g.people[ranked[0].id].name)}`] : [],
+      );
+    }
+  }
+
+  if (/built (the )?most|my teammates|built with most/.test(q)) {
+    const count = new Map<string, Set<string>>();
+    for (const e of g.edges) {
+      if (e.kind !== 'teammate') continue;
+      const o = e.src.id === g.meId ? e.dst.id : e.dst.id === g.meId ? e.src.id : null;
+      if (o && g.people[o]) (count.get(o) ?? count.set(o, new Set()).get(o)!).add(e.sourceUrl);
+    }
+    const mates = [...count].map(([id, urls]) => ({ id, n: urls.size })).sort((a, b) => b.n - a.n).slice(0, 6);
+    steps.push({ tool: 'teammates', label: 'Counting the projects you built together', nodes: mates.map((m) => P(m.id)) });
+    if (!mates.length) return done([{ type: 'text', text: 'No shared projects found yet.' }], []);
+    return done(
+      [
+        { type: 'text', text: `You have built with ${ix.mates.get(g.meId)?.size ?? 0} people. These are the ones you keep coming back to.` },
+        { type: 'people', title: '', people: mates.map((m) => ({ personId: m.id, reason: `${m.n} project${m.n === 1 ? '' : 's'} together${g.people[m.id].headline ? ` · ${g.people[m.id].headline}` : ''}`, sourceUrl: null })) },
+      ],
+      [`Tell me about ${first(g.people[mates[0].id].name)}`],
+    );
+  }
+
   const chip = chips[0];
   const placeId = chip?.kind === 'place' ? chip.id : !chip ? findPlace(g, q) : null;
   if (placeId) {
@@ -131,29 +176,6 @@ export function chatLocal(query: string, chips: NodeRef[], g: Graph, ix: Index):
       ],
       ['Who should I team up with?'],
     );
-  }
-
-  if (/team|who should i|build with|work with/.test(q)) {
-    const now = Date.now();
-    const hack = Object.values(g.events).filter((e) => e.kind === 'hackathon' && eventTime(g, e.id) <= now + 864e5).sort((a, b) => eventTime(g, b.id) - eventTime(g, a.id))[0];
-    if (hack) {
-      const mates = ix.mates.get(g.meId) ?? new Map();
-      const here = [...(ix.attendees.get(hack.id) ?? [])].filter((id) => id !== g.meId && !mates.has(id));
-      const ranked = here
-        .map((id) => ({ id, shared: sharedEvents(g, ix, g.meId, id).length, teams: ix.mates.get(id)?.size ?? 0 }))
-        .sort((a, b) => b.shared - a.shared || b.teams - a.teams)
-        .slice(0, 5);
-      steps.push({ tool: 'event', label: `People at ${hack.name}`, nodes: [{ kind: 'event', id: hack.id }, ...here.slice(0, 12).map(P)] });
-      steps.push({ tool: 'rank', label: "Ranking who's shipped the most", nodes: ranked.map((r) => P(r.id)) });
-      return done(
-        [
-          { type: 'text', text: `${here.length} people at ${hack.name} you haven't built with yet. These have shipped the most.` },
-          { type: 'people', title: '', people: ranked.map((r) => ({ personId: r.id, reason: `${g.people[r.id].headline ?? ''}${r.shared > 1 ? ` · ${r.shared} rooms with you` : ''}${r.teams ? ` · ${r.teams} past teammates` : ''}`, sourceUrl: hack.url })) },
-          { type: 'event', eventId: hack.id, note: null },
-        ],
-        ranked[0] ? [`Tell me about ${first(g.people[ranked[0].id].name)}`] : [],
-      );
-    }
   }
 
   if (/calendar|next|upcoming|coming up|this week|schedule/.test(q)) {

@@ -1,9 +1,32 @@
 'use client';
-import { useState } from 'react';
-import type { NodeRef } from '@rooms/core';
+import { useMemo, useState } from 'react';
+import type { Graph, NodeRef } from '@rooms/core';
 import { useRooms } from '@/state/store';
-import { nodeName } from '@/state/graph';
+import { eventTime, nodeName } from '@/state/graph';
 import { Avatar } from './Avatar';
+
+const short = (s: string, n = 28) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
+
+/** Three starting questions drawn from this person's own graph, never from a fixed script. */
+function suggestFrom(g: Graph | null): string[] {
+  if (!g) return [];
+  const out: string[] = [];
+  const now = Date.now();
+  const evs = Object.values(g.events).map((e) => ({ e, t: eventTime(g, e.id) }));
+  const hack = evs.filter(({ e, t }) => e.kind === 'hackathon' && t <= now + 864e5).sort((a, b) => b.t - a.t)[0];
+  if (hack) out.push(`Who should I team with at ${short(hack.e.name)}?`);
+  // a door: the place with the most public ties (people who work there or hold a role)
+  const ties = new Map<string, number>();
+  for (const ed of g.edges) if ((ed.kind === 'works_at' || ed.kind === 'role_at') && ed.dst.kind === 'place') ties.set(ed.dst.id, (ties.get(ed.dst.id) ?? 0) + 1);
+  const door = [...ties].sort((a, b) => b[1] - a[1])[0];
+  if (door && g.places[door[0]]) {
+    const pl = g.places[door[0]];
+    out.push(/company|office|startup|employer/i.test(pl.kind) ? `Who can get me hired at ${short(pl.name)}?` : `Who can get me into ${short(pl.name)}?`);
+  }
+  if (evs.some(({ t }) => t > now)) out.push("What's coming up?");
+  else if (out.length < 3) out.push('Who have I built the most with?');
+  return out.slice(0, 3);
+}
 
 export function AskBar() {
   const phase = useRooms((s) => s.phase);
@@ -30,11 +53,12 @@ export function AskBar() {
           ? chips[0].kind === 'place' ? `Who can get me into ${name(chips[0])}?` : `Ask about ${chips[0].kind === 'person' ? first(chips[0]) : name(chips[0])}`
           : 'Ask about these';
   const answered = useRooms((s) => s.answers.length > 0);
+  const starters = useMemo(() => suggestFrom(graph), [graph]);
   const suggestions = empty || view === 'network' || answered
     ? []
     : chips.length
       ? []
-      : ["I'm at HackAI right now, who should I team with?", 'Who here can get me to Stan?', "What's next on my calendar?"];
+      : starters;
   const submit = (q?: string) => {
     const query = (q ?? text).trim() || (chips.length ? placeholder : '');
     if (!query) return;

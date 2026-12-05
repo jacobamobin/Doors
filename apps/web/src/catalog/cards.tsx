@@ -32,14 +32,17 @@ export function PersonCard({ personId, why }: { personId: string; why?: string }
   );
 }
 
-export function PeopleRow({ title, people }: { title?: string; people: { personId: string; reason: string; sourceUrl?: string }[] }) {
+export function PeopleRow({ title, people, cap = 4 }: { title?: string; people: { personId: string; reason: string; sourceUrl?: string }[]; cap?: number }) {
   const g = useRooms((s) => s.graph);
   const select = useRooms((s) => s.select);
+  const [all, setAll] = useState(false);
   if (!g) return null;
+  const list = people.filter((r) => g.people[r.personId]);
+  const shown = all ? list : list.slice(0, cap);
   return (
     <div className="comp">
       {title && <div className="sect" style={{ marginTop: 6 }}>{title}</div>}
-      {people.map((r, i) => {
+      {shown.map((r, i) => {
         const p = g.people[r.personId];
         if (!p) return null;
         return (
@@ -53,8 +56,14 @@ export function PeopleRow({ title, people }: { title?: string; people: { personI
           </div>
         );
       })}
+      {list.length > cap && <More n={list.length - cap} open={all} onClick={() => setAll(!all)} />}
     </div>
   );
+}
+
+/** "+N more" that expands a capped list in place. */
+export function More({ n, open, onClick }: { n: number; open: boolean; onClick: () => void }) {
+  return <button className="more" onClick={onClick}>{open ? 'Show fewer' : `+${n} more`}</button>;
 }
 
 export function PathView({ from, to, given }: { from: string; to: string; given?: PathStep[] | null }) {

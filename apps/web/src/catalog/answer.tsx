@@ -64,9 +64,9 @@ export function AnswerView({ answer }: { answer: Answer }) {
     const framed = blocks.find((b) => b.type === 'door' || b.type === 'path');
     const t = setTimeout(() => {
       const hl = useRooms.getState().highlight;
-      if (framed && hl) world()?.frame(hl.nodes, 412);
-      else if (framed?.type === 'door') world()?.frame([framed.door.target], 412);
-      else if (fly?.type === 'flyTo') world()?.frame([fly.ref], 412);
+      if (framed && hl) world()?.frame(hl.nodes, 432);
+      else if (framed?.type === 'door') world()?.frame([framed.door.target], 432);
+      else if (fly?.type === 'flyTo') world()?.frame([fly.ref], 432);
     }, 80);
     return () => clearTimeout(t);
   }, [answer.blocks]);

@@ -257,9 +257,14 @@ export const fixtureApi: RoomsApi = {
         cancels.push(clock.after(Math.max(0, t0 + x.t - clock.now), () => x.fire(q)));
       }
     };
-    if (sess.pickedAt != null) start();
-    else cancels.push(clock.every(0.2, () => { if (sess.pickedAt != null) { cancels.forEach((c) => c()); start(); } }));
-    return () => cancels.forEach((c) => c());
+    // the stream may open before the pick lands: wait for it, then schedule everything once
+    let started = false;
+    const poll = () => {
+      if (started) return;
+      if (sess.pickedAt != null) { started = true; start(); } else cancels.push(clock.after(0.2, poll));
+    };
+    poll();
+    return () => { started = true; cancels.forEach((c) => c()); };
   },
   async stats() {
     const base = 41 + sessions.size;

@@ -41,7 +41,7 @@ export function EntryScreen() {
         <p>Every room you have been in, and who was there.</p>
         <input ref={input} className="field" placeholder="Your full name" value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" spellCheck={false} aria-label="Your name" />
         <label className="opt" onClick={(e) => { e.preventDefault(); setUseLoc(!useLoc); }}>
-          <span className="grow">Use my location<br /><small>{useLoc ? 'The city builds around where you are' : 'Starts at Stan HQ, Toronto'}</small></span>
+          <span className="grow">Use my location<br /><small>{useLoc ? 'The city builds around where you are' : 'Starts in downtown Toronto'}</small></span>
           <span className={`tog ${useLoc ? 'on' : ''}`} role="switch" aria-checked={useLoc} />
         </label>
         <label className="opt" onClick={(e) => { e.preventDefault(); setTerms(!terms); }}>
