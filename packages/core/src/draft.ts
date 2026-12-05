@@ -182,7 +182,9 @@ function template(a: DraftArgs, r: Roles): { subject: string | null; body: strin
     }
   }
   const prof = profileSentences(a, r);
-  const own = about ? sentence(sf, af!, facts.meAbout) : sentence(sf, rf, facts.meTo);
+  let own = about ? sentence(sf, af!, facts.meAbout) : sentence(sf, rf, facts.meTo);
+  // The profile line already names the shared project: do not say it twice.
+  if (!about && prof.length && facts.meTo.projects.some((t) => prof[0].includes(t))) own = facts.meTo.events.length ? `${sf} and ${rf} were both at ${facts.meTo.events.join(' and ')}` : '';
   const blurb = about
     ? [...(prof.length ? prof : [`${a.me.name} would like to meet ${about.name}.`]), own ? `${own}.` : '', askLine(r, true)].filter(Boolean).join(' ')
     : [`${a.me.name} is reaching out to ${rf}.`, own ? `${own}.` : '', askLine(r, true)].filter(Boolean).join(' ');
@@ -193,6 +195,9 @@ const FILLER = /so i figured|figured i'?d ask|figured i would ask|i figured/i;
 const BAD_ROLE = /\bthe (?:recipient|sender)\b|the person (?:making|doing) (?:this|the) intro|\bwith them\b|\bthe intro person\b|\bthe person (?:receiving|reading)\b|\b(?:with|to|for) you\b/i;
 const FEELING = /thinking about|been thinking|how much fun|miss(?:ed)? |would love|hope you|on my mind|good run|fun build|comes to mind|was fun|great to|fun time|good times|memor|nostalg|what you(?:'re| are) (?:working|up)/i;
 
+const PRONOUN = /\b(?:he|she|him|her|his|hers|himself|herself)\b/i;
+const INVENTED = /\byou(?:'re| are)? (?:know|knows)\b.*\bwell\b|\byou know\b[^.?!]*\bwell\b|\byou(?:'re| are) (?:great|good|so good|amazing|the best|an expert|experienced)\b|\bi'?ve heard\b|\bi (?:love|admire|really like)\b|\bbig fan\b|\bi'?m a fan\b|\bknow (?:hackathons?|the scene|this stuff) (?:well|inside out)\b/i;
+
 const sentencesOf = (t: string) => t.split(/(?<=[.!?])\s+|\n+/).filter(Boolean);
 
 /** Returns why a model draft breaks a rule, or null when it is fine. */
@@ -201,6 +206,8 @@ export function roleProblem(a: DraftArgs, body: string, blurb: string): string |
   const { facts, sf, rf, about, af, door } = r;
   const lowB = body.toLowerCase(), lowBl = blurb.toLowerCase();
   if (BAD_ROLE.test(body) || BAD_ROLE.test(blurb)) return 'role words';
+  if (PRONOUN.test(body) || PRONOUN.test(blurb)) return 'gendered pronoun';
+  if (INVENTED.test(body) || INVENTED.test(blurb)) return 'claim not in the facts';
   if (/\b(?:they|them)\b/i.test(blurb)) return 'blurb says they/them';
   // Filler is fine when its sentence states a real shared fact ("you and I built X, so I figured you're the one to ask").
   const items = [...allItems(facts.meTo), ...allItems(facts.toAbout), ...allItems(facts.meAbout)].map((x) => x.toLowerCase());
@@ -260,12 +267,12 @@ export async function draftMessage(a: DraftArgs, model: ModelCall = defaultModel
   const system = [
     'You write as the sender, in first person. Natural, specific, never corporate. No "I hope this message finds you well", no empty filler. A clause like "so I figured you were the one to ask" is fine only when it follows a real fact.',
     'Roles are fixed. "body" is the message sent TO the recipient (first name in the JSON). It starts with a greeting using the recipient\'s first name, never anyone else\'s. Every message has three beats: (1) the ask; (2) why the recipient is the right person; (3) one line of real shared history between the sender and the recipient, using names. With introduceTo set, (1) asks the recipient to introduce the sender to that person: full name, and the door when given; (2) is how the recipient knows that person (recipientAndTarget). With introduceTo null and a door, (1) asks the recipient about the door (or to help get in), (2) is whyThisPerson when given (rephrase it as what you saw they did), and there is no introduction. With neither door nor introduceTo, it is a plain hello that mentions the latestSharedEvent by name and date.',
-    'The blurb is ABOUT the sender, third person, two or three sentences, for introduceTo to read after the recipient forwards it (when introduceTo is null, it is a short note about the sender for the recipient). It must tell the reader who the sender is and why to say yes: use senderProfile sentences (what the sender built, how many events, where they are now), then senderAndTarget when present, then, when introduceTo is null, senderAndRecipient by name, then the ask in one line (the "blurbAsk" given). Do not invent anything; no feelings.',
+    'The blurb is ABOUT the sender, third person, two or three sentences, for introduceTo to read after the recipient forwards it (when introduceTo is null, it is a short note about the sender for the recipient). It must tell the reader who the sender is and why to say yes: use senderProfile sentences (what the sender built, how many events, where they are now), then senderAndTarget when present, then, when introduceTo is null, senderAndRecipient by name, then the ask in one line (the "blurbAsk" given). Do not invent anything; no feelings. When senderProfile already names a project built with the recipient, do not repeat it in another sentence.',
     'Facts are labelled by the pair of people they are about. In the body you may use senderAndRecipient and recipientAndTarget. In the blurb you may use senderProfile, senderAndTarget (or senderAndRecipient when introduceTo is null) and blurbAsk only. Never move a fact to a different pair; name the two people ("Jacob and Isabella built X together"), never "them", "the recipient", "the sender" or "the person making this intro". Never write "they" or "them" for a named person.',
     'Being at the same event is not building something together; never claim shared work, plans or feelings not in the facts (no "been thinking about", "how fun", "would love"). No small talk about what they are up to.',
     voice[a.channel],
     chat ? 'No subject line.' : '',
-    'Never use gendered pronouns. Never say anyone has agreed or is passing the intro along; this is a request.',
+    'Never use he, she, him, her, his or hers for anyone: use the first name ("with Isabella", never "with her"). Never assert anything about the recipient or target that is not a labelled fact: no "you know X well", "you\'re great at", "I\'ve heard", "I love", "big fan". Never say anyone has agreed or is passing the intro along; this is a request.',
     'Reply as JSON: {"subject": string|null, "body": string, "blurb": string}. This is a draft; never claim it was sent.',
   ].filter(Boolean).join(' ');
   const user = JSON.stringify({

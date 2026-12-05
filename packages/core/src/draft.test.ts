@@ -25,4 +25,11 @@ describe('draft roles', () => {
     expect(d.body).toContain('JustAStartUp');
     expect(d.blurb).not.toMatch(/Bin Buddy|recipient/);
   });
+  it('rejects gendered pronouns and invented claims about people', () => {
+    const body = "Hey Aathithya, it's Jacob. Could you introduce me to Isabella Zhong at Hack the Valley X? You built JustAStartUp with her. You and I built Bin Buddy.";
+    const blurb = 'Jacob Mobin built Bin Buddy and wants to hear about Hack the Valley X.';
+    expect(roleProblem(args, body, blurb)).toBe('gendered pronoun');
+    expect(roleProblem(args, body.replace('with her', 'with Isabella'), blurb)).toBeNull();
+    expect(roleProblem(args, body.replace('with her', 'with Isabella') + ' You know hackathons well.', blurb)).toBe('claim not in the facts');
+  });
 });
