@@ -79,7 +79,34 @@ function ViewToggle() {
           <svg className="ic" viewBox="0 0 18 18" fill="none"><path d="M3 8.2 9 3l6 5.2V15H11v-4H7v4H3z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /></svg>
         </button>
       )}
+      {view === 'map' && <LocationToggle />}
     </div>
+  );
+}
+
+/** Location sharing for the running session: off forgets the coordinates and the here-now pill. */
+function LocationToggle() {
+  const located = useRooms((s) => s.located);
+  const setLocated = useRooms((s) => s.setLocated);
+  const [busy, setBusy] = useState(false);
+  const flip = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (located) await setLocated(false);
+      else {
+        const loc = await new Promise<{ lat: number; lng: number } | null>((res) => {
+          if (!navigator.geolocation) return res(null);
+          navigator.geolocation.getCurrentPosition((p) => res({ lat: p.coords.latitude, lng: p.coords.longitude }), () => res(null), { timeout: 6000 });
+        });
+        if (loc) await setLocated(true, loc);
+      }
+    } finally { setBusy(false); }
+  };
+  return (
+    <button className={`mode glass glass-strong home-btn loc-btn ${located ? 'on' : ''}`} onClick={flip} aria-pressed={located} aria-label={located ? 'Location on: turn off' : 'Location off: turn on'} title={located ? 'Location on' : 'Location off'}>
+      <svg className="ic" viewBox="0 0 18 18" fill="none"><path d="M9 16s5-4.6 5-8.6A5 5 0 0 0 4 7.4C4 11.4 9 16 9 16z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /><circle cx="9" cy="7.4" r="1.8" stroke="currentColor" strokeWidth="1.4" />{!located && <path d="M3 3l12 12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />}</svg>
+    </button>
   );
 }
 

@@ -692,3 +692,4 @@ html.demo nextjs-portal, html.demo [data-dev-only] { display: none !important; }
 .s-gm .top { padding: 3px 12px; font-size: 11px; }
 .s-gm .fld { padding: 4px 12px; }
 .s-gm .body { line-height: 1.36; padding: 6px 12px 8px; }
+.loc-btn.on { color: var(--accent-ink); }

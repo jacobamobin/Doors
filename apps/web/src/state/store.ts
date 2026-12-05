@@ -56,6 +56,8 @@ export interface RoomsState {
   readyAt: number | null;
 
   start(name: string, loc: { lat: number; lng: number }, located?: boolean): Promise<void>;
+  /** turn location sharing on or off for the running session */
+  setLocated(on: boolean, loc?: { lat: number; lng: number }): Promise<void>;
   pick(candidateId: string): Promise<void>;
   /** Reopen a session from the URL (?s=<id>) after a reload or Back. */
   resume(id: string): Promise<void>;
@@ -232,6 +234,8 @@ export const useRooms = create<RoomsState>((set, get) => {
         const { sessionId } = await a.createSession({ name: name.trim(), ...(located ? { lat: loc.lat, lng: loc.lng } : {}), acceptedTerms: true });
         set({ sessionId });
         remember(sessionId, loc, located);
+        // off is explicit on the server too, so no earlier coordinates or here-now linger
+        if (!located) a.setLocation?.(sessionId, null).catch(() => {});
         openStream(a, sessionId);
         // one look now (a cached name is ready at once); after that the stream delivers them. The
         // fixture has no candidates event, so it keeps polling.
@@ -265,6 +269,21 @@ export const useRooms = create<RoomsState>((set, get) => {
         .catch((e) => console.warn('pick failed', e));
       openStream(a, id);
       watchBuild(empty);
+    },
+
+    async setLocated(on, loc) {
+      const id = get().sessionId;
+      set({ located: on, ...(on && loc ? { origin: loc } : {}) });
+      if (id) {
+        try { sessionStorage.setItem('rooms:loc:' + id, JSON.stringify({ ...(get().origin ?? {}), located: on })); } catch { /* private mode */ }
+        const a = await api();
+        await a.setLocation?.(id, on ? (loc ?? get().origin) : null).catch(() => {});
+        if (!on) {
+          // the server drops its here-now edges; drop them here at once
+          const g = get().graph;
+          if (g) set({ graph: { ...g, edges: g.edges.filter((e) => !(e.kind === 'attended' && e.evidence === "You're here now")) } });
+        }
+      }
     },
 
     async resume(id) {
