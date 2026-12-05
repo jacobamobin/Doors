@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
 import { clock } from '@/state/clock';
+import { isDemo } from '@/state/api';
 import { hostOf } from './Avatar';
 
 /** A number that counts towards its value on a spring instead of jumping. */
@@ -73,7 +74,7 @@ export function AgentPanel() {
             <span className="bar"><i style={{ width: `${Math.max(6, (r.done / max) * 100)}%` }} /></span>
           </div>
         ))}
-        {!ticker && phase === 'building' && (
+        {!ticker && phase === 'building' && !isDemo() && (
           <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '6px 4px 0' }}>
             <button className="btn sm" onClick={skip}>Skip intro</button>
           </div>

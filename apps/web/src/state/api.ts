@@ -94,6 +94,11 @@ const live: RoomsApi = {
 
 let chosen: RoomsApi | null = null;
 
+/** `?demo=1`: recording mode. Hides dev controls and anything unfinished. */
+export function isDemo(): boolean {
+  return typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('demo');
+}
+
 export function isFixture(): boolean {
   return typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('fixture');
 }

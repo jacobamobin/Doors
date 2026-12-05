@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
+import { isDemo } from '@/state/api';
 import { startLoop } from '@/world/loop';
 import { installSprings } from './springs';
 import { EntryScreen, Candidates } from './EntryScreen';
@@ -88,6 +89,7 @@ export function Rooms() {
   const [mounted, setMounted] = useState(false);
   useEffect(() => {
     installSprings(document.documentElement);
+    if (isDemo()) document.documentElement.classList.add('demo');
     startLoop();
     setMounted(true);
   }, []);

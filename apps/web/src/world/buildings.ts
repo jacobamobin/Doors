@@ -80,7 +80,7 @@ export function buildCity(area: Area, radius: number): THREE.Mesh {
   const d = attribute<'float'>('aDist', 'float');
   const sd = attribute<'float'>('aSeed', 'float');
   const edge = smoothstep(float(radius), float(radius * 0.72), d); // buildings shrink into the haze at the rim
-  const grow = max(growAt(d), 0.012).mul(edge).mul(float(1).sub(cityFade.mul(0.92)));
+  const grow = max(growAt(d), 0.05).mul(edge).mul(float(1).sub(cityFade.mul(0.92)));
   mat.positionNode = vec3(positionLocal.x, positionLocal.y.mul(grow), positionLocal.z);
   const wall = mix(color('#ecebe7'), color('#f6f4f0'), sd.abs());
   const roof = color('#fdfcfa');

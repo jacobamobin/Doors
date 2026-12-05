@@ -27,7 +27,7 @@ html { --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, 
 }
 
 * { box-sizing: border-box; }
-html, body { height: 100%; margin: 0; overflow: hidden; background: var(--ground); color: var(--ink); }
+html, body { height: 100%; margin: 0; overflow: clip; background: var(--ground); color: var(--ink); }
 body { font-family: var(--font-sans); font-size: 13px; line-height: 1.45; -webkit-font-smoothing: antialiased; font-feature-settings: "cv11", "ss01"; }
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
 input { font: inherit; color: inherit; }
@@ -374,3 +374,6 @@ kbd { font: inherit; font-size: 10px; color: var(--muted); padding: 1px 5px; mar
 .intro-check.no { background: #9b9ba5; box-shadow: none; }
 .askwrap { transition: opacity 0.6s, translate var(--spring-soft-ms) var(--spring-soft), left var(--spring-soft-ms) var(--spring-soft), width var(--spring-soft-ms) var(--spring-soft); }
 .askwrap.aside { left: calc((100vw - 412px) / 2); width: min(620px, calc(100vw - 412px - 48px)); }
+
+/* ?demo=1: recording mode, no dev chrome */
+html.demo nextjs-portal, html.demo [data-dev-only] { display: none !important; }
