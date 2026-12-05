@@ -13,7 +13,6 @@ import * as THREE from 'three/webgpu';
 import { attribute, color, float, length, positionLocal, positionWorld, smoothstep, uniform, vec3 } from 'three/tsl';
 import { toLocal, type LatLng } from './projection';
 import { waterColor } from './water';
-import { dim } from './light';
 
 type Rect = [number, number, number, number];
 type Ring = number[][];
@@ -30,19 +29,21 @@ interface Core {
   labels: [string, number, number, number, number][];
 }
 
-const WATER = '#cddbe3';
-const SHORE = '#93aab8';
-const PARK = '#d3e2c4';
-const GREEN = '#d9e6cc';
-const RIVER = '#a3bfcf';
-const BOUNDARY = '#bfb2c9';
-const ROAD = '#b19e86';
-const ROAD_MINOR = '#c2b6a6';
-const STREET = '#bcae9c';
-const GO = '#5f9a64';
-const TRAM = '#d8262e';
-const RAIL = '#a7a39b';
-const ST = { motorway: '#b8a68e', primary: '#c3b5a2', secondary: '#cdc1b1', tertiary: '#d3c9bb', link: '#cdc1b1', minor: '#dcd5ca' } as Record<string, string>;
+const WATER = '#d6dfe4';
+const SHORE = '#bcc7cd';
+const PARK = '#e0e6d9';
+const GREEN = '#e3e8dd';
+const RIVER = '#c6d2d9';
+const BOUNDARY = '#d6d2cc';
+const ROAD = '#cdc7bf';
+const ROAD_MINOR = '#dcd7d0';
+const STREET = '#d3cec7';
+const GO = '#cbc6bf';
+const TRAM = '#d6d1ca';
+const RAIL = '#c9c5bf';
+const SUBWAY = '#c2bdb6';
+const SUBWAY_CASE = '#e7e3dd';
+const ST = { motorway: '#cbc5bd', primary: '#d2ccc4', secondary: '#d8d3cc', tertiary: '#ddd8d2', link: '#d8d3cc', minor: '#e3dfd9' } as Record<string, string>;
 const ST_PX = { motorway: 2.6, primary: 2.3, secondary: 1.8, tertiary: 1.4, link: 1.2, minor: 0.9 } as Record<string, number>;
 
 /** polylines as ribbons: one strip per line, mitred at each bend (no gaps, no spikes) */
@@ -169,7 +170,7 @@ export class GtaMap {
     if (!shapes.length) return;
     const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
     m.color = new THREE.Color(colour);
-    m.colorNode = wet ? waterColor(colour) : dim(color(colour));
+    m.colorNode = wet ? waterColor(colour) : color(colour);
     m.opacityNode = opacity;
     const mesh = new THREE.Mesh(new THREE.ShapeGeometry(shapes, 4).rotateX(-Math.PI / 2), m);
     mesh.position.y = lift(y);
@@ -182,7 +183,7 @@ export class GtaMap {
     const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
     const off = attribute('off', 'vec2');
     m.positionNode = positionLocal.add(vec3(off.x, 0, off.y).mul(attribute('w', 'float').mul(this.upp).mul(0.5)));
-    m.colorNode = dim(attribute('color', 'vec3'));
+    m.colorNode = attribute('color', 'vec3');
     m.opacityNode = opacity;
     const mesh = new THREE.Mesh(r.geometry(), m);
     mesh.position.y = lift(y);
@@ -224,8 +225,6 @@ export class GtaMap {
     const casing = new Ribbons(), subway = new Ribbons();
     const hair = (arr: number[], r: Ring) => { let prev: THREE.Vector3 | null = null; for (const c of r) { const p = loc(c); if (prev) arr.push(prev.x, 0, prev.z, p.x, 0, p.z); prev = p; } };
     const point = (f: Feature) => loc(f.geometry.coordinates as number[]);
-    const lineColour = new Map<string, string>();
-    for (const f of features) if (f.properties.kind === 'subway' && f.properties.line) lineColour.set(f.properties.line, f.properties.colour ?? '#888888');
     for (const f of features) {
       const k = f.properties.kind;
       if (k === 'water' && f.geometry.type === 'Polygon') {
@@ -251,17 +250,16 @@ export class GtaMap {
         else for (const r of lineSets(f)) hair(minor, r);
       } else if (k === 'rail') for (const r of lineSets(f)) rail.line(pts(r), GO, 1.2);
       else if (k === 'subway') {
-        const c = f.properties.colour ?? '#888888';
-        for (const r of lineSets(f)) { const p = pts(r); casing.line(p, darker(c), 5.2); subway.line(p, c, 3.2); }
-      } else if (k === 'tram') for (const r of lineSets(f)) tram.line(pts(r), TRAM, 1.5);
+        // one quiet grey for every line: the city's colour is the accent, not the transit map
+        for (const r of lineSets(f)) { const p = pts(r); casing.line(p, SUBWAY_CASE, 3.6); subway.line(p, SUBWAY, 2.2); }
+      } else if (k === 'tram') for (const r of lineSets(f)) tram.line(pts(r), TRAM, 1.0);
       else if (k === 'street') for (const r of lineSets(f)) streets.line(pts(r), STREET, 1.8);
       else if (k === 'place' && f.geometry.type === 'Point') this.label('place', f.properties.name ?? '', f.properties.rank ?? 3, point(f));
       else if (k === 'water-label' && f.geometry.type === 'Point') this.label('water', f.properties.name ?? '', 1, point(f));
       else if (k === 'shield' && f.geometry.type === 'Point') this.label('shield', f.properties.ref ?? '', /^(401|404|DVP|427|QEW|400|407|Gardiner)$/.test(f.properties.ref ?? '') ? 2 : 3, point(f));
       else if (k === 'street-label' && f.geometry.type === 'Point') this.label('street', f.properties.name ?? '', 4, point(f), f.properties.angle ?? 0);
       else if (k === 'station' && f.geometry.type === 'Point') {
-        const first = (f.properties.lines ?? '').split(',')[0];
-        this.label('station', f.properties.name ?? '', f.properties.interchange ? 1 : 2, point(f), undefined, { dot: !!f.properties.interchange, colour: f.properties.interchange ? '#3b3a38' : lineColour.get(first) });
+        this.label('station', f.properties.name ?? '', f.properties.interchange ? 1 : 2, point(f), undefined, { dot: !!f.properties.interchange, colour: f.properties.interchange ? '#8d8983' : '#b3aea7' });
       } else if (k === 'tram-badge' && f.geometry.type === 'Point') this.label('badge', f.properties.ref ?? '', 5, point(f));
     }
     // the freeways step back inside the detailed area, where the buildings carry the city
@@ -274,7 +272,7 @@ export class GtaMap {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
       const m = new THREE.LineBasicNodeMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
-      m.colorNode = dim(color(colour));
+      m.colorNode = color(colour);
       m.opacityNode = opacity;
       const l = new THREE.LineSegments(g, m);
       l.position.y = lift(y);
@@ -389,11 +387,11 @@ export class GtaMap {
     // the overview's downtown names until the core takes over, then the core's by rank
     const reach = (l: Label): number => {
       switch (l.kind) {
-        case 'street': return !core && camDist < 9000 ? 1 : 0;
-        case 'core-street': return core && camDist < (l.rank === 1 ? 11000 : l.rank === 2 ? 6500 : 3800) ? 1 : 0;
+        case 'street': return !core && camDist < 2400 ? 1 : 0;
+        case 'core-street': return core && camDist < (l.rank === 1 ? 3000 : l.rank === 2 ? 2000 : 1300) ? 1 : 0;
         case 'shield': return camDist > 6000 && camDist < (l.rank === 2 ? 320000 : 140000) ? 1 : 0;
-        case 'station': return camDist < 60000 ? 1 : 0;
-        case 'badge': return camDist < 9000 ? 1 : 0;
+        case 'station': return camDist < 3200 ? 1 : 0;
+        case 'badge': return 0; // streetcar route numbers stay off: they were the loudest red on the map
         default: return camDist > 2500 && camDist < (l.rank === 1 ? Infinity : l.rank === 2 ? 320000 : 140000) ? 1 : 0;
       }
     };
@@ -410,7 +408,7 @@ export class GtaMap {
     };
     if (this.sorted !== this.labels.length) { this.labels.sort((a, b) => order(a) - order(b)); this.sorted = this.labels.length; }
     // a station's name shows closer than its dot (interchanges a little further out)
-    const stationNames = (l: Label) => camDist < (l.rank === 1 ? 26000 : 13000);
+    const stationNames = (l: Label) => camDist < (l.rank === 1 ? 6000 : 3500);
     for (const l of this.labels) {
       let want = fade > 0.05 ? reach(l) : 0;
       if (!want && l.a < 0.01) { if (l.op !== 0) { l.el.style.opacity = '0'; l.op = 0; } l.a = 0; continue; }

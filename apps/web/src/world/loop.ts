@@ -8,6 +8,17 @@ type Renderer = () => void;
 let render: Renderer | null = null;
 let started = false;
 let last = 0;
+let covered = false;
+let lastCovered = 0;
+
+/**
+ * While an opaque full-screen UI covers the map, the world draws about once a second (enough to keep
+ * its buffers warm) instead of every frame; the clock keeps running, so it resumes where it would be.
+ */
+export function setCovered(c: boolean) {
+  covered = c;
+  lastCovered = 0;
+}
 
 export function setRenderer(r: Renderer | null) {
   render = r;
@@ -25,7 +36,8 @@ export function startLoop() {
     const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
     last = now;
     clock.advance(dt);
-    render?.();
+    if (!covered) render?.();
+    else if (now - lastCovered > 1000) { lastCovered = now; render?.(); }
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);

@@ -8,7 +8,7 @@ import * as THREE from 'three/webgpu';
 import { ShapeUtils, Vector2 } from 'three';
 import { attribute, color, exp, float, Fn, mix, normalLocal, positionLocal, smoothstep, sin, cos, uniform, vec3, max } from 'three/tsl';
 import type { Area } from './area';
-import { facade, windows } from './light';
+import { facade, flatH, glass } from './light';
 
 export const ripple = uniform(0); // wave front radius in metres
 export const cityFade = uniform(0); // 0 = city fully up, 1 = city sunk (network view)
@@ -94,7 +94,7 @@ export function buildCity(area: Area, radius: number, mark?: { x: number; z: num
   const d = attribute<'float'>('aDist', 'float');
   const sd = attribute<'float'>('aSeed', 'float');
   const edge = mix(float(1), smoothstep(float(radius), float(radius * 0.72), d), rim); // buildings shrink into the haze at the rim
-  const grow = max(growAt(d), 0.05).mul(edge).mul(float(1).sub(cityFade.mul(0.92)));
+  const grow = max(growAt(d), 0.05).mul(edge).mul(float(1).sub(cityFade.mul(0.92))).mul(flatH());
   mat.positionNode = vec3(positionLocal.x, positionLocal.y.mul(grow), positionLocal.z);
   // the building's height: its roof is the highest point of its own vertices, carried as aTop
   const base = facade(positionLocal.y.mul(grow), attribute<'float'>('aTop', 'float').mul(grow), normalLocal, sd);
@@ -103,8 +103,7 @@ export function buildCity(area: Area, radius: number, mark?: { x: number; z: num
   const front = exp(ripple.sub(d).div(26).pow(2).negate()).mul(ripple.lessThan(radius * 1.2).select(1, 0));
   // the marked building (Stan HQ) wears a warm tint of the accent
   const tint = mix(base, mix(base, vec3(ACCENT.r, ACCENT.g, ACCENT.b), 0.32), attribute<'float'>('aHi', 'float'));
-  mat.colorNode = mix(tint.mul(ao), vec3(ACCENT.r, ACCENT.g, ACCENT.b), front.mul(0.35));
-  mat.emissiveNode = windows(positionLocal.y.mul(grow), normalLocal, sd, float(1));
+  mat.colorNode = mix(tint.mul(ao).mul(glass(positionLocal.y.mul(grow), normalLocal, attribute<'float'>('aTop', 'float').mul(grow))), vec3(ACCENT.r, ACCENT.g, ACCENT.b), front.mul(0.35));
   const mesh = new THREE.Mesh(g, mat);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
