@@ -8,7 +8,8 @@
     "start": "pnpm --filter web start",
     "worker": "pnpm --filter @rooms/worker start",
     "test": "pnpm --filter @rooms/core test",
-    "migrate": "node --env-file=.env scripts/migrate.mjs"
+    "migrate": "node --env-file=.env scripts/migrate.mjs",
+    "enqueue": "apps/worker/node_modules/.bin/tsx --env-file=.env scripts/enqueue.mts"
   },
   "devDependencies": {
     "postgres": "^3.4.5"

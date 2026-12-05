@@ -1,0 +1,93 @@
+import { sql } from './sql';
+import type { NodeRef } from './types';
+import { dedupeKeyOf, type JobKind, type JobResult, type JobRow, type JobSpec, type JobStatus, type JobStore, type SessionEvent } from './queue';
+
+type Row = {
+  id: string; kind: string; dedupe_key: string; payload: Record<string, unknown>; status: string;
+  attempts: number; finished_at: Date | null; result: JobResult | null; error: string | null;
+};
+
+const toJob = (r: Row): JobRow => ({
+  id: r.id,
+  kind: r.kind as JobKind,
+  dedupeKey: r.dedupe_key,
+  payload: r.payload ?? {},
+  status: r.status as JobStatus,
+  attempts: r.attempts,
+  finishedAt: r.finished_at ? r.finished_at.getTime() : null,
+  result: r.result,
+  error: r.error,
+});
+
+export class PgJobStore implements JobStore {
+  private get db() { return sql(); }
+
+  async find(dedupeKey: string) {
+    const rows = await this.db<Row[]>`select id, kind, dedupe_key, payload, status, attempts, finished_at, result, error from jobs where dedupe_key = ${dedupeKey}`;
+    return rows[0] ? toJob(rows[0]) : null;
+  }
+  async byId(jobId: string) {
+    const rows = await this.db<Row[]>`select id, kind, dedupe_key, payload, status, attempts, finished_at, result, error from jobs where id = ${jobId}`;
+    return rows[0] ? toJob(rows[0]) : null;
+  }
+  async insert(spec: JobSpec) {
+    const dk = dedupeKeyOf(spec);
+    const rows = await this.db<Row[]>`
+      insert into jobs (kind, dedupe_key, payload) values (${spec.kind}, ${dk}, ${this.db.json(spec.payload as never)})
+      on conflict (dedupe_key) do nothing
+      returning id, kind, dedupe_key, payload, status, attempts, finished_at, result, error`;
+    if (rows[0]) return { job: toJob(rows[0]), created: true };
+    return { job: (await this.find(dk))!, created: false };
+  }
+  async attach(sessionId: string, jobId: string, depth: number) {
+    const rows = await this.db`insert into session_jobs (session_id, job_id, depth) values (${sessionId}, ${jobId}, ${depth})
+      on conflict do nothing returning job_id`;
+    return rows.length > 0;
+  }
+  async sessionsOf(jobId: string) {
+    const rows = await this.db<{ session_id: string; depth: number }[]>`select session_id, depth from session_jobs where job_id = ${jobId}`;
+    return rows.map((r) => ({ sessionId: r.session_id, depth: r.depth }));
+  }
+  async countForSession(sessionId: string) {
+    const [r] = await this.db<{ n: number }[]>`select count(*)::int as n from session_jobs where session_id = ${sessionId}`;
+    return r.n;
+  }
+  async addItems(sessionId: string, nodes: NodeRef[]) {
+    if (!nodes.length) return;
+    const rows = nodes.map((n) => ({ session_id: sessionId, kind: n.kind, node_id: n.id }));
+    await this.db`insert into session_items ${this.db(rows)} on conflict (session_id, kind, node_id) do nothing`;
+  }
+  async addEvent(sessionId: string, e: SessionEvent) {
+    await this.db`insert into agent_events (session_id, agent, status, message, url)
+      values (${sessionId}, ${e.agent}, ${e.status}, ${e.message}, ${e.url ?? null})`;
+  }
+  async claim() {
+    const rows = await this.db<Row[]>`
+      update jobs set status = 'running', locked_at = now()
+      where id = (select id from jobs where status = 'pending' order by created_at for update skip locked limit 1)
+      returning id, kind, dedupe_key, payload, status, attempts, finished_at, result, error`;
+    return rows[0] ? toJob(rows[0]) : null;
+  }
+  async finish(jobId: string, result: JobResult) {
+    await this.db`update jobs set status = 'done', result = ${this.db.json(result as never)}, finished_at = now(), error = null, locked_at = null where id = ${jobId}`;
+  }
+  async failJob(jobId: string, error: string, max: number) {
+    const [r] = await this.db<{ status: string }[]>`
+      update jobs set attempts = attempts + 1, error = ${error.slice(0, 1000)}, locked_at = null,
+        status = case when attempts + 1 >= ${max} then 'dead' else 'pending' end,
+        finished_at = case when attempts + 1 >= ${max} then now() else finished_at end
+      where id = ${jobId} returning status`;
+    return r.status === 'dead' ? ('dead' as const) : ('retry' as const);
+  }
+  async reset(jobId: string) {
+    await this.db`update jobs set status = 'pending', attempts = 0, result = null, finished_at = null, error = null, locked_at = null where id = ${jobId}`;
+  }
+  async reapStale(olderThanMs: number, max: number) {
+    const rows = await this.db`
+      update jobs set attempts = attempts + 1, locked_at = null,
+        status = case when attempts + 1 >= ${max} then 'dead' else 'pending' end,
+        finished_at = case when attempts + 1 >= ${max} then now() else finished_at end
+      where status = 'running' and locked_at < now() - ${olderThanMs / 1000} * interval '1 second' returning id`;
+    return rows.length;
+  }
+}
