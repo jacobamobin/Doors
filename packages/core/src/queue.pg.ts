@@ -28,14 +28,17 @@ export class PgJobStore implements JobStore {
     return rows[0] ? toJob(rows[0]) : null;
   }
   async lookup(dedupeKey: string, sessionId: string) {
-    const rows = await this.db<(Row & { in_session: boolean; total: number; deep: number })[]>`
+    const rows = await this.db<(Row & { in_session: boolean; total: number; deep: number; hackathons: number })[]>`
       select j.id, j.kind, j.dedupe_key, j.payload, j.status, j.attempts, j.finished_at, j.result, j.error,
         exists (select 1 from session_jobs sj where sj.job_id = j.id and sj.session_id = ${sessionId}) as in_session,
-        c.total, c.deep
-      from (select count(*)::int as total, (count(*) filter (where depth >= 2))::int as deep from session_jobs where session_id = ${sessionId}) c
+        c.total, c.deep, c.hackathons
+      from (select count(*)::int as total,
+              (count(*) filter (where sj.depth >= 2 and x.kind <> 'devpost_hackathon'))::int as deep,
+              (count(*) filter (where x.kind = 'devpost_hackathon'))::int as hackathons
+            from session_jobs sj join jobs x on x.id = sj.job_id where sj.session_id = ${sessionId}) c
       left join jobs j on j.dedupe_key = ${dedupeKey}`;
     const r = rows[0];
-    return { job: r.id ? toJob(r) : null, inSession: !!r.in_session, total: r.total, deep: r.deep };
+    return { job: r.id ? toJob(r) : null, inSession: !!r.in_session, total: r.total, deep: r.deep, hackathons: r.hackathons };
   }
   async attachDelivered(sessionId: string, jobId: string, depth: number, delivering: boolean, nodes: NodeRef[], event: SessionEvent | null) {
     const items = nodes.map((n) => ({ session_id: sessionId, kind: n.kind, node_id: n.id }));

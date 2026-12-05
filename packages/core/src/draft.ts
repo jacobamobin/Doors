@@ -1,5 +1,6 @@
 import { sharedHistory } from './graph';
 import { HERE_NOW } from './db';
+import { torontoDate } from './cityq';
 import { frontier } from './llm';
 import type { Graph, NodeRef, Person } from './types';
 
@@ -75,7 +76,7 @@ const defaultModel: ModelCall = async (system, user) => {
 export function momentsBetween(g: Graph, a: string, b: string): string[] {
   const h = sharedHistory(g, a, b);
   return [
-    ...h.events.map((e) => `we were both at ${e.name}${e.startsAt ? ` (${e.startsAt.slice(0, 10)})` : ''}`),
+    ...h.events.map((e) => `we were both at ${e.name}${e.startsAt ? ` (${torontoDate(e.startsAt)})` : ''}`),
     ...h.projects.map((p) => `we built "${p.title}" together`),
   ];
 }
@@ -97,7 +98,7 @@ const clause = (f: PairFacts, withEvents = true): string => {
 const sentence = (x: string, y: string, f: PairFacts): string => { const c = clause(f); return c ? `${x} and ${y} ${c}` : ''; };
 const allItems = (f: PairFacts) => [...f.projects, ...f.events];
 const lowerFirst = (t: string) => t.charAt(0).toLowerCase() + t.slice(1);
-const when = (iso: string | null | undefined) => { const d = iso ? new Date(iso) : null; return d && !Number.isNaN(+d) ? d.toLocaleString('en', { month: 'short', year: 'numeric', timeZone: 'UTC' }) : ''; };
+const when = (iso: string | null | undefined) => { const d = iso ? new Date(iso) : null; return d && !Number.isNaN(+d) ? d.toLocaleString('en', { month: 'short', year: 'numeric', timeZone: 'America/Toronto' }) : ''; };
 
 /** The words used for each person and the facts that belong to each pair, resolved once in code. */
 function roles(a: DraftArgs) {
@@ -293,10 +294,14 @@ export async function draftMessage(a: DraftArgs, model: ModelCall = defaultModel
   const cap = a.channel === 'imessage' ? 160 : a.channel === 'x' ? 140 : 200;
   let body = '', blurb = '', subject: string | null = null, ok = false;
   // One retry when the model returns nothing usable or breaks a rule, then the code template.
+  const started = Date.now();
+  const BUDGET_MS = [6000, 4000];
   for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+    const left = 10_000 - (Date.now() - started);
+    if (left < 1500) break;
     let j: { subject?: string | null; body?: string; blurb?: string } = {};
     try {
-      const rawOut = await model(system, user);
+      const rawOut = await Promise.race([model(system, user), new Promise<string>((_, rej) => setTimeout(() => rej(new Error('draft model timeout')), Math.min(BUDGET_MS[attempt], left)))]);
       try { const m = rawOut.match(/\{[\s\S]*\}/); j = JSON.parse(m ? m[0] : rawOut); } catch { /* not JSON */ }
     } catch { /* model unavailable */ }
     body = (j.body ?? '').trim(); blurb = (j.blurb ?? '').trim(); subject = j.subject?.trim() || null;
@@ -304,6 +309,6 @@ export async function draftMessage(a: DraftArgs, model: ModelCall = defaultModel
     if (process.env.DRAFT_DEBUG && why) console.error('draft rejected:', why, JSON.stringify({ body, blurb }));
     ok = !why;
   }
-  if (!ok) { const t = template(a, r); body = t.body; blurb = t.blurb; subject = t.subject; }
+  if (!ok || !body.trim() || !blurb.trim()) { const t = template(a, r); body = t.body; blurb = t.blurb; subject = t.subject; }
   return { channel: a.channel, subject: chat ? null : (subject || (about ? `Intro to ${about.name}?` : 'Catching up')), body, blurb };
 }

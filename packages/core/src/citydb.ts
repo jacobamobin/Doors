@@ -7,6 +7,8 @@ import { upsertPlace, upsertPerson, addEdge } from './db';
 import type { CityHost, LumaListing } from './city';
 
 export interface CityEvent {
+  /** Cover image from the Luma listing, when it gave one. */
+  coverUrl?: string | null;
   id: string; name: string; startsAt: string | null; endsAt: string | null; lat: number | null; lng: number | null; placeName: string | null; url: string;
   source: 'luma' | 'devpost'; hosts: { name: string; url: string | null }[]; attendeeCount: number | null; tags: string[]; postCount: number; mine: boolean;
 }
@@ -24,12 +26,12 @@ export async function upsertCityEvent(l: LumaListing & { tags: string[]; kind: s
     }
   }
   const hosts = l.hosts.map((h) => ({ name: h.name, url: h.url }));
-  const [r] = await db`insert into events (name, kind, url, starts_at, ends_at, lat, lng, place_id, city, tags, attendee_count, hosts, source, place_name, calendar_id)
-    values (${l.name}, ${l.kind}, ${l.url}, ${l.startsAt}, ${l.endsAt}, ${l.lat}, ${l.lng}, ${placeId}, true, ${l.tags}, ${l.attendeeCount}, ${db.json(hosts as never)}, ${l.source ?? 'luma'}, ${l.venueName}, ${l.calendarId})
+  const [r] = await db`insert into events (name, kind, url, starts_at, ends_at, lat, lng, place_id, city, tags, attendee_count, hosts, source, place_name, calendar_id, cover_url)
+    values (${l.name}, ${l.kind}, ${l.url}, ${l.startsAt}, ${l.endsAt}, ${l.lat}, ${l.lng}, ${placeId}, true, ${l.tags}, ${l.attendeeCount}, ${db.json(hosts as never)}, ${l.source ?? 'luma'}, ${l.venueName}, ${l.calendarId}, ${l.coverUrl ?? null})
     on conflict (url) do update set
       city = true, tags = excluded.tags, attendee_count = coalesce(excluded.attendee_count, events.attendee_count),
       hosts = case when jsonb_array_length(excluded.hosts) > 0 then excluded.hosts else events.hosts end,
-      source = coalesce(events.source, excluded.source), place_name = coalesce(excluded.place_name, events.place_name), calendar_id = coalesce(excluded.calendar_id, events.calendar_id),
+      source = coalesce(events.source, excluded.source), place_name = coalesce(excluded.place_name, events.place_name), calendar_id = coalesce(excluded.calendar_id, events.calendar_id), cover_url = coalesce(excluded.cover_url, events.cover_url),
       starts_at = coalesce(excluded.starts_at, events.starts_at), ends_at = coalesce(excluded.ends_at, events.ends_at),
       lat = coalesce(events.lat, excluded.lat), lng = coalesce(events.lng, excluded.lng), place_id = coalesce(events.place_id, excluded.place_id)
     returning id`;
@@ -51,12 +53,12 @@ export async function linkPublicPeople(eventId: string, l: Pick<LumaListing, 'na
   for (const g of l.featuredGuests) await one(g, 'attended', 'Attended');
 }
 
-type Row = { id: string; name: string; starts_at: Date | null; ends_at: Date | null; lat: number | null; lng: number | null; place_name: string | null; url: string; source: string | null; hosts: { name: string; url: string | null }[]; attendee_count: number | null; tags: string[]; post_count: number };
+type Row = { id: string; name: string; starts_at: Date | null; ends_at: Date | null; lat: number | null; lng: number | null; place_name: string | null; url: string; source: string | null; hosts: { name: string; url: string | null }[]; attendee_count: number | null; tags: string[]; post_count: number; cover_url: string | null };
 let cache: { at: number; rows: Row[] } | null = null;
 let loading: Promise<Row[]> | null = null;
 async function allCity(): Promise<Row[]> {
-  const load = () => (loading ??= sql()<Row[]>`select id, name, starts_at, ends_at, lat, lng, place_name, url, source, hosts, attendee_count, tags, post_count from events
-    where city and merged_into is null and starts_at is not null order by starts_at`
+  const load = () => (loading ??= sql()<Row[]>`select id, name, starts_at, ends_at, lat, lng, place_name, url, source, hosts, attendee_count, tags, post_count, cover_url from events
+    where city and not city_hidden and merged_into is null and starts_at is not null order by starts_at`
     .then((rows) => { cache = { at: Date.now(), rows }; return rows; }).finally(() => { loading = null; }));
   if (!cache) return load();
   if (Date.now() - cache.at > 60_000) void load().catch(() => undefined); // stale-while-revalidate: answer now, refresh behind
@@ -80,13 +82,13 @@ export async function listCityEvents(o: { from?: string; to?: string; q?: string
   return rows.map((r) => ({
     id: r.id, name: r.name, startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null, endsAt: r.ends_at ? new Date(r.ends_at).toISOString() : null,
     lat: r.lat, lng: r.lng, placeName: r.place_name, url: r.url, source: (r.source === 'devpost' ? 'devpost' : 'luma') as 'luma' | 'devpost',
-    hosts: r.hosts ?? [], attendeeCount: r.attendee_count, tags: r.tags ?? [], postCount: r.post_count ?? 0, mine: mine.has(r.id),
+    hosts: r.hosts ?? [], attendeeCount: r.attendee_count, tags: r.tags ?? [], postCount: r.post_count ?? 0, coverUrl: r.cover_url ?? null, mine: mine.has(r.id),
   }));
 }
 
 /** Qwen's yes/no on whether each numbered event line is technology-related. Only used for events the cheap rule could not decide. */
 export async function qwenTech(lines: string[]): Promise<boolean[]> {
-  const out = await extract(z.object({ tech: z.array(z.boolean()) }), 'For each numbered Toronto event, answer true only if it is technology-related (software, AI, startups, hackathons, engineering, product, design for software, developer or founder community). Return {"tech": [one boolean per event, in order]}.', lines.map((l, n) => `${n}. ${l}`).join('\n'));
+  const out = await extract(z.object({ tech: z.array(z.boolean()) }), 'For each numbered Toronto event, answer true only if it is clearly technology-focused (software, AI, startups, hackathons, engineering, developer or founder community). Wellness, beauty, fitness, food, nightlife, dating, art and general networking are false unless the title has a clear tech term. Return {"tech": [one boolean per event, in order]}.', lines.map((l, n) => `${n}. ${l}`).join('\n'));
   return lines.map((_, n) => out.tech[n] === true);
 }
 
@@ -94,7 +96,7 @@ export async function qwenTech(lines: string[]): Promise<boolean[]> {
 export async function listPosts(eventId: string, limit = 30): Promise<EventPost[]> {
   const rows = await sql()<{ url: string; platform: string; author_handle: string | null; author_name: string | null; caption: string | null; posted_at: Date | null; kind: string; person_id: string | null }[]>`
     select url, platform, author_handle, author_name, caption, posted_at, kind, person_id from event_posts
-    where event_id = coalesce((select merged_into from events where id = ${eventId}), ${eventId}::uuid)
+    where not hidden and event_id in (select id from events where id = coalesce((select merged_into from events where id = ${eventId}), ${eventId}::uuid) or merged_into = coalesce((select merged_into from events where id = ${eventId}), ${eventId}::uuid))
     order by posted_at desc nulls last, created_at desc limit ${Math.min(limit, 30)}`;
   return rows.map((r) => ({
     url: r.url, embedUrl: normalizePostUrl(r.url)?.embedUrl ?? null, platform: r.platform as EventPost['platform'], author: r.author_name ?? r.author_handle,

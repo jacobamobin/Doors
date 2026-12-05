@@ -21,6 +21,7 @@ export const eventOf = (r: R): Event => ({
   id: r.id, name: r.name, kind: r.kind, url: r.url, startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null,
   endsAt: r.ends_at ? new Date(r.ends_at).toISOString() : null, lat: r.lat, lng: r.lng, placeId: r.place_id,
   ...(r.post_count ? { postCount: Number(r.post_count) } : {}),
+  ...(r.cover_url ? { coverUrl: String(r.cover_url) } : {}),
 });
 const ABBR: Record<string, string> = { east: 'e', west: 'w', north: 'n', south: 's', street: 'st', avenue: 'ave', road: 'rd', boulevard: 'blvd', drive: 'dr' };
 const addrKey = (s: string) => s.toLowerCase().replace(/[.,]/g, '').split(/\s+/).map((w) => ABBR[w] ?? w).join(' ');

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { buildDoorResponse, bestSource, inGraph, type Answer, type Block, type Step } from './blocks';
 import { sql } from './sql';
 import { loadGraph, projectsOf, HERE_NOW } from './db';
-import { parseCityQuestion } from './cityq';
+import { parseCityQuestion, torontoDate, torontoDateTime } from './cityq';
 import { findEventsByWords, listCityEvents, listPosts } from './citydb';
 import { draftMessage, draftFacts, momentsBetween, pickChannel, type Channel, type Draft } from './draft';
 import { computeDoor, knows, pathBetween, sharedHistory } from './graph';
@@ -73,11 +73,11 @@ function isOn(e: { startsAt: string | null; endsAt: string | null; kind: string 
 function systemPrompt(g: Graph, chips: NodeRef[]): string {
   const me = g.people[g.meId];
   const evs = Object.values(g.events).sort((a, b) => (b.startsAt ?? '').localeCompare(a.startsAt ?? '')).slice(0, 14)
-    .map((e) => `${e.id} | ${e.name} | ${e.startsAt?.slice(0, 10) ?? 'undated'} | ${g.places[e.placeId ?? '']?.name ?? 'no place'}${isOn(e) ? ' | ON NOW' : ''}`);
+    .map((e) => `${e.id} | ${e.name} | ${torontoDate(e.startsAt) ?? 'undated'} | ${g.places[e.placeId ?? '']?.name ?? 'no place'}${isOn(e) ? ' | ON NOW' : ''}`);
   const pls = Object.values(g.places).slice(0, 10).map((p) => `${p.id} | ${p.name} | ${p.kind}`);
   return [
     'You are Rooms, an assistant over one person\'s graph of events and people built only from public pages.',
-    `The user is ${me?.name ?? 'the user'} (id ${g.meId}). Today is ${new Date().toISOString().slice(0, 10)}. The graph has ${Object.keys(g.people).length} people, ${Object.keys(g.events).length} events, ${Object.keys(g.places).length} places.`,
+    `The user is ${me?.name ?? 'the user'} (id ${g.meId}). Today is ${torontoDate(new Date().toISOString())} (Toronto time; all dates are Toronto dates; when you write a date use the startsLocal text of the event, never the UTC date). The graph has ${Object.keys(g.people).length} people, ${Object.keys(g.events).length} events, ${Object.keys(g.places).length} places.`,
     `Events (id | name | date | place):\n${evs.join('\n')}\nPlaces (id | name | kind):\n${pls.join('\n')}`,
     chips.length ? `The user is asking about: ${chips.map((c) => `${c.kind} ${c.id} (${nameOf(g, c)})`).join(', ')}.` : '',
     'Rules: use tools to look things up, then finish by calling `answer`. Use only ids returned by tools or listed above. Prefer components over prose: any prose is at most two sentences. Never invent facts: every reason must come from tool results. If the graph has little to say, say so honestly in one sentence.',
@@ -173,9 +173,12 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
       const researching = target.kind === 'place' ? await enqueue(new PgJobStore(), a.sessionId, { kind: 'place_research', key: target.id, payload: { placeId: target.id } }, 0).then((o) => o === 'queued' || o === 'attached').catch(() => false) : false;
       const door = buildDoorResponse(g, target, researching);
       const n = door.known.length + door.oneHop.length + door.outside.length;
+      // An event added a moment ago may still be being read: say so instead of implying it is missing.
+      const evUrl = target.kind === 'event' ? g.events[target.id]?.url : null;
+      const reading = evUrl ? await sql()`select 1 from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${a.sessionId} and j.status in ('pending', 'running') and j.kind in ('luma_event', 'devpost_hackathon') and (j.payload->>'url' = ${evUrl} or ${evUrl} like '%' || coalesce(j.payload->>'subdomain', '~~none') || '.devpost.com%') limit 1`.then((r) => r.length > 0).catch(() => false) : false;
       const answer: Answer = {
         blocks: [
-          { type: 'text', text: n ? `Here is who can open ${nm}.` : `Nobody in your graph is tied to ${nm} yet${researching ? ', so I am looking into it' : ''}.` },
+          { type: 'text', text: n ? `Here is who can open ${nm}${reading ? ' so far. I am still reading this event, so the list may grow' : ''}.` : reading ? `I am reading ${nm} now, so nobody is listed yet.` : `Nobody in your graph is tied to ${nm} yet${researching ? ', so I am looking into it' : ''}.` },
           { type: 'door', door },
         ],
         followUps: n ? [`Draft a message to ${door.known[0] ? nameOf(g, { kind: 'person', id: door.known[0].personId }) : door.oneHop[0] ? nameOf(g, { kind: 'person', id: door.oneHop[0].via ?? door.oneHop[0].personId }) : 'them'}`, `Who else is tied to ${nm}?`, 'Who should I meet next?'] : ['Add an event link', 'Who is at HackAI Toronto?', 'Who should I meet next?'],
@@ -255,10 +258,10 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
         const st = Date.parse(e.startsAt ?? ''); if (!(st <= now)) return false;
         return now <= (e.endsAt ? Date.parse(e.endsAt) : st + (e.kind === 'hackathon' ? 48 : 4) * 3600_000);
       };
-      const inGraphHits = Object.values(g.events).filter((e) => hit(e.name)).map((e) => ({ id: e.id, name: e.name, startsAt: e.startsAt, endsAt: e.endsAt, onNow: onNow(e), inGraph: true, place: g.places[e.placeId ?? '']?.name ?? null }));
+      const inGraphHits = Object.values(g.events).filter((e) => hit(e.name)).map((e) => ({ id: e.id, name: e.name, startsAt: e.startsAt, startsLocal: torontoDateTime(e.startsAt), endsAt: e.endsAt, onNow: onNow(e), inGraph: true, place: g.places[e.placeId ?? '']?.name ?? null }));
       if (inGraphHits.length) return { out: inGraphHits, label: `Looking for ${a.query}`, nodes: inGraphHits.map((e) => ({ kind: 'event' as const, id: e.id })) };
       const rows = await sql()`select name, url, starts_at, ends_at, kind from events where merged_into is null and name ilike ${'%' + words.join('%') + '%'} order by starts_at desc nulls last limit 3`;
-      const out = rows.map((r) => ({ name: r.name, url: r.url, startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null, onNow: onNow({ startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null, endsAt: r.ends_at ? new Date(r.ends_at).toISOString() : null, kind: r.kind }), inGraph: false, hint: 'Not in this graph yet: finish with a confirm block {type:"confirm",action:"add_event",label,payload:{url}}.' }));
+      const out = rows.map((r) => ({ name: r.name, url: r.url, startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null, startsLocal: torontoDateTime(r.starts_at ? new Date(r.starts_at).toISOString() : null), onNow: onNow({ startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null, endsAt: r.ends_at ? new Date(r.ends_at).toISOString() : null, kind: r.kind }), inGraph: false, hint: 'Not in this graph yet: finish with a confirm block {type:"confirm",action:"add_event",label,payload:{url}}.' }));
       return { out: out.length ? out : { none: true }, label: `Looking for ${a.query}`, nodes: [] };
     }
     case 'people_at': {
@@ -275,7 +278,7 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
       const pd = await projectsOf(pool);
       const fromPast = pool.map((id) => ({ id, name: P(id)?.name, headline: P(id)?.headline, projects: pd[id]?.projects ?? [], hackathonsEntered: pd[id]?.hackathons ?? 0, sharedEventsWithMe: sharedHistory(g, g.meId, id).events.length }))
         .filter((r) => r.name && r.projects.length).sort((x, y) => y.sharedEventsWithMe - x.sharedEventsWithMe || y.hackathonsEntered - x.hackathonsEntered).slice(0, 10);
-      return { out: { event: ev.name, startsAt: ev.startsAt, total: rows.size, people: list, fromYourPastHackathons: fromPast, note: 'Hosts (role host) are not teammates; label them as hosts. If few people have projects, give group 1 (confirmed here, ranked) then a second people block titled "From your past hackathons: likely worth a message" using fromYourPastHackathons with one-line project reasons.' }, label: `Checking who is at ${ev.name}`, nodes: [{ kind: 'event', id: ev.id }, ...list.slice(0, 8).map((p) => person(p.id))] };
+      return { out: { event: ev.name, startsAt: ev.startsAt, startsLocal: torontoDateTime(ev.startsAt), total: rows.size, people: list, fromYourPastHackathons: fromPast, note: 'Hosts (role host) are not teammates; label them as hosts. If few people have projects, give group 1 (confirmed here, ranked) then a second people block titled "From your past hackathons: likely worth a message" using fromYourPastHackathons with one-line project reasons.' }, label: `Checking who is at ${ev.name}`, nodes: [{ kind: 'event', id: ev.id }, ...list.slice(0, 8).map((p) => person(p.id))] };
     }
     case 'path_between': {
       const steps = pathBetween(g, a.fromId, a.toId);
@@ -291,7 +294,7 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
     case 'upcoming_events': {
       const now = Date.now();
       const evs = Object.values(g.events).filter((e) => Date.parse(e.endsAt ?? e.startsAt ?? '') >= now - 12 * 3600_000).sort((x, y) => (x.startsAt ?? '').localeCompare(y.startsAt ?? ''));
-      const out = evs.map((e) => ({ id: e.id, name: e.name, startsAt: e.startsAt, place: g.places[e.placeId ?? '']?.name ?? null, people: peopleAt(g, e.id, known).slice(0, 8).map((id) => ({ id, name: P(id)?.name })) }));
+      const out = evs.map((e) => ({ id: e.id, name: e.name, startsAt: e.startsAt, startsLocal: torontoDateTime(e.startsAt), place: g.places[e.placeId ?? '']?.name ?? null, people: peopleAt(g, e.id, known).slice(0, 8).map((id) => ({ id, name: P(id)?.name })) }));
       return { out, label: 'Checking your upcoming events', nodes: evs.map((e) => ({ kind: 'event' as const, id: e.id })) };
     }
     case 'search_sources': {

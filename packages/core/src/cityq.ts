@@ -38,3 +38,14 @@ export function parseCityQuestion(text: string, now = new Date()): CityQuery | n
   else if (hack) { from = now; to = day(120); label = 'coming up'; }
   return { from, to, label, hackathonsOnly: hack };
 }
+
+/** "Dec 15, 2026, 6:00 PM" in Toronto time. All date text the server writes uses this, never the UTC date. */
+export function torontoDateTime(iso: string | null | undefined): string | null {
+  const d = iso ? new Date(iso) : null;
+  return d && !Number.isNaN(+d) ? d.toLocaleString('en-CA', { timeZone: TZ, month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : null;
+}
+/** "2026-12-15" in Toronto time. */
+export function torontoDate(iso: string | null | undefined): string | null {
+  const d = iso ? new Date(iso) : null;
+  return d && !Number.isNaN(+d) ? new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d) : null;
+}

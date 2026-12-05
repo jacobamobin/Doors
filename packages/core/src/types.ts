@@ -36,6 +36,8 @@ export interface Event {
   placeId: string | null;
   /** Public posts found about this event (event_posts). */
   postCount?: number;
+  /** Cover image from the Luma listing, when there is one. */
+  coverUrl?: string | null;
 }
 
 export interface Place {

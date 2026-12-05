@@ -23,3 +23,4 @@ export * from './city';
 export * from './citydb';
 export * from './posts';
 export * from './cityq';
+export * from './postclean';

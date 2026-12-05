@@ -1,7 +1,7 @@
 // Usage: tsx scripts/city-ingest.mts [--from=2025-12-01] [--days=240] [--no-devpost] [--no-qwen]
 // Reads public Luma discover/calendar feeds (no sign-in, at most 4 requests in flight) and Devpost's public hackathon list, and stores
 // Toronto-area tech events as city events. Idempotent: re-running updates rows by URL. No session is touched, no job is queued.
-import { classifyTech, qwenTech, geocodeText, inScope, linkPublicPeople, parseLumaListing, sql, tagsFor, TORONTO, WATERLOO, upsertCityEvent, type LumaListing } from '../packages/core/src/index';
+import { classifyTech, wrongCity, qwenTech, geocodeText, inScope, linkPublicPeople, parseLumaListing, sql, tagsFor, TORONTO, WATERLOO, upsertCityEvent, type LumaListing } from '../packages/core/src/index';
 
 const arg = (k: string, d: string) => process.argv.find((a) => a.startsWith(`--${k}=`))?.split('=')[1] ?? d;
 const FROM = Date.parse(arg('from', '2025-12-01'));
@@ -71,8 +71,13 @@ await Promise.all([...calendars.keys()].map(async (id) => {
 }));
 console.log('events found before filters:', all.size, 'requests:', stats.requests);
 
+if (process.argv.includes('--covers-only')) {
+  let c = 0; const db = sql();
+  for (const l of all.values()) if (l.coverUrl) { const r = await db`update events set cover_url = ${l.coverUrl} where url = ${l.url} and cover_url is distinct from ${l.coverUrl} returning id`; c += r.length; }
+  console.log('cover images stored:', c); await db.end(); process.exit(0);
+}
 // 4. Scope and classification.
-const scoped = [...all.values()].filter((l) => l.lat != null && !l.virtual && inScope(l.lat, l.lng!) && l.startsAt && Date.parse(l.startsAt) >= FROM && Date.parse(l.startsAt) <= TO);
+const scoped = [...all.values()].filter((l) => !wrongCity(l.name, null) && l.lat != null && !l.virtual && inScope(l.lat, l.lng!) && l.startsAt && Date.parse(l.startsAt) >= FROM && Date.parse(l.startsAt) <= TO);
 const verdict = new Map<string, boolean>();
 const unclear: typeof scoped = [];
 for (const l of scoped) { const v = classifyTech(l); if (v === 'unclear') unclear.push(l); else verdict.set(l.apiId, v === 'tech'); }
@@ -121,7 +126,7 @@ if (!process.argv.includes('--no-devpost')) {
       const start = Date.parse(dates.replace(/(\w+ \d+)\s*-\s*\d+,\s*(\d{4})/, '$1, $2').replace(/(\w+ \d+)\s*-\s*(\w+ \d+),\s*(\d{4})/, '$1, $3'));
       if (!Number.isFinite(start) || start < FROM || start > TO) continue;
       const place = await geocodeText(/toronto|waterloo|mississauga|ontario/i.test(loc) ? loc : `${loc}, ${term}`).catch(() => null);
-      if (!place || !inScope(place.lat, place.lng)) continue;
+      if (!place || !inScope(place.lat, place.lng) || wrongCity(String(h.title), loc, true)) continue;
       const url = String(h.url).replace(/\/$/, '');
       const l: LumaListing = { apiId: `devpost:${h.id}`, name: String(h.title), url, startsAt: new Date(start).toISOString(), endsAt: null, lat: place.lat, lng: place.lng, venueName: loc, address: place.address, placeExternalId: place.externalId, hosts: [], attendeeCount: h.registrations_count ?? null, featuredGuests: [], calendarId: null, calendarName: null, calendarDesc: null, calendarCity: null, virtual: false };
       await upsertCityEvent({ ...l, tags: ['hackathon', ...tagsFor(l).filter((t) => t !== 'hackathon')], kind: 'hackathon', source: 'devpost' }, placeCache);
