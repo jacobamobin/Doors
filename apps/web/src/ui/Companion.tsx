@@ -197,7 +197,7 @@ function LocationButton() {
     try { if (located) await setLocated(false); else await turnLocationOn(); } finally { setBusy(false); }
   };
   return (
-    <button type="button" className={`cp-ic ${located ? 'on' : ''}`} onClick={flip} aria-pressed={located} aria-label={located ? 'Location on: turn off' : 'Location off: turn on'} title={located ? 'Location on' : 'Location off'}>
+    <button type="button" className={`cp-icb ${located ? 'on' : ''}`} onClick={flip} aria-pressed={located} aria-label={located ? 'Location on: turn off' : 'Location off: turn on'} title={located ? 'Location on' : 'Location off'}>
       <svg viewBox="0 0 18 18" fill="none"><path d="M9 16s5-4.6 5-8.6A5 5 0 0 0 4 7.4C4 11.4 9 16 9 16z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /><circle cx="9" cy="7.4" r="1.8" stroke="currentColor" strokeWidth="1.4" />{!located && <path d="M3 3l12 12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />}</svg>
     </button>
   );
@@ -272,11 +272,11 @@ export function Companion() {
         {phase === 'ready' && (
           <>
             {view === 'map' && (
-              <button type="button" className="cp-ic" onClick={home} aria-label="Back to home view" title="Home (H)">
+              <button type="button" className="cp-icb" onClick={home} aria-label="Back to home view" title="Home (H)">
                 <svg viewBox="0 0 18 18" fill="none"><path d="M3 8.2 9 3l6 5.2V15H11v-4H7v4H3z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /></svg>
               </button>
             )}
-            <button type="button" className={`cp-ic ${view === 'network' ? 'on' : ''}`} onClick={toggleView} aria-pressed={view === 'network'} aria-label={view === 'map' ? 'Network view' : 'Back to map'} title={view === 'map' ? 'Network (N)' : 'Back to map (N)'}>
+            <button type="button" className={`cp-icb ${view === 'network' ? 'on' : ''}`} onClick={toggleView} aria-pressed={view === 'network'} aria-label={view === 'map' ? 'Network view' : 'Back to map'} title={view === 'map' ? 'Network (N)' : 'Back to map (N)'}>
               <svg viewBox="0 0 18 18" fill="none"><circle cx="4" cy="5" r="2.2" stroke="currentColor" strokeWidth="1.5" /><circle cx="14" cy="4" r="2.2" stroke="currentColor" strokeWidth="1.5" /><circle cx="9" cy="13.5" r="2.2" stroke="currentColor" strokeWidth="1.5" /><path d="M6 5.6 12 4.4M5.2 6.9l2.7 4.8M12.8 6l-2.6 5.6" stroke="currentColor" strokeWidth="1.3" /></svg>
             </button>
             <LocationButton />
