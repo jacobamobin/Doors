@@ -762,6 +762,17 @@ html.demo nextjs-portal, html.demo [data-dev-only] { display: none !important; }
 .gta-sh { position: absolute; left: 0; top: 0; pointer-events: none; opacity: 0; white-space: nowrap; height: 17px; padding: 0 5px; border-radius: 4px; font-size: 10px; line-height: 17px; font-weight: 700; color: #3f3a33; background: #fffdf8; box-shadow: 0 0 0 1px rgba(120, 104, 84, 0.45), 0 1px 2px rgba(0,0,0,0.08); font-variant-numeric: tabular-nums; will-change: transform, opacity; }
 .gta-sh.named { font-weight: 600; letter-spacing: 0.02em; color: #5a5146; }
 .gta-st { position: absolute; left: 0; top: 0; pointer-events: none; opacity: 0; white-space: nowrap; font-size: 10px; font-weight: 500; letter-spacing: 0.04em; color: rgba(88, 80, 70, 0.85); text-shadow: 0 0 4px #f4f2ee, 0 0 2px #f4f2ee; will-change: transform, opacity; }
+.gta-st.r1 { font-size: 10.5px; font-weight: 600; color: rgba(78, 70, 60, 0.9); }
+.gta-st.r3 { font-size: 9.5px; color: rgba(96, 88, 78, 0.8); }
+/* subway and light rail stations: a dot in the line's colour, the name beside it when it fits */
+.gta-stn { position: absolute; left: 0; top: 0; width: 10px; height: 10px; pointer-events: none; opacity: 0; will-change: transform, opacity; }
+.gta-stn i { position: absolute; inset: 1px; border-radius: 50%; background: #fff; border: 2px solid #555; box-sizing: border-box; }
+.gta-stn.x i { inset: -1px; border-width: 2.5px; border-color: #3b3a38; box-shadow: 0 0 0 1.5px #fff; }
+.gta-stn span { position: absolute; left: 14px; top: 50%; translate: 0 -50%; white-space: nowrap; font-size: 10.5px; font-weight: 600; color: rgba(52, 48, 42, 0.9); text-shadow: 0 0 4px #f4f2ee, 0 0 2px #f4f2ee, 0 0 1px #f4f2ee; opacity: 0; transition: opacity 0.2s; }
+.gta-stn.x span { font-weight: 700; }
+.gta-stn.named span { opacity: 1; }
+/* a streetcar route number on its track */
+.gta-tb { position: absolute; left: 0; top: 0; pointer-events: none; opacity: 0; height: 15px; padding: 0 4px; border-radius: 3px; font-size: 9.5px; line-height: 15px; font-weight: 700; color: #fff; background: #d8262e; box-shadow: 0 0 0 1.5px #fff; font-variant-numeric: tabular-nums; will-change: transform, opacity; }
 /* the map's data credit, quiet, bottom right in the city view */
 .osm-credit { position: absolute; right: 14px; bottom: 10px; z-index: 3; font-size: 10px; color: rgba(90, 84, 76, 0.7); text-decoration: none; }
 .osm-credit:hover { color: var(--ink); text-decoration: underline; }
