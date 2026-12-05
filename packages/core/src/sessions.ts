@@ -5,6 +5,7 @@ import { PgJobStore } from './queue.pg';
 import { enqueue, type EnqueueOutcome } from './queue';
 import { classifyEventUrl, classifyUserEventUrl } from './luma';
 import type { AgentEvent } from './types';
+import { splitEventMessage } from './agentroles';
 import { recordPing } from './streetpass';
 
 const store = () => new PgJobStore();
@@ -189,7 +190,10 @@ export async function sessionReadiness(sessionId: string) {
 
 export async function agentEventsAfter(sessionId: string, after: number): Promise<AgentEvent[]> {
   const rows = await sql()`select seq, at, agent, status, message, url from agent_events where session_id = ${sessionId} and seq > ${after} order by seq limit 200`;
-  return rows.map((r) => ({ seq: Number(r.seq), at: new Date(r.at).toISOString(), agent: r.agent, status: r.status, message: r.message, url: r.url }));
+  return rows.map((r) => {
+    const { message, data } = splitEventMessage(r.message as string);
+    return { seq: Number(r.seq), at: new Date(r.at).toISOString(), agent: r.agent, status: r.status, message, url: r.url, ...(data ? { data } : {}) };
+  });
 }
 
 export async function itemsAfter(sessionId: string, after: number) {
@@ -229,7 +233,7 @@ export async function startSessionForDevpost(name: string, devpost: string, test
  * The client's location signal for a session. With coordinates: store them and check presence now. With null (location turned off):
  * forget the coordinates and hide this person's "You're here now" edges so nothing says they are somewhere.
  */
-export async function setSessionLocation(sessionId: string, lat: number | null, lng: number | null): Promise<{ passes: { personId: string; fresh: boolean }[] } | false> {
+export async function setSessionLocation(sessionId: string, lat: number | null, lng: number | null, opts: { testToken?: boolean } = {}): Promise<{ passes: { personId: string; fresh: boolean }[] } | false> {
   const s = await getSession(sessionId);
   if (!s) return false;
   let passes: { personId: string; fresh: boolean }[] = [];
@@ -240,7 +244,7 @@ export async function setSessionLocation(sessionId: string, lat: number | null, 
     if (on) await markPresence(sessionId, s.person_id as string, lat, lng, !!s.test).catch((e) => console.error('presence failed', String(e)));
     else await db`update edges set hidden = true where src_id = ${s.person_id} and evidence = ${HERE_NOW} and not hidden`;
     // StreetPass rides on the location call: a ping is recorded and matched only while the person has it on (recordPing checks).
-    if (on) passes = await recordPing(sessionId, lat, lng).catch((e) => { console.error('streetpass ping failed', String(e)); return []; });
+    if (on) passes = await recordPing(sessionId, lat, lng, opts).catch((e) => { console.error('streetpass ping failed', String(e)); return []; });
     forgetGraphs();
   }
   return { passes };

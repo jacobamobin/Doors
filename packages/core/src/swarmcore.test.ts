@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Frontier } from './frontier';
 import { GpuLimiter } from './gpu';
 import { quoteInPage, namedIn } from './agentroles';
+import { CreditPacer, alreadyParsed } from './toolagent';
 
 describe('swarm frontier', () => {
   it('orders by hop, then unread targets, then ties to the user', () => {
@@ -69,5 +70,45 @@ describe('quote checks', () => {
   it('a tie quote must name the person', () => {
     expect(namedIn('Charles Babbage', 'Ada and Charles Babbage built it')).toBe(true);
     expect(namedIn('Grace Hopper', 'Ada and Charles Babbage built it')).toBe(false);
+  });
+});
+
+describe('quote check evens out markdown', () => {
+  const page = 'Previously, I was a Lead Machine Learning Engineer at [Apple](https://www.apple.com/), where I worked\n\n Skills\n\n- [java](https://devpost.com/software/built-with/java)\n- [c#](https://x.y/z)\n\nHosted By\n\n[Adam Chen](/user/happyadam)';
+  it('finds a quote whose page has links and list markup', () => {
+    expect(quoteInPage('I was a Lead Machine Learning Engineer at Apple, where I worked', page)).toBe(true);
+    expect(quoteInPage('Skills\n\n- java\n- c#', page)).toBe(true);
+    expect(quoteInPage('Hosted By Adam Chen', page)).toBe(true);
+  });
+  it('still rejects words that are not on the page', () => {
+    expect(quoteInPage('a Lead Machine Learning Engineer at Google', page)).toBe(false);
+    expect(quoteInPage('jav', page, 2)).toBe(false);
+    expect(quoteInPage('c#', page, 2)).toBe(true);
+  });
+  it('skips team ties on Devpost project pages without counting them as rejections', () => {
+    expect(alreadyParsed({ kind: 'tie', subject: 'A', object: 'B', quote: 'x', source: '' }, 'https://devpost.com/software/foo')).toMatch(/already read/);
+    expect(alreadyParsed({ kind: 'tie', subject: 'A', object: 'B', quote: 'x', source: '' }, 'https://example.com/team')).toBeNull();
+  });
+});
+
+describe('credit pacer', () => {
+  it('spreads a budget to the deadline and never above the per-minute cap', () => {
+    let now = 0;
+    const p = new CreditPacer({ credits: 600, until: 60 * 60_000, maxPerMin: 30, burst: 20, now: () => now });
+    expect(p.rate()).toBe(10); // 600 credits over 60 minutes
+    let spent = 0;
+    for (let s = 0; s < 600; s++) { now = s * 1000; while (p.can(2)) { p.take(2); spent += 2; } }
+    // 10 minutes at 10/min plus the starting burst
+    expect(spent).toBeLessThanOrEqual(10 * 10 + 20);
+    expect(spent).toBeGreaterThanOrEqual(10 * 10 - 4);
+    const fast = new CreditPacer({ credits: 100_000, until: 60 * 60_000, maxPerMin: 30, now: () => 0 });
+    expect(fast.rate()).toBe(30);
+  });
+  it('counts spend by other processes on the key', () => {
+    let now = 0;
+    const p = new CreditPacer({ credits: 100, until: 10 * 60_000, maxPerMin: 30, burst: 20, now: () => now });
+    p.sync(100);
+    now = 60_000;
+    expect(p.can(1)).toBe(false);
   });
 });

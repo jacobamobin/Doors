@@ -1,5 +1,5 @@
 import { gpu, gpuModel, gpuStats, GpuBusy, GpuDown, RAN_ON, type GpuLimiter, type Lane } from './gpu';
-import { createFetcher, searchWeb, type Page, type PageCache } from './fetch';
+import { createFetcher, searchWeb, type Page, type PageCache, type SearchHit } from './fetch';
 import { sql } from './sql';
 import { quoteInPage, namedIn, linksIn, scoutable, cleanQuote, TIE_TYPES, type TieType } from './agentroles';
 
@@ -9,14 +9,65 @@ import { quoteInPage, namedIn, linksIn, scoutable, cleanQuote, TIE_TYPES, type T
  * agent read, and name the people in it) and then by a verifier call before anything is written.
  */
 
-/** Spend guards for one run (and, shared, for a night). Hard caps enforced here, before every paid call. */
+/** Firecrawl credits per paid call: a search (up to 10 results) costs 2, a scrape 1. */
+export const CREDITS = { search: 2, scrape: 1 };
+
+/**
+ * Paces paid calls so a credit budget lasts until a given time: a bucket that fills at min(maxPerMin, remaining / minutes left) and holds
+ * at most `burst` credits. `sync` raises the used count to what the provider's balance says (every process on the key counts).
+ */
+export class CreditPacer {
+  used = 0; private bucket: number; private last: number;
+  constructor(public o: { credits: number; until: number; maxPerMin: number; burst?: number; now?: () => number }) {
+    this.last = (o.now ?? Date.now)(); this.bucket = Math.min(o.burst ?? 20, o.maxPerMin);
+  }
+  private get now() { return (this.o.now ?? Date.now)(); }
+  /** Credits per minute the pacer allows right now. */
+  rate(): number {
+    const left = Math.max(0, this.o.credits - this.used), mins = Math.max(1, (this.o.until - this.now) / 60_000);
+    return Math.min(this.o.maxPerMin, left / mins);
+  }
+  private fill() { const t = this.now; this.bucket = Math.min(this.o.burst ?? 20, this.bucket + (this.rate() * (t - this.last)) / 60_000); this.last = t; }
+  can(cost: number): boolean { this.fill(); return this.used + cost <= this.o.credits && this.bucket >= cost; }
+  take(cost: number) { this.fill(); this.bucket -= cost; this.used += cost; }
+  sync(usedKeyWide: number) { if (usedKeyWide > this.used) { this.bucket -= usedKeyWide - this.used; this.used = usedKeyWide; } }
+}
+
+/** Spend guards for one run (and, shared, for a night). Hard caps enforced here, before every paid call; an optional pacer spreads them out. */
 export class SpendGuard {
-  searches = 0; scrapes = 0; exaUsd = 0;
-  constructor(public caps: { searches: number; scrapes: number; exaUsd: number }, private parent?: SpendGuard) {}
-  canSearch(): boolean { return this.searches < this.caps.searches && (this.parent?.canSearch() ?? true); }
-  canScrape(): boolean { return this.scrapes < this.caps.scrapes && (this.parent?.canScrape() ?? true); }
-  search() { this.searches++; if (process.env.USE_EXA === '1' && process.env.EXA_API_KEY) this.exaUsd += 0.005; this.parent?.search(); }
-  scrape() { this.scrapes++; this.parent?.scrape(); }
+  searches = 0; scrapes = 0; exaUsd = 0; cachedSearches = 0; heldSearches = 0;
+  constructor(public caps: { searches: number; scrapes: number; exaUsd: number }, private parent?: SpendGuard, public pacer?: CreditPacer) {}
+  canSearch(): boolean { return this.searches < this.caps.searches && (this.pacer?.can(CREDITS.search) ?? true) && (this.parent?.canSearch() ?? true); }
+  canScrape(): boolean { return this.scrapes < this.caps.scrapes && (this.pacer?.can(CREDITS.scrape) ?? true) && (this.parent?.canScrape() ?? true); }
+  search() { this.searches++; this.pacer?.take(CREDITS.search); if (process.env.USE_EXA === '1' && process.env.EXA_API_KEY) this.exaUsd += 0.005; this.parent?.search(); }
+  scrape() { this.scrapes++; this.pacer?.take(CREDITS.scrape); this.parent?.scrape(); }
+}
+
+// ---------------------------------------------------------------- search cache (search_cache: the same query is never paid for twice)
+const searchMem = new Map<string, Promise<SearchHit[] | null>>();
+export const searchKey = (q: string) => `agent:${q.toLowerCase().replace(/["']/g, '').replace(/\s+/g, ' ').trim()}`;
+/** Stored results for a query (any process, any earlier pass), or null. */
+export async function cachedSearch(query: string): Promise<SearchHit[] | null> {
+  const k = searchKey(query);
+  const mem = searchMem.get(k);
+  if (mem) return mem;
+  const [r] = await sql()`select results from search_cache where query = ${k} and fetched_at > now() - interval '30 days'`;
+  return r ? (r.results as SearchHit[]) : null;
+}
+/** One paid search, shared by every agent asking the same query at once, then stored. */
+export function paidSearch(query: string): Promise<SearchHit[] | null> {
+  const k = searchKey(query);
+  const mem = searchMem.get(k);
+  if (mem) return mem;
+  const p = (async () => {
+    const hits = await searchWeb(query, 6);
+    await sql()`insert into search_cache (query, results, fetched_at) values (${k}, ${sql().json(hits as never)}, now()) on conflict (query) do update set results = excluded.results, fetched_at = now()`.catch(() => null);
+    return hits;
+  })();
+  searchMem.set(k, p);
+  p.catch(() => searchMem.delete(k));
+  if (searchMem.size > 20_000) searchMem.delete(searchMem.keys().next().value!);
+  return p;
 }
 export const LIVE_CAPS = { searches: Number(process.env.SWARM_SEARCHES ?? 40), scrapes: Number(process.env.SWARM_SCRAPES ?? 60), exaUsd: 1 };
 
@@ -35,7 +86,7 @@ class FrugalCache implements PageCache {
 }
 export const agentFetcher = createFetcher({ cache: new FrugalCache() });
 
-export interface ToolStep { tool: string; arg: string; ms: number; bytes: number; ok: boolean; note?: string }
+export interface ToolStep { tool: string; arg: string; ms: number; bytes: number; ok: boolean; note?: string; callId?: string; tokens?: { in: number; out: number }; cached?: boolean }
 export interface Finding {
   kind: 'tie' | 'role' | 'school' | 'event_role' | 'sponsor' | 'project' | 'tag'; subject: string; subject_url?: string | null; object?: string | null; object_url?: string | null;
   relation?: string | null; org?: string | null; quote: string; source: string;
@@ -45,7 +96,11 @@ export interface AgentEnv {
   /** URLs another agent of this run is fetching or has fetched (a claimed URL is not fetched twice). */
   claims: Map<string, Promise<Page | null>>;
   step(s: ToolStep): void;
+  /** A tool call is starting (the fleet view shows it before it ends). */
+  stepStart?(s: { callId: string; tool: string; arg: string }): void;
   tokens(p: number, c: number): void;
+  /** The goal names stored pages or links to read: searching is held (stored reads and direct fetches cost nothing). */
+  hasLead?: boolean;
   /** Checks, verifies and writes one finding; returns a short verdict for the model. */
   save(f: Finding, page: { url: string; title: string; markdown: string }): Promise<string>;
   readStored(id: string): Promise<string>;
@@ -61,11 +116,11 @@ const TOOLS = [
     parameters: { type: 'object', properties: { kind: { type: 'string', enum: ['tie', 'role', 'school', 'event_role', 'sponsor', 'project', 'tag'] }, subject: { type: 'string' }, subject_url: { type: 'string' }, object: { type: 'string' }, object_url: { type: 'string' }, relation: { type: 'string' }, org: { type: 'string' }, quote: { type: 'string' }, source: { type: 'string', description: 'url of the page the quote is from' } }, required: ['kind', 'subject', 'quote', 'source'] } } },
 ];
 
-const SYSTEM = 'You are one of many small research agents. Work only from public pages you read with your tools; never use outside knowledge. Save each fact you find with save_finding and a short verbatim quote copied exactly from the page. Prefer stored pages (read_stored) before searching. You have at most 6 tool calls. Stop with a one-line summary when the goal is met or nothing more is public. Do not visit social networks or anything behind a login.';
+const SYSTEM = 'You are one of many small research agents. Work only from public pages you read with your tools; never use outside knowledge. Save each fact you find with save_finding and a short verbatim quote copied exactly from the page (one sentence or line that states the fact; never join pieces). Read the stored pages and the links listed in your goal first: they are free. Searching costs money and is only allowed when your goal lists nothing to read. The team list on a Devpost project page is already read by code: do not save ties from it. You have at most 6 tool calls. Stop with a one-line summary when the goal is met or nothing more is public. Do not visit social networks or anything behind a login.';
 
 type Msg = { role: 'system' | 'user' | 'assistant' | 'tool'; content: string | null; tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[]; tool_call_id?: string };
 
-async function chat(env: AgentEnv, messages: Msg[], maxTokens = 600): Promise<Msg> {
+async function chat(env: AgentEnv, messages: Msg[], maxTokens = 600): Promise<Msg & { usage?: { in: number; out: number } }> {
   const base = process.env.QWEN_BASE_URL;
   if (!base) throw new GpuDown('QWEN_BASE_URL is not set');
   const lim = env.limiter ?? gpu;
@@ -93,12 +148,13 @@ async function chat(env: AgentEnv, messages: Msg[], maxTokens = 600): Promise<Ms
     throw new GpuBusy(`HTTP ${res.status}`);
   }
   if (!res.ok) { release(); throw new Error(`HTTP ${res.status}`); }
-  const j = (await res.json().catch(() => null)) as { usage?: { prompt_tokens?: number; completion_tokens?: number }; choices?: { message?: Msg }[] } | null;
+  const j = (await res.json().catch(() => null)) as { model?: string; usage?: { prompt_tokens?: number; completion_tokens?: number }; choices?: { message?: Msg }[] } | null;
   release();
   lim.ok(Date.now() - t0);
+  if (j?.model) gpuStats.model = j.model;
   gpuStats.calls++; gpuStats.promptTokens += j?.usage?.prompt_tokens ?? 0; gpuStats.completionTokens += j?.usage?.completion_tokens ?? 0;
   env.tokens(j?.usage?.prompt_tokens ?? 0, j?.usage?.completion_tokens ?? 0);
-  return j?.choices?.[0]?.message ?? { role: 'assistant', content: '' };
+  return { ...(j?.choices?.[0]?.message ?? { role: 'assistant', content: '' }), usage: { in: j?.usage?.prompt_tokens ?? 0, out: j?.usage?.completion_tokens ?? 0 } };
 }
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n…(${s.length - n} more characters)` : s);
@@ -120,8 +176,11 @@ export async function runToolAgent(goal: string, context: string, env: AgentEnv,
     env.claims.set(url, p);
     return p;
   };
+  let searched = 0;
   while (steps < maxSteps && Date.now() < env.deadline) {
-    const msg = await chat(env, messages);
+    const { usage: callUsage, ...msg } = await chat(env, messages);
+    // The model call's tokens go on the first tool call it asked for (not repeated on the others).
+    let usage: { in: number; out: number } | undefined = callUsage;
     const calls = msg.tool_calls ?? [];
     messages.push({ role: 'assistant', content: msg.content ?? null, ...(calls.length ? { tool_calls: calls } : {}) });
     if (!calls.length) { summary = (msg.content ?? '').trim().slice(0, 200); break; }
@@ -135,13 +194,22 @@ export async function runToolAgent(goal: string, context: string, env: AgentEnv,
       const t0 = Date.now();
       let out = '', ok = true, note: string | undefined;
       const arg = String(args.query ?? args.url ?? args.id ?? args.kind ?? '').slice(0, 200);
+      const callId = `${c.id || 'c'}-${steps}`;
+      let cached: boolean | undefined;
+      env.stepStart?.({ callId, tool: c.function.name, arg });
       try {
         switch (c.function.name) {
           case 'search_web': {
-            if (!env.spend.canSearch()) { out = 'Search budget for this run is used up; use stored pages.'; ok = false; break; }
-            env.spend.search();
-            const hits = await searchWeb(String(args.query ?? '').slice(0, 200), 6);
-            out = hits.filter((h) => scoutable(h.url) || /devpost\.com|github\.com|luma\.com|lu\.ma/.test(h.url)).map((h) => `${h.url}\n${h.title}\n${h.snippet.slice(0, 200)}`).join('\n\n') || 'No results.';
+            const q = String(args.query ?? '').slice(0, 200);
+            // Stored results first (any agent, any pass): free. A paid search only when the goal gave nothing to read, once per agent, within the pace.
+            let hits = await cachedSearch(q);
+            cached = !!hits;
+            if (hits) env.spend.cachedSearches++;
+            else if (env.hasLead) { env.spend.heldSearches++; out = 'Search held: read the stored pages and links in your goal first (they cost nothing).'; ok = false; break; }
+            else if (searched >= 1) { env.spend.heldSearches++; out = 'One search per task: read the results you have.'; ok = false; break; }
+            else if (!env.spend.canSearch()) { env.spend.heldSearches++; out = 'Search budget is used up for now; use stored pages.'; ok = false; break; }
+            else { env.spend.search(); searched++; hits = await paidSearch(q); }
+            out = (hits ?? []).filter((h) => scoutable(h.url) || /devpost\.com|github\.com|luma\.com|lu\.ma/.test(h.url)).map((h) => `${h.url}\n${h.title}\n${h.snippet.slice(0, 200)}`).join('\n\n') || 'No results.';
             break;
           }
           case 'fetch_page': {
@@ -178,9 +246,10 @@ export async function runToolAgent(goal: string, context: string, env: AgentEnv,
           }
           default: out = 'Unknown tool.'; ok = false;
         }
-      } catch (e) { out = `Tool failed: ${String((e as Error)?.message ?? e).slice(0, 120)}`; ok = false; }
-      env.step({ tool: c.function.name, arg, ms: Date.now() - t0, bytes: out.length, ok, ...(note ? { note } : {}) });
+      } catch (e) { out = `Tool failed: ${String((e as Error)?.message ?? e).slice(0, 120)}`; ok = false; note = out.slice(0, 80); }
+      env.step({ tool: c.function.name, arg, ms: Date.now() - t0, bytes: out.length, ok, callId, ...(usage ? { tokens: usage } : {}), ...(cached != null ? { cached } : {}), ...(note ? { note } : {}) });
       messages.push({ role: 'tool', tool_call_id: c.id, content: out });
+      usage = undefined;
     }
   }
   return { summary, pages: new Set([...read.values()].map((p) => p.url)).size, steps, saved };
@@ -190,11 +259,17 @@ export async function runToolAgent(goal: string, context: string, env: AgentEnv,
 export function precheck(f: Finding, pageText: string, ownPage = false): string | null {
   if (!['tie', 'role', 'school', 'event_role', 'sponsor', 'project', 'tag'].includes(String(f.kind))) return 'unknown kind';
   if (!f.subject || !f.quote) return 'subject and quote are required';
-  if (!quoteInPage(f.quote, pageText)) return 'the quote is not on that page';
+  // A skill tag is a word on the page ("python", "c#"); everything else needs a sentence-length quote.
+  if (!quoteInPage(f.quote, pageText, f.kind === 'tag' ? 2 : 12)) return 'the quote is not on that page';
   // On the person's own profile page the page itself names them; elsewhere the quote must.
   if ((f.kind === 'tie' || f.kind === 'event_role' || ((f.kind === 'role' || f.kind === 'school') && !ownPage)) && !namedIn(f.subject, f.quote)) return `the quote does not name ${f.subject}`;
   if (f.kind === 'tie' && (!f.object || !namedIn(f.object, f.quote))) return 'the quote does not name the second person';
   if (f.kind === 'tie' && !(TIE_TYPES as readonly string[]).includes(String(f.relation))) return 'unknown tie type';
+  return null;
+}
+/** Findings code already has from the parsers: a Devpost project's team list. Skipped without counting as a rejection. */
+export function alreadyParsed(f: Finding, url: string): string | null {
+  if (f.kind === 'tie' && /^https?:\/\/devpost\.com\/software\//i.test(url)) return 'Not needed: the team on a Devpost project page is already read by code.';
   return null;
 }
 export const asTie = (r: string | null | undefined): TieType => ((TIE_TYPES as readonly string[]).includes(String(r)) ? r : 'built_together') as TieType;

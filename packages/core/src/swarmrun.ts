@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from './sql';
-import { gpu, GpuDown, gpuConfigured, type Lane } from './gpu';
+import { gpu, GpuDown, gpuConfigured, gpuLabel, gpuModel, gpuStats, type Lane } from './gpu';
 import { Frontier, taskKey, type Task } from './frontier';
 import { SpendGuard, LIVE_CAPS } from './toolagent';
 import type { Page } from './fetch';
@@ -59,7 +59,12 @@ export interface RunStats { tasks: number; failed: number; tokens: number; ties:
  * Runs a swarm: `width` lanes pull from the frontier until the deadline or until it is empty at the widest hop.
  * At the deadline in-flight calls finish and nothing new starts. Each lane's work is recorded as agent_runs rows (slot 1..width).
  */
-export async function runSwarm(o: { runId: string; sessionId: string | null; personId: string; lane: Lane; seconds: number; width: number; spend?: SpendGuard; log?: (s: string) => void }): Promise<RunStats> {
+/** What a live run reports about its width: real numbers from the limiter, never the nominal maximum. */
+export interface RunWidth { maxWidth: number; width: number; inUse: number; peak: number; limiterWidth: number; inflightAll: number; clampedFor: string | null; at: string;
+  /** The model id exactly as the endpoint reports it in its responses; tokens of this run's finished agents. */
+  model: string; gpuLabel: string; tokens: number }
+
+export async function runSwarm(o: { runId: string; sessionId: string | null; personId: string; lane: Lane; seconds: number; width: number; spend?: SpendGuard; log?: (s: string) => void; onWidth?: (w: RunWidth) => void }): Promise<RunStats & { peak?: number }> {
   const f = new Frontier();
   const spend = o.spend ?? new SpendGuard(LIVE_CAPS);
   const claims = new Map<string, Promise<Page | null>>();
@@ -82,6 +87,11 @@ export async function runSwarm(o: { runId: string; sessionId: string | null; per
     }
   })().finally(() => { widening = null; });
   if (o.lane !== 'batch') gpu.live(1);
+  let peak = 0;
+  const report = () => o.onWidth?.({ maxWidth: o.width, width: Math.min(o.width, o.lane === 'batch' ? gpu.width : gpu.runWidth(o.width)), inUse: busy, peak, limiterWidth: gpu.width,
+    inflightAll: gpu.inflight, clampedFor: gpu.clampedFor, at: new Date().toISOString(), model: gpuStats.model ?? gpuModel(), gpuLabel: gpuLabel(), tokens: stats.tokens });
+  const ticker = setInterval(report, 2000);
+  report();
   try {
     await Promise.all(Array.from({ length: o.width }, async (_, i) => {
       const slot = i + 1;
@@ -95,7 +105,7 @@ export async function runSwarm(o: { runId: string; sessionId: string | null; per
           if (busy === 0) break;
           await sleep(150); continue;
         }
-        busy++;
+        busy++; if (busy > peak) peak = busy;
         try {
           const r = await runTask(t, { runId: o.runId, sessionId: o.sessionId, slot, lane: o.lane, spend, claims, deadline });
           stats.tasks++; stats.tokens += r.tokens;
@@ -110,12 +120,13 @@ export async function runSwarm(o: { runId: string; sessionId: string | null; per
       }
     }));
   } finally {
+    clearInterval(ticker);
     if (o.lane !== 'batch') gpu.live(-1);
     await flushAgentWrites();
   }
   if (!down && Date.now() < deadline) stats.endedBy = 'frontier empty';
   stats.searches = spend.searches; stats.scrapes = spend.scrapes;
-  return stats;
+  return { ...stats, peak };
 }
 
 // ---------------------------------------------------------------- live runs (one per picked session)
@@ -124,10 +135,17 @@ export async function runSwarm(o: { runId: string; sessionId: string | null; per
 export async function startLiveRun(sessionId: string, personId: string, log = console.log): Promise<RunStats | null> {
   if (!gpuConfigured()) return null;
   const db = sql();
-  const [run] = await db`insert into jobs (kind, dedupe_key, payload, status, locked_at) values ('swarm_run', ${'swarm_run:' + sessionId}, ${db.json({ sessionId, personId, seconds: SWARM_SECONDS, width: SWARM_WIDTH } as never)}, 'running', now())
+  const base = { sessionId, personId, seconds: SWARM_SECONDS, maxWidth: SWARM_WIDTH };
+  const [run] = await db`insert into jobs (kind, dedupe_key, payload, status, locked_at) values ('swarm_run', ${'swarm_run:' + sessionId}, ${db.json(base as never)}, 'running', now())
     on conflict (dedupe_key) do nothing returning id`;
   if (!run) return null;
-  const stats = await runSwarm({ runId: run.id as string, sessionId, personId, lane: 'live', seconds: SWARM_SECONDS, width: SWARM_WIDTH }).catch((e) => { log('swarm run failed', String(e)); return null; });
+  // The run's real width (lanes the limiter allows now, lanes busy, the peak) is written to its row every 2 s for GET /swarm.
+  let writing = false;
+  const onWidth = (w: RunWidth) => {
+    if (writing) return; writing = true;
+    db`update jobs set payload = ${db.json({ ...base, width: w } as never)}, locked_at = now() where id = ${run.id}`.catch(() => null).finally(() => { writing = false; });
+  };
+  const stats = await runSwarm({ runId: run.id as string, sessionId, personId, lane: 'live', seconds: SWARM_SECONDS, width: SWARM_WIDTH, onWidth }).catch((e) => { log('swarm run failed', String(e)); return null; });
   await db`update jobs set status = 'done', finished_at = now(), result = ${db.json({ nodes: [], next: [], summary: '', data: stats } as never)} where id = ${run.id}`;
   return stats;
 }
@@ -285,3 +303,34 @@ async function loadTotals(sessionId?: string) {
   };
 }
 export { taskKey };
+
+// ---------------------------------------------------------------- world counts (landing page)
+let WORLD: { at: number; p: Promise<WorldCounts> } | null = null;
+export interface WorldCounts { people: number; projects: number; events: number; ties: number; sourcePages: number; agentRuns: number; tokensOnTelus: number; at: string }
+/** Real global counts for the landing page, cached 60 s per process. People are the ones an API would show (not hidden, confidence >= 0.6). */
+export function worldCounts(): Promise<WorldCounts> {
+  if (WORLD && Date.now() - WORLD.at < 60_000) return WORLD.p;
+  const p = (async () => {
+    const [r] = await sql()`select
+      (select count(*)::int from people where not hidden and confidence >= 0.6) as people,
+      (select count(*)::int from projects) as projects,
+      (select count(*)::int from events where merged_into is null) as events,
+      (select count(*)::int from edges where kind = 'teammate' and not hidden) as ties,
+      (select count(*)::int from sources) as pages`;
+    const a = await agentTotals();
+    return { people: r.people as number, projects: r.projects as number, events: r.events as number, ties: r.ties as number, sourcePages: r.pages as number,
+      agentRuns: a.agentRuns, tokensOnTelus: a.tokensOnTelus, at: new Date().toISOString() };
+  })();
+  WORLD = { at: Date.now(), p };
+  p.catch(() => { WORLD = null; });
+  return p;
+}
+
+/** Seconds and lanes for the agents a person page asks for (GET /people/:id on someone no agent has read). */
+export const PERSON_SECONDS = Number(process.env.PERSON_SWARM_SECONDS ?? 45);
+export const PERSON_WIDTH = Number(process.env.PERSON_SWARM_WIDTH ?? 32);
+/** The swarm_person job: the person's own agents (profile, company) and their pages' agents (relationship, company, event), events in that session. */
+export async function runPersonAgents(sessionId: string | null, personId: string): Promise<RunStats | null> {
+  if (!gpuConfigured()) return null;
+  return runSwarm({ runId: randomUUID(), sessionId, personId, lane: 'live', seconds: PERSON_SECONDS, width: PERSON_WIDTH });
+}

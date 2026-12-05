@@ -30,6 +30,7 @@ import { composeAnswer, composeLayout, compareTwo, doorStats, insertAfter, passS
 import { topTech } from './genfacts';
 import { attendeeOthers, companyLead } from './answerparts';
 import { briefingFor, cachedBriefing, nextDoorChips } from './briefing';
+import { askSwarm } from './swarmrun';
 
 /** `lead` (model answers only): the lead sentence, sent while the card is still being composed. */
 export type Emit = (event: 'step' | 'lead' | 'answer' | 'done', data: unknown) => void;
@@ -66,6 +67,7 @@ const TOOLS: OpenAI.Chat.ChatCompletionTool[] = [
   fn('door', 'Who can open a door (person, event or place): people the user knows, one hop away, and people with a public role.', { target: { type: 'object', properties: { kind: { type: 'string' }, id: { type: 'string' } }, required: ['kind', 'id'] } }, ['target']),
   fn('upcoming_events', 'Events that have not finished yet, with who will be there.', {}, []),
   fn('search_sources', 'Full-text search over the public pages read so far.', { query: { type: 'string' } }, ['query']),
+  fn('ask_swarm', 'Ask up to 64 small agents on the TELUS GPU to read the stored public pages for a fact the graph tools did not give (what a project does, where someone works or studied, who organised or judged something). About 4 s. Returns answers, each with a verbatim quote and its source page.', { question: { type: 'string' } }, ['question']),
   fn('shared_history', 'Events, projects and mutual people the user shares with a person.', { personId: { type: 'string' } }, ['personId']),
   fn('draft_message', 'Draft an introduction message to a person (the bridge) about reaching a target.', { toId: { type: 'string' }, aboutId: { type: 'string' }, target: { type: 'object', properties: { kind: { type: 'string' }, id: { type: 'string' } } }, channel: { type: 'string', enum: ['imessage', 'instagram', 'x', 'gmail'] } }, ['toId']),
   fn('research', 'Research a question on the open web. Needs the user to confirm: finish with a confirm block, do not call this to run it.', { question: { type: 'string' } }, ['question']),
@@ -99,6 +101,7 @@ function systemPrompt(g: Graph, chips: NodeRef[]): string {
     'Rules: use tools to look things up, then finish by calling `answer`. Use only ids returned by tools or listed above. Prefer components over prose: any prose is at most two sentences. Never invent facts: every reason must come from tool results. If the graph has little to say, say so honestly in one sentence.',
     'Pick blocks: a single person or "intro me to X" -> intro (call shared_history first). "who should I team with / meet" -> people with a reason each. "who can get me to X" -> path (and door if X is a place/event/company). "who can get me in/hired at <place>" -> door. Schedule questions -> schedule. To go somewhere on the map -> flyTo. Adding an event link or open-web research -> confirm block. Message requests -> draft.',
     'Skill questions ("who is good at X"): call search_sources 2-3 times IN THE SAME STEP (parallel tool calls), e.g. "computer vision", "opencv OR yolo OR image recognition"); each hit lists the people tied to that page. Answer with a people block of those people (known ones first), each reason naming the project title from the hit. Never answer with text alone when hits have people.',
+    'When the graph tools leave a factual question unanswered (what someone built, where they work or study, who ran an event), call ask_swarm once with the question; use only answers it returns, each with its source.',
     'Event names are loose: "HackAI" means "HackAI Toronto @ StanHQ". For any question about an event by name, call find_event first. Never say you cannot find an event without calling find_event. If it is on now, say so.',
     'Team-up questions ("I\'m at X, who should I team with"): call people_at on the event that is on now; rank people marked here:true first, then by projects/hackathonsEntered/shared history; every reason names a concrete project, hackathon or shared event from the tool result, one line each.',
     'Never state hours or days spent together (event lengths are not time together); say how many events you shared, e.g. "2 events together".',
@@ -114,16 +117,16 @@ const leaded = (d: unknown, g?: Graph): unknown => {
   const a = d as { blocks?: Block[] } | null;
   return a && Array.isArray(a.blocks) && a.blocks.length ? { ...a, blocks: ensureLead(a.blocks, g) } : d;
 };
-export async function runChat(a: { sessionId: string; text: string; chips: NodeRef[]; signal?: AbortSignal }, emitRaw: Emit): Promise<void> {
+export async function runChat(a: { sessionId: string; text: string; chips: NodeRef[]; signal?: AbortSignal; demo?: boolean }, emitRaw: Emit): Promise<void> {
   // Redacted placeholder titles never reach the user, whatever code or model wrote the text.
   let leadGraph: Graph | undefined;
   // Composable blocks are validated here, whoever wrote them: an invalid one is dropped, never sent.
   // the companion's next door closes every answer (from the cached briefing; never waits for it)
-  void briefingFor(a.sessionId).catch(() => null);
+  void briefingFor(a.sessionId, undefined, !!a.demo).catch(() => null);
   const nextDoor = (d: unknown): unknown => {
     const x = d as Answer | null;
     if (!x || !Array.isArray(x.blocks) || !x.blocks.length || x.blocks.some((b) => b.type === 'chips' || b.type === 'doors')) return d;
-    const chips = nextDoorChips(cachedBriefing(a.sessionId), a.text, x.blocks);
+    const chips = nextDoorChips(cachedBriefing(a.sessionId, !!a.demo), a.text, x.blocks);
     return chips ? { ...x, blocks: [...x.blocks, chips] } : d;
   };
   const emit: Emit = (ev, d) => emitRaw(ev, ev === 'answer' ? leaded(sanitizeBlocks(scrubRedacted(nextDoor(d)), leadGraph), leadGraph) : ev === 'lead' ? scrubRedacted(d) : d);
@@ -146,7 +149,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   }
 
   // StreetPass: "Who did I meet today?", "Who did I cross paths with?", "Draft a follow-up to <name>" (the only answers that see sample passes).
-  const sp = await streetPassAnswer(g, text, step).catch((e) => { console.error('streetpass answer failed', String(e)); return null; });
+  const sp = await streetPassAnswer(g, text, step, Date.now(), !!a.demo).catch((e) => { console.error('streetpass answer failed', String(e)); return null; });
   if (sp) { emit('answer', { ...sp, blocks: insertAfter(sp.blocks, 'text', passStats(sp.blocks)) } satisfies Answer); emit('done', {}); return; }
 
   // "Who have I built the most with?": teammate edges grouped by person, counted in code (no model, no invented figures).
@@ -548,6 +551,16 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
     case 'draft_message': {
       const d = await getDraft(c, a.toId, a.aboutId ?? null, a.target ?? null, a.channel ?? null);
       return { out: d, label: `Drafting a message to ${firstName(P(a.toId)?.name ?? 'them')}`, nodes: [person(a.toId)] };
+    }
+    case 'ask_swarm': {
+      const q = String(a.question ?? '').slice(0, 300);
+      const r = await askSwarm(q, c.sessionId).catch(() => null);
+      if (!r) return { out: { answers: [], note: 'The GPU agents did not answer in time; say so in one sentence or use the other tools.' }, label: 'Asking the GPU agents', nodes: [] };
+      // Pages tied to people in this graph light up those people.
+      const ids = new Set<string>();
+      for (const f of r.findings) for (const e of g.edges) if (e.sourceUrl === f.url) for (const x of [e.src, e.dst]) if (x.kind === 'person' && x.id !== g.meId && g.people[x.id]) ids.add(x.id);
+      return { out: { agents: r.agents, answers: r.findings.slice(0, 8).map((f) => ({ answer: f.answer, quote: f.quote.slice(0, 300), url: f.url, title: f.title })) },
+        label: `Asked ${r.agents} agent${r.agents === 1 ? '' : 's'} on the TELUS GPU: ${r.findings.length} answer${r.findings.length === 1 ? '' : 's'} with a quote`, nodes: [...ids].slice(0, 8).map(person) };
     }
     case 'research':
       return { out: { needsConfirmation: true, hint: 'Finish with a confirm block: {type:"confirm",action:"research",label,payload:{question}}' }, label: 'Preparing a web search', nodes: [] };

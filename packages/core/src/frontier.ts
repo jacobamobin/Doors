@@ -13,6 +13,8 @@ export interface Task {
   url?: string;
   personId?: string;
   eventId?: string;
+  /** The slot whose finding put this task here (the fleet view draws the hand-off). */
+  fromSlot?: number;
 }
 export const taskKey = (t: Pick<Task, 'role' | 'target'>) => `${t.role}|${t.target}`;
 
