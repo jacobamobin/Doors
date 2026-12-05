@@ -75,7 +75,9 @@ export interface WorldDom {
 
 export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   const { host, canvas } = dom;
-  const renderer = new THREE.WebGPURenderer({ canvas, antialias: true, alpha: false });
+  // `?gl=1` forces the WebGL 2 backend (what browsers without WebGPU get), for checking that path
+  const forceWebGL = new URLSearchParams(location.search).get('gl') === '1';
+  const renderer = new THREE.WebGPURenderer({ canvas, antialias: true, alpha: false, forceWebGL });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(host.clientWidth, host.clientHeight, false);
   renderer.shadowMap.enabled = true;
@@ -111,15 +113,26 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   sun.shadow.radius = 6;
   sun.shadow.blurSamples = 10;
   scene.add(sun, sun.target);
-  // effects tier: `?fx=low|high` overrides; otherwise high on WebGPU, low on the WebGL fallback
+  // the shadow map is drawn only when what casts it or the sun's frame changes (see shadowKey)
+  sun.shadow.autoUpdate = false;
+  sun.shadow.needsUpdate = true;
+  /**
+   * Effects tier. Default `low`: no bloom, 2048 shadow map, pixel ratio 1.5 (1.25 on a large
+   * high-DPI canvas). `?fx=high` (bloom, 4096 shadows, pixel ratio 2) is opt-in.
+   */
   const params = new URLSearchParams(location.search);
   const fxForced = params.get('fx') === 'low' || params.get('fx') === 'high';
-  let fx = fxForced ? params.get('fx') : backend === 'webgpu' ? 'high' : 'low';
+  let fx = params.get('fx') === 'high' ? 'high' : 'low';
+  const lowRatio = () => {
+    const dpr = window.devicePixelRatio || 1;
+    return dpr >= 2 && host.clientWidth * host.clientHeight >= 1.1e6 ? 1.25 : Math.min(dpr, 1.5);
+  };
   const lowFx = () => {
     fx = 'low';
     glow = null;
     sun.shadow.mapSize.set(2048, 2048);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    sun.shadow.needsUpdate = true;
+    renderer.setPixelRatio(lowRatio());
     renderer.setSize(host.clientWidth, host.clientHeight, false);
   };
   /**
@@ -147,7 +160,9 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (!gap || gap > 250) return;
     frames.push(gap); if (frames.length > 240) frames.shift();
     if (fx !== 'high' || fxForced || document.visibilityState !== 'visible') return;
-    slowFor = gap > 22 ? slowFor + gap : 0;
+    // the mean of the last 30 frames, so one quick frame among slow ones does not reset the count
+    const recent = frames.slice(-30), mean = recent.reduce((x, y) => x + y, 0) / recent.length;
+    slowFor = mean > 22 ? slowFor + gap : 0;
     if (slowFor > 2000) { console.info(`[world] frames over 22 ms for 2 s: effects tier dropped to low`); lowFx(); }
   }
   const fpsReport = () => {
@@ -299,8 +314,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       const d = new THREE.Mesh(diamondGeo, m);
       d.scale.set(7, 10, 7);
       d.position.y = 34;
-      d.castShadow = true;
-      d.name = 'diamond';
+      d.name = 'diamond'; // no shadow: it spins, and the shadow map is not redrawn every frame
       group.add(d);
     }
     scene.add(group);
@@ -1328,6 +1342,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   };
   const list: PersonSprite[] = [];
   let hoverId: string | null = null;
+  let shadowKey = '';
   const unTick = clock.onTick((dt, now) => {
     healCity(dt); // first: a lost camera must not stop the rest of the frame
     const ws = wantSpacing();
@@ -1425,8 +1440,14 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       // the skyline's level of detail, and the sun's shadow following the view over the city
       const d = rig.current().distance;
       skyline.tick(d);
-      const t = cityView ? rig.controls.target : ORIGIN0;
-      const half = cityView ? Math.min(7000, Math.max(1800, d * 0.6)) : 1800;
+      const t0 = cityView ? rig.controls.target : ORIGIN0;
+      // in steps (size ×1.15, position a quarter of the frame), so the cached shadow map holds
+      const half = cityView ? Math.min(7000, Math.max(1800, 1800 * 1.15 ** Math.round(Math.log(Math.max(1, d * 0.6) / 1800) / Math.log(1.15)))) : 1800;
+      const step = half / 4, t = { x: Math.round(t0.x / step) * step, z: Math.round(t0.z / step) * step };
+      // redraw the shadows when their frame moves, the LOD band changes, the skyline lands, or buildings rise / sink
+      const key = `${t.x},${t.z},${half},${Math.round(Math.log(Math.max(1, d)) / 0.12)},${skyline.triangles}`;
+      const moving = (ripple.value as number) < EXTENT * 1.4 || Math.abs((cityFade.value as number) - (rooms().view === 'network' ? 1 : 0)) > 0.002;
+      if (key !== shadowKey || moving) { shadowKey = key; sun.shadow.needsUpdate = true; }
       if (sc.right !== half || sun.target.position.x !== t.x || sun.target.position.z !== t.z) {
         sun.target.position.set(t.x, 0, t.z);
         sun.position.set(t.x - 900, 1600, t.z + 700).sub(sun.target.position).normalize().multiplyScalar(Math.max(2000, half * 1.2)).add(sun.target.position);
@@ -1448,8 +1469,18 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   }
 
   const fov = () => 2 * Math.tan((camera.fov * Math.PI) / 360);
+  /** the camera's last pose, and when it last moved: a still view redraws at half rate */
+  const lastPose = new THREE.Matrix4();
+  let stillSince = 0, odd = false;
   function draw() {
     probe();
+    {
+      const now = performance.now();
+      camera.updateMatrixWorld();
+      if (!lastPose.equals(camera.matrixWorld) || rig.flying || rooms().phase !== 'ready') { lastPose.copy(camera.matrixWorld); stillSince = now; }
+      odd = !odd;
+      if (now - stillSince > 1200 && odd) return;
+    }
     const scale = fov() / H;
     people.pxScale.value = scale * PORTRAIT_PX / PORTRAIT_PX;
     particles.pxScale.value = scale;
