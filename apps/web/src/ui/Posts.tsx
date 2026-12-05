@@ -57,8 +57,11 @@ export function tagged(p: Post) {
   const out: { handle: string; personId: string | null; name: string | null }[] = [];
   const seen = new Set<string>();
   const author = (p.author ?? '').replace(/^@/, '').toLowerCase();
-  for (const m of Array.isArray(p.mentions) ? p.mentions : []) {
+  // the API lists the author first: that account is the post's own, not someone tagged in it
+  const list = Array.isArray(p.mentions) ? p.mentions : [];
+  for (const [i, m] of list.entries()) {
     if (!m || typeof m.handle !== 'string') continue;
+    if (i === 0 && p.author) continue;
     const key = m.personId ?? m.handle.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -88,12 +91,15 @@ function Tile({ p, onOpen, showEvent }: { p: Post; onOpen: () => void; showEvent
   useEffect(() => setThumb(!!p.thumbUrl), [p.thumbUrl]);
   const tags = tagged(p).filter((m) => m.personId || m.name);
   const by = showEvent && p.eventName ? p.eventName : p.author ?? NAME[p.platform];
+  // no preview (Instagram never has one): a designed text tile, the platform's mark and the tags
+  const hash = !thumb && !tags.length ? (Array.isArray(p.hashtags) ? p.hashtags : []).filter((h) => typeof h === 'string' && h).slice(0, 3) : [];
   return (
-    <div role="listitem" className={`ptile ${p.kind === 'reel' || p.kind === 'video' ? 'tall' : ''} ${thumb ? 'thumb' : ''}`}>
+    <div role="listitem" className={`ptile ${p.kind === 'reel' || p.kind === 'video' ? 'tall' : ''} ${thumb ? 'thumb' : `text p-${p.platform}`}`}>
       {thumb && p.thumbUrl && <img className="pt-img" src={p.thumbUrl} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setThumb(false)} />}
       <button className="pt-open" onClick={onOpen} title={p.caption ?? p.url} aria-label={`Open the ${NAME[p.platform]} post${p.author ? ` by ${p.author}` : ''}`} />
-      <span className="pt-hd"><PlatformIcon p={p.platform} />{p.kind === 'reel' ? <em>Reel</em> : p.kind === 'video' ? <em>Video</em> : null}</span>
-      <span className="pt-cap">{p.caption ?? 'Open the post'}</span>
+      <span className="pt-hd">{thumb ? <PlatformIcon p={p.platform} /> : <span className="pt-mark"><PlatformIcon p={p.platform} size={12} /></span>}{p.kind === 'reel' ? <em>Reel</em> : p.kind === 'video' ? <em>Video</em> : null}</span>
+      <span className="pt-cap">{p.caption?.replace(/(^|\s)#\w+/g, ' ').replace(/\s+/g, ' ').trim() || p.caption || 'Open the post'}</span>
+      {hash.length > 0 && <span className="pt-hash">{hash.map((h) => `#${h.replace(/^#/, '')}`).join(' ')}</span>}
       {tags.length > 0 && (
         <span className="pt-tags">
           <TagChip m={tags[0]} small />

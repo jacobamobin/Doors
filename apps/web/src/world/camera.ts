@@ -94,6 +94,12 @@ export class CameraRig {
     this.tween = { from, to: { target: to.target.clone(), distance: to.distance, tilt: to.tilt, heading }, t: 0, dur };
   }
 
+  /** Drop any move in progress (and its velocity): the camera stands where it is. */
+  stop() {
+    this.flight = null; this.tween = null;
+    this.vT.set(0, 0, 0); this.vP.set(0, 0, 0);
+  }
+
   /** Where the camera is headed: the end of the current move, else where it stands. */
   destination(): Shot {
     const s = this.tween?.to ?? this.flight?.to;

@@ -316,6 +316,18 @@ kbd { font: inherit; font-size: var(--t-xs); color: var(--muted); padding: 1px 5
 
 /* ---------- catalogue ---------- */
 .lead { font-size: var(--t-md); font-weight: 500; margin: 6px 0 4px; line-height: 1.45; }
+.lead.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; line-clamp: 5; overflow: hidden; }
+.lead-more { display: inline-block; font-size: var(--t-xs); margin: 0 0 6px; }
+.c-list { margin-top: 6px; }
+.lrow { display: flex; align-items: baseline; gap: 8px; width: 100%; min-width: 0; padding: 4px 6px; margin: 0 -6px; border-radius: var(--r-sm); text-align: left; text-decoration: none; color: inherit; transition: background 0.15s; }
+.lrow:hover:not(:disabled) { background: rgba(255,255,255,0.7); }
+.lrow:disabled { cursor: default; }
+.lrow b { flex: none; max-width: 55%; font-size: var(--t-sm); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lrow small { flex: 1; min-width: 0; font-size: var(--t-xs); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lrow .ext { flex: none; margin-left: auto; color: var(--faint); font-size: var(--t-xs); }
+.c-draft { margin-top: 8px; }
+/* drafting from an intro card: the draft takes the card (as on the door flow), the rest steps aside */
+.card:has(.c-intro.drafting) :is(.trail, .fups, .blk:not(:has(.c-intro.drafting))) { display: none; }
 .comp { margin-top: 10px; animation: ansin var(--spring-pop-ms) var(--spring-pop) both; }
 .c-person { display: flex; gap: var(--s-4); align-items: center; padding: 10px; border-radius: var(--r-md); background: rgba(255,255,255,0.6); }
 .c-person .bd { flex: 1; min-width: 0; }
@@ -721,6 +733,8 @@ html.demo nextjs-portal, html.demo [data-dev-only] { display: none !important; }
 .city-f button { height: 28px; padding: 0 9px; border-radius: calc(var(--r-sm) - 2px); font-size: var(--t-xs); font-weight: 500; color: var(--muted); transition: background 0.15s, color 0.15s; }
 .city-f button:hover { color: var(--ink); }
 .city-f button.on { background: #fff; color: var(--ink); box-shadow: var(--shadow-xs); }
+.city-f button small { margin-left: 4px; font-size: 10px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.city-f button.on small { color: var(--muted); }
 .city-tg .tg:hover { background: rgba(20,20,30,0.05); color: var(--ink); }
 .city-tg .tg.on { background: var(--ink); color: #fff; }
 .city-spin, .city-tg .spin, .cal .spin, .cc-acts .spin { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid rgba(var(--acc), 0.25); border-top-color: var(--accent); animation: spin 0.8s linear infinite; flex: none; }
@@ -767,7 +781,7 @@ html.demo nextjs-portal, html.demo [data-dev-only] { display: none !important; }
 .cc-acts .btn .spin { margin-right: 6px; }
 .cc-hint { flex-basis: 100%; font-size: var(--t-xs); color: var(--faint); }
 /* a hackathon's card: the head stays, only the panel under the tabs scrolls */
-.conn-card.hk-card { display: flex; flex-direction: column; overflow: hidden; width: 340px; height: calc(100vh - 210px); }
+.conn-card.hk-card { display: flex; flex-direction: column; overflow: hidden; width: 340px; height: calc(100vh - 226px); }
 .cal:not(.off) ~ .city-card.hk-card { height: calc(100vh - 336px); }
 .conn-card.flex-card { display: flex; flex-direction: column; overflow: hidden; width: 340px; }
 .hk-card > *, .flex-card > * { flex: none; }
@@ -840,6 +854,16 @@ html.demo nextjs-portal, html.demo [data-dev-only] { display: none !important; }
 .ptile.thumb .pt-hd em { color: #fff; background: rgba(255,255,255,0.22); }
 .ptile.thumb .pt-cap { margin-top: auto; -webkit-line-clamp: 2; }
 .ptile.thumb .pt-by { margin-top: 0; opacity: 0.85; }
+.pt-mark { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; color: #fff; background: #6b6b75; }
+.p-instagram .pt-mark { background: radial-gradient(circle at 30% 107%, #fdf497 0%, #fdf497 5%, #fd5949 45%, #d6249f 60%, #285aeb 90%); }
+.p-linkedin .pt-mark { background: #0a66c2; }
+.p-x .pt-mark { background: #111; }
+.p-tiktok .pt-mark { background: linear-gradient(135deg, #25f4ee, #111 45%, #fe2c55); }
+.p-youtube .pt-mark { background: #ff0033; }
+.ptile.text .pt-cap { -webkit-line-clamp: 2; line-clamp: 2; color: #2c2c33; }
+.ptile.text.tall .pt-cap { -webkit-line-clamp: 4; line-clamp: 4; }
+.pt-hash { font-size: 10px; color: var(--accent-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ptile.p-instagram.text { background: linear-gradient(180deg, rgba(253,244,151,0.10), rgba(214,36,159,0.06)), rgba(255,255,255,0.78); }
 .pt-tags { display: flex; align-items: center; gap: 4px; min-width: 0; z-index: 2; }
 .pt-tags small { font-size: 10px; color: var(--faint); flex: none; }
 .ptile.thumb .pt-tags small { color: rgba(255,255,255,0.85); }

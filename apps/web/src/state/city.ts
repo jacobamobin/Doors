@@ -83,6 +83,19 @@ export function kindOf(e: Pick<CityEvent, 'name' | 'tags' | 'hackathon'>): CityK
 /** What the layer shows: hackathons only (the default), every tech event, or everything. */
 export type CityLayerFilter = 'hackathons' | 'tech' | 'all';
 const TECH = /\b(ai|ml|tech|startup|founder|developer|dev|code|coding|data|web3|crypto|blockchain|product|design|ux|security|cyber|cloud|robotics|hardware|software|engineering|python|javascript|react|llm|gpt|saas|vc|venture|hack)/i;
+/** How many events each filter puts on the map (venues with coordinates inside the GTA box). */
+export function layerCounts(events: CityEvent[]): Record<CityLayerFilter, number> {
+  const out = { hackathons: 0, tech: 0, all: 0 };
+  const [w, so, e, n] = GTA_BBOX;
+  for (const ev of events) {
+    if (ev.lat == null || ev.lng == null || ev.lat < so || ev.lat > n || ev.lng < w || ev.lng > e) continue;
+    out.all++;
+    if (inLayer(ev, 'tech')) out.tech++;
+    if (inLayer(ev, 'hackathons')) out.hackathons++;
+  }
+  return out;
+}
+
 export function inLayer(e: CityEvent, f: CityLayerFilter): boolean {
   if (f === 'all') return true;
   if (f === 'hackathons') return kindOf(e) === 'hackathon';
@@ -126,6 +139,8 @@ export interface CityState {
   load(force?: boolean): Promise<void>;
   /** the city view's visible area: fetched when nothing loaded so far covers it */
   setViewport(b: BBox): void;
+  /** every kind of event over the whole GTA, in the background (for the filter chips' counts) */
+  loadAll(): Promise<void>;
   /** events matching `q` from the server (the calendar search); resolves to the list */
   search(q: string): Promise<CityEvent[]>;
   openEvent(e: CityEvent | null): void;
@@ -257,6 +272,7 @@ export const useCity = create<CityState>((set, get) => ({
       set({ status: 'error' });
     }
   },
+  loadAll() { return need(GTA_BBOX, ''); },
   setViewport(b) {
     view = b;
     if (viewTimer) clearTimeout(viewTimer);

@@ -146,7 +146,7 @@ export function HackathonSection({ e, lead }: { e: HackathonRef | CityEvent; lea
             {d.winners.length > 0 && (
               <>
                 <div className="sect">Winners</div>
-                {d.winners.map((w) => (
+                {rankWinners(d.winners).map((w) => (
                   <button key={w.projectId + w.prize} className="hk-win" onClick={() => show(w.projectId)}>
                     <span className="hk-trophy" aria-hidden>★</span><b>{w.name}</b><small>{w.prize}</small>
                   </button>
@@ -195,15 +195,28 @@ export function HackathonSection({ e, lead }: { e: HackathonRef | CityEvent; lea
   );
 }
 
+/** Overall / grand / first prizes first, then second, third, then the track prizes (order kept). */
+function prizeRank(prize: string) {
+  const p = prize.toLowerCase();
+  if (/\b(grand|overall|best overall|1st|first)\b|first place|winner\b/.test(p) && !/\b(2nd|second|3rd|third)\b/.test(p)) return /\b(grand|overall)\b/.test(p) ? 0 : 1;
+  if (/\b(2nd|second)\b|runner[- ]?up/.test(p)) return 2;
+  if (/\b(3rd|third)\b/.test(p)) return 3;
+  return 4;
+}
+export function rankWinners<T extends { prize: string }>(ws: T[]): T[] {
+  return ws.map((w, i) => ({ w, i, r: prizeRank(w.prize) })).sort((a, b) => a.r - b.r || a.i - b.i).map((x) => x.w);
+}
+
 function Sponsors({ list }: { list: Details['sponsors'] }) {
   const tiers = new Map<string, Details['sponsors']>();
-  for (const s of list) { const k = s.tier ?? 'Sponsors'; (tiers.get(k) ?? tiers.set(k, []).get(k)!).push(s); }
+  // sponsors with no tier go first, under no heading of their own
+  for (const s of list) { const k = s.tier ?? ''; (tiers.get(k) ?? tiers.set(k, []).get(k)!).push(s); }
   return (
     <>
       <div className="sect">Sponsors · {list.length}</div>
-      {[...tiers.entries()].map(([tier, ss]) => (
+      {[...tiers.entries()].sort((a, b) => Number(!!a[0]) - Number(!!b[0])).map(([tier, ss]) => (
         <div key={tier} className="hk-tier">
-          {tiers.size > 1 && <small>{tier}</small>}
+          {tiers.size > 1 && tier && <small>{tier}</small>}
           <div className="hk-tracks">{ss.map((s) => s.url ? <a key={s.name} className="tag" href={s.url} target="_blank" rel="noreferrer">{s.name}</a> : <span key={s.name} className="tag">{s.name}</span>)}</div>
         </div>
       ))}
@@ -227,6 +240,28 @@ function ProjectRow({ p, open, onToggle }: { p: Project; open: boolean; onToggle
           <a className="hchip" href={p.url} target="_blank" rel="noreferrer">Open on Devpost<span className="ext">↗</span></a>
         </div>
       )}
+    </div>
+  );
+}
+
+export interface CardTab { key: string; label: string; n?: number | null; body: ReactNode }
+/** A card's sections as tabs (one section needs no tab bar); the panel scrolls, the card does not. */
+export function CardTabs({ tabs }: { tabs: CardTab[] }) {
+  const [tab, setTab] = useState(tabs[0]?.key ?? '');
+  const cur = tabs.find((t) => t.key === tab) ?? tabs[0];
+  if (!cur) return null;
+  return (
+    <div className="hk">
+      {tabs.length > 1 && (
+        <div className="hk-tabs" role="tablist">
+          {tabs.map((t) => (
+            <button key={t.key} role="tab" aria-selected={t.key === cur.key} className={t.key === cur.key ? 'on' : ''} onClick={() => setTab(t.key)}>
+              {t.label}{t.n ? <small>{t.n.toLocaleString('en-CA')}</small> : null}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="hk-panel" role={tabs.length > 1 ? 'tabpanel' : undefined}>{cur.body}</div>
     </div>
   );
 }
