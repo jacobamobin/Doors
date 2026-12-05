@@ -450,6 +450,10 @@ export class CityLayer {
   }
 
   get count() { return this.visible; }
+  /** venues inside the visible city that stand at this time cursor (whether on screen or not) */
+  get inside() { let n = 0; for (const c of this.clusters) if (c.shown.length && !c.out) n++; return n; }
+  /** of those, how many are on screen */
+  get onScreenInside() { let n = 0; for (const c of this.clusters) if (c.onScreen && c.shown.length && !c.out) n++; return n; }
 
   dispose() {
     this.group.removeFromParent();
