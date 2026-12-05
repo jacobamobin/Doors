@@ -121,3 +121,15 @@ Ties from the team list on a Devpost project page are skipped and not counted as
     - `stats` once the run is done
   - The worker writes these real numbers every 2 s. A settled swarm is not cached while its run is active.
 - `GET /api/sessions/:id/briefing` adds `revision`. It grows whenever an agent writes; refresh when it changes.
+
+## Person pages (GET /api/sessions/:id/people/:personId)
+
+- One person, built from stored data by SQL only. There is no model call; warm reads take about 300–450 ms.
+- Every fact names a source id listed in `sources`, which also says whether a parser or `qwen-telus` read it.
+- The tier (self, known, oneHop or outside) is relative to the session's picked person.
+- Opening someone no agent has read queues a `swarm_person` job: their agents run for 45 s at 32 lanes. The job has no session link, so the worker claims it before deeper work. `revision` grows as the agents write.
+- Never merged on a name. Email is never returned. Instagram and TikTok links are left out. `sample` marks people who appear only through a StreetPass sample pass.
+
+## Landing counts (GET /api/stats/world)
+
+- Returns `{people, projects, events, ties, sourcePages, agentRuns, tokensOnTelus, at}`. All are real counts, cached 60 s.

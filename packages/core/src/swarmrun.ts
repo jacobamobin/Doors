@@ -301,3 +301,34 @@ async function loadTotals(sessionId?: string) {
   };
 }
 export { taskKey };
+
+// ---------------------------------------------------------------- world counts (landing page)
+let WORLD: { at: number; p: Promise<WorldCounts> } | null = null;
+export interface WorldCounts { people: number; projects: number; events: number; ties: number; sourcePages: number; agentRuns: number; tokensOnTelus: number; at: string }
+/** Real global counts for the landing page, cached 60 s per process. People are the ones an API would show (not hidden, confidence >= 0.6). */
+export function worldCounts(): Promise<WorldCounts> {
+  if (WORLD && Date.now() - WORLD.at < 60_000) return WORLD.p;
+  const p = (async () => {
+    const [r] = await sql()`select
+      (select count(*)::int from people where not hidden and confidence >= 0.6) as people,
+      (select count(*)::int from projects) as projects,
+      (select count(*)::int from events where merged_into is null) as events,
+      (select count(*)::int from edges where kind = 'teammate' and not hidden) as ties,
+      (select count(*)::int from sources) as pages`;
+    const a = await agentTotals();
+    return { people: r.people as number, projects: r.projects as number, events: r.events as number, ties: r.ties as number, sourcePages: r.pages as number,
+      agentRuns: a.agentRuns, tokensOnTelus: a.tokensOnTelus, at: new Date().toISOString() };
+  })();
+  WORLD = { at: Date.now(), p };
+  p.catch(() => { WORLD = null; });
+  return p;
+}
+
+/** Seconds and lanes for the agents a person page asks for (GET /people/:id on someone no agent has read). */
+export const PERSON_SECONDS = Number(process.env.PERSON_SWARM_SECONDS ?? 45);
+export const PERSON_WIDTH = Number(process.env.PERSON_SWARM_WIDTH ?? 32);
+/** The swarm_person job: the person's own agents (profile, company) and their pages' agents (relationship, company, event), events in that session. */
+export async function runPersonAgents(sessionId: string | null, personId: string): Promise<RunStats | null> {
+  if (!gpuConfigured()) return null;
+  return runSwarm({ runId: randomUUID(), sessionId, personId, lane: 'live', seconds: PERSON_SECONDS, width: PERSON_WIDTH });
+}

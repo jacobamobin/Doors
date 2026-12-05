@@ -38,7 +38,10 @@ export interface Swarm {
    * say which one served a call, so no per-GPU split is given.
    */
   run?: { active: boolean; startedAt: string | null; finishedAt: string | null; seconds: number | null; maxWidth: number | null;
-    width: number | null; inUse: number | null; peak: number | null; limiterWidth: number | null; clampedFor: string | null; replicas: number | null; stats: Record<string, unknown> | null } | null;
+    width: number | null; inUse: number | null; peak: number | null; limiterWidth: number | null; clampedFor: string | null; replicas: number | null; stats: Record<string, unknown> | null;
+    /** Landing-page names: slotsInUse = lanes running an agent now (= inUse), gpuCallsInFlight = model calls in flight in the worker,
+     * endsAt = startedAt + seconds, gpuBanks = replicas (GPUs behind the endpoint). */
+    slotsInUse: number | null; gpuCallsInFlight: number | null; endsAt: string | null; gpuBanks: number | null } | null;
 }
 
 const KIND: Record<string, string> = {
@@ -133,9 +136,11 @@ export function runOf(r: { status: string; payload: Record<string, unknown> | nu
   const fresh = r.locked_at != null && Date.now() - new Date(r.locked_at).getTime() < 30_000;
   const num = (v: unknown) => (typeof v === 'number' ? v : null);
   const active = r.status === 'running' && fresh;
-  return { active, startedAt: r.created_at ? new Date(r.created_at).toISOString() : null, finishedAt: r.finished_at ? new Date(r.finished_at).toISOString() : null,
+  const startedAt = r.created_at ? new Date(r.created_at).toISOString() : null, seconds = num(p.seconds), banks = gpuReplicas();
+  return { slotsInUse: active ? num(w.inUse) : 0, gpuCallsInFlight: active ? num(w.inflightAll) : 0,
+    endsAt: startedAt && seconds ? new Date(Date.parse(startedAt) + seconds * 1000).toISOString() : null, gpuBanks: banks, active, startedAt: r.created_at ? new Date(r.created_at).toISOString() : null, finishedAt: r.finished_at ? new Date(r.finished_at).toISOString() : null,
     seconds: num(p.seconds), maxWidth: num(p.maxWidth) ?? num(w.maxWidth), width: active ? num(w.width) : 0, inUse: active ? num(w.inUse) : 0, peak: num(w.peak) ?? num((r.result ?? {}).peak),
-    limiterWidth: num(w.limiterWidth), clampedFor: (w.clampedFor as string | null) ?? null, replicas: gpuReplicas(), stats: r.status === 'done' ? (r.result ?? null) : null };
+    limiterWidth: num(w.limiterWidth), clampedFor: (w.clampedFor as string | null) ?? null, replicas: banks, stats: r.status === 'done' ? (r.result ?? null) : null };
 }
 
 /** Builds the swarm from job rows (pure, for tests). */

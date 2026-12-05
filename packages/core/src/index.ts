@@ -47,3 +47,5 @@ export * from './agents';
 export * from './swarmrun';
 export * from './prewarm';
 export * from './toolagent';
+export * from './accounts';
+export * from './person';
