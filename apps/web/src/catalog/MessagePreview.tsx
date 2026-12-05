@@ -10,15 +10,22 @@ import { CHANNELS, draftLocal, openUrl, pickChannel, type Channel, type Draft } 
 import { introUrl } from './intro';
 import { fetchDraft, isFixture } from '@/state/api';
 
-/** Types text in on the shared clock (so it also plays under a deterministic tick). */
+/** The longest a draft takes to type in, however long it is (seconds). */
+const TYPE_MAX_S = 1.8;
+/**
+ * Types text in on the shared clock (so it also plays under a deterministic tick), never for longer
+ * than TYPE_MAX_S of wall time: the clock caps a frame at 50 ms, so on a busy page (a map flight, a
+ * long answer laying out) clock time alone ran the typing for many seconds.
+ */
 function useTyped(text: string, cps = 90) {
   const [n, setN] = useState(0);
   useEffect(() => {
     setN(0);
-    const start = clock.now;
-    const speed = Math.max(cps, text.length / 1.6);
+    const start = clock.now, wall = performance.now();
+    const dur = Math.min(TYPE_MAX_S, text.length / cps);
     const off = clock.onTick(() => {
-      const k = Math.min(text.length, Math.floor((clock.now - start) * speed));
+      const el = Math.max(clock.now - start, (performance.now() - wall) / 1000);
+      const k = dur <= 0 ? text.length : Math.min(text.length, Math.floor((el / dur) * text.length));
       setN(k);
       if (k >= text.length) off();
     });

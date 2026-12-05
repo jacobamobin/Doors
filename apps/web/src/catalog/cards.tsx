@@ -225,7 +225,7 @@ export function ScheduleCard({ title, items }: { title: string; items: { eventId
         const d = e.startsAt ? new Date(e.startsAt) : null;
         return (
           <div key={it.eventId} className="srow" style={{ animation: `ansin var(--spring-pop-ms) var(--spring-pop) ${i * 60}ms both` }} onPointerDown={grabbable({ kind: 'event', id: e.id }, () => { select({ kind: 'event', id: e.id }); world()?.flyTo({ kind: 'event', id: e.id }); })}>
-            <div className="cal">{d ? <><small>{d.toLocaleDateString('en-CA', { month: 'short' })}</small><b>{d.getDate()}</b></> : <b>?</b>}</div>
+            <div className="s-cal">{d ? <><small>{d.toLocaleDateString('en-CA', { month: 'short' })}</small><b>{d.getDate()}</b></> : <b>?</b>}</div>
             <div className="bd">
               <div className="nm" title={e.name}>{e.name}</div>
               <div className="ev">{e.placeId && g.places[e.placeId] ? g.places[e.placeId].name : e.kind === 'hackathon' ? 'Hackathon' : 'Event'}{ppl.length ? ` · ${ppl.length} you know going` : ''}</div>

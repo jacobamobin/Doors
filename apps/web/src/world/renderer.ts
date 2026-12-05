@@ -669,7 +669,11 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   /* ---------- store wiring ---------- */
   const unsub = useRooms.subscribe((s: RoomsState, prev: RoomsState) => {
     // the city view keeps the whole GTA in the free area as an answer's column comes and goes
-    if (cityView && !netOn && !!s.answers.length !== !!prev.answers.length) clock.after(0.05, () => { if (cityView) frameCity(); });
+    // (an answer that frames its own nodes wins: refitting the city over it left a route card beside the whole GTA)
+    if (cityView && !netOn && !!s.answers.length !== !!prev.answers.length) {
+      const closing = !s.answers.length;
+      clock.after(0.05, () => { if (cityView && !netOn && (closing ? !rooms().answers.length : performance.now() - answerFramedAt > 600)) frameCity(closing ? 'answer closed' : 'answer opened'); });
+    }
     if (s.graph !== prev.graph || s.revealVersion !== prev.revealVersion || s.selected !== prev.selected || s.timeCursor !== prev.timeCursor || s.highlight !== prev.highlight) layoutDirty = true;
     if (s.graph !== prev.graph || s.timeCursor !== prev.timeCursor || s.origin !== prev.origin) cityDirty = true;
     if (s.origin && s.origin !== prev.origin) {
@@ -691,6 +695,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     // (checked in the tick: rooms move as they make room for each other, not only when one appears)
   });
   let lastFrameAt = -10;
+  /** when an answer last framed its nodes (the city view leaves that frame alone) */
+  let answerFramedAt = -Infinity;
   let readyWall = Infinity;
 
   let rippleStart: number | null = null;
@@ -808,6 +814,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
    */
   function frameNodes(nodes: NodeRef[], rightPx: number, k: number, fromMe = true) {
     if (layoutDirty) relayout(); // a fresh highlight moves faces: frame where they are going
+    if (cityView && !netOn) return frameOnLand(nodes, rightPx, fromMe);
     const me = new THREE.Vector3(0, PERSON_Y, 0);
     // a route between two other people is drawn link to link, not from you: frame just that chain
     const pts: THREE.Vector3[] = fromMe ? [me] : [];
@@ -830,12 +837,44 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   }
 
   /**
+   * The city view's frame for an answer: the nodes where they stand on the map, north up and nearly
+   * top-down like the city frame itself, never closer than a few blocks and never further than the
+   * GTA. No arc apexes and no low tilt: from the home heading a lakeshore route looked out over the
+   * lake. You are in it only when you are inside the GTA.
+   */
+  function frameOnLand(nodes: NodeRef[], rightPx: number, withMe: boolean) {
+    const pts: THREE.Vector3[] = [];
+    const inGta = (x: number, z: number) => { const l = toLatLng(origin, { x, z }); return l.lat > GTA.s && l.lat < GTA.n && l.lng > GTA.w && l.lng < GTA.e; };
+    for (const n of nodes) {
+      const sp = n.kind === 'person' ? sprites.get(n.id) : null;
+      const p = sp ? new THREE.Vector3(sp.tx, 0, sp.tz) : posOf(n);
+      if (p && Number.isFinite(p.x) && Number.isFinite(p.z) && inGta(p.x, p.z)) pts.push(new THREE.Vector3(p.x, 0, p.z));
+    }
+    if (withMe && inGta(0, 0)) pts.push(new THREE.Vector3(0, 0, 0));
+    if (!pts.length) return frameCity();
+    camNote('frame answer');
+    fitCity(pts, insets(rightPx), { k: 4, minD: 3000, maxD: 280000 });
+  }
+  /** The least tilt the city view's controls allow at distance d (see the tick): from far up near top-down, tilting back toward the street. */
+  const cityMinTilt = (d: number) => { const t = Math.min(1, Math.max(0, (d - 30000) / (5000 - 30000))); return 0.72 * t * t * (3 - 2 * t); };
+  /**
+   * Fit in the city view, north up, at the tilt the controls will hold at the distance it lands on
+   * (fit at 0.3, then again at that distance's least tilt when it is more): no snap when the flight ends.
+   */
+  function fitCity(pts: THREE.Vector3[], ins: { l: number; t: number; r: number; b: number }, o: { k?: number; minD: number; maxD: number }) {
+    fit(pts, ins, { heading: 0, tilt: 0.3, ...o });
+    const need = cityMinTilt(rig.destination().distance);
+    if (need > 0.3) fit(pts, ins, { heading: 0, tilt: Math.min(0.8, need + 0.04), ...o });
+  }
+
+  /**
    * Frame the people an answer names: their own bounding box in the free area, never closer than a
    * street view. When they are spread over most of the map, hold the whole map and let the highlight
    * show them instead of diving into one corner of it.
    */
   function framePeople(nodes: NodeRef[], rightPx: number) {
     if (layoutDirty) relayout();
+    if (cityView && !netOn) return frameOnLand(nodes, rightPx, false);
     const pts: THREE.Vector3[] = [];
     for (const n of nodes) {
       const sp = n.kind === 'person' ? sprites.get(n.id) : null;
@@ -922,7 +961,15 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   }
   rig.onIdle(() => { if (cityView) useCity.getState().setViewport(viewBBox()); });
 
-  function frameCity() {
+  /** The last camera moves of the city view with why (window.__rooms.camLog): what moved it, when. */
+  const camLog: { at: number; why: string; target: [number, number]; distance: number; tilt: number }[] = [];
+  function camNote(why: string) {
+    const c = rig.current();
+    camLog.push({ at: Math.round(performance.now()), why, target: [Math.round(c.target.x), Math.round(c.target.z)], distance: Math.round(c.distance), tilt: +c.tilt.toFixed(2) });
+    if (camLog.length > 40) camLog.shift();
+  }
+  function frameCity(why = 'frame city') {
+    camNote(why);
     if (layoutDirty) relayout();
     if (cityDirty) syncCity();
     // the whole GTA, north up: Burlington to Oshawa, the lake shore to Newmarket
@@ -949,7 +996,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       rig.stop();
       rig.set({ target: new THREE.Vector3(0, 0, 0), distance: 200000, tilt: 0.16, heading: 0 });
       blankFor = 0;
-      frameCity();
+      frameCity('heal: camera NaN');
       return;
     }
     // nothing of the city on screen, and the camera is off the GTA or out of range (a user zoomed
@@ -958,12 +1005,13 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     const ll = toLatLng(origin, { x: t.x, z: t.z });
     const off = ll.lat < GTA.s - 0.3 || ll.lat > GTA.n + 0.3 || ll.lng < GTA.w - 0.4 || ll.lng > GTA.e + 0.4 || d < 30 || d > 320000;
     const lost = !rig.flying && useCity.getState().status === 'ready' && cityLayer.inside > 0 && cityLayer.onScreenInside === 0 && off;
-    blankFor = lost ? blankFor + dt : 0;
-    if (blankFor > 1.5) { blankFor = 0; frameCity(); }
+    // a couple of frames is enough to be sure (a fling can cross the edge for one); then at once
+    blankFor = lost ? blankFor + Math.min(dt, 0.1) : 0;
+    if (blankFor > 0.15) { blankFor = 0; frameCity('heal: off the map'); }
   }
 
   function flyHome(dimmedToo = false, right = 0) {
-    if (cityView) return frameCity();
+    if (cityView) return frameCity('home');
     if (layoutDirty) relayout(); // a just-cleared highlight must not leave everything dimmed out of the frame
     // with an answer still open, home is the whole world (dimmed rooms included) beside its column
     fit(homePoints(dimmedToo ? 0.2 : 0.5), insets(right), { heading: HOME_HEADING, tilt: 0.86, k: 3.2, minD: 700 });
@@ -1229,14 +1277,6 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     }
     youRing.scale.setScalar(30 + Math.sin(now * 1.8) * 2);
     // the network view stands further back: keep its faces out of the haze
-    {
-      // the city view runs from the whole GTA down to a block: haze and the depth range follow the camera
-      const d = rig.current().distance;
-      const f = scene.fog as THREE.Fog;
-      f.near = netOn ? 9000 : cityView ? Math.max(9000, d * 1.6) : 3200; f.far = netOn ? 16000 : cityView ? Math.max(20000, d * 4) : 9000;
-      const near = cityView ? Math.max(4, d / 60) : 4, far = cityView ? Math.max(24000, d * 6) : 24000;
-      if (camera.near !== near || camera.far !== far) { camera.near = near; camera.far = far; camera.updateProjectionMatrix(); }
-    }
     // the Toronto layer holds still: a drifting city makes every badge and chip swim
     { const ph = rooms().phase; rig.drift = ph === 'enter' || ph === 'candidates' ? 0.035 : ph === 'building' ? 0.012 : ph === 'ready' && !rooms().selected && !rooms().highlight && rooms().view === 'map' && !useCity.getState().on ? 0.008 : 0; }
     // the city view may stand further back; on the way home the limit follows the camera down
@@ -1260,8 +1300,18 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     cityLayer.tick(dt, camera.position, (d) => H / (fov() * Math.max(1, d)));
     gta.tick(cityView && !netOn, dt);
     rig.update(dt);
+    depthRange(); // after the move: a long frame on a fast zoom-out must not leave the ground behind the haze
     if (rig.flying) arcs.hideTip();
   });
+  /** The city view runs from the whole GTA down to a block: haze and the depth range follow the camera. */
+  function depthRange() {
+    const d = rig.current().distance;
+    if (!Number.isFinite(d)) return;
+    const f = scene.fog as THREE.Fog;
+    f.near = netOn ? 9000 : cityView ? Math.max(9000, d * 1.6) : 3200; f.far = netOn ? 16000 : cityView ? Math.max(20000, d * 4) : 9000;
+    const near = cityView ? Math.max(4, d / 60) : 4, far = cityView ? Math.max(24000, d * 6) : 24000;
+    if (camera.near !== near || camera.far !== far) { camera.near = near; camera.far = far; camera.updateProjectionMatrix(); }
+  }
 
   const fov = () => 2 * Math.tan((camera.fov * Math.PI) / 360);
   function draw() {
@@ -1378,7 +1428,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         c.m.label.style.opacity = String(Math.min(1, c.m.alpha) * c.m.lk);
       } else { c.m.label.style.opacity = '0'; c.m.lr = null; }
     }
-    { const d = rig.current().distance; gta.draw(project, d, chrome, placed, TOP, (d * fov()) / H); }
+    { const d = rig.current().distance; gta.draw(project, d, chrome, cityLayer.taken.length ? [...placed, ...cityLayer.taken] : placed, TOP, (d * fov()) / H); }
     cityLayer.draw(project, (d) => H / (fov() * Math.max(1, d)), chrome, placed, camera.position, TOP);
     if (tagFor) {
       const p = sprites.get(tagFor);
@@ -1395,7 +1445,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       startLoop();
       setWorld(api);
       const w = window as unknown as { __rooms?: Record<string, unknown> };
-      w.__rooms = { ...(w.__rooms ?? {}), world: api, backend, store: useRooms, camera: rig, cityLayer, renderer };
+      w.__rooms = { ...(w.__rooms ?? {}), world: api, backend, store: useRooms, camera: rig, cityLayer, renderer, camLog };
     },
     flyTo(n) {
       // a node and what it connects to, framed with you: never a blind close-up
@@ -1408,6 +1458,12 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     flyToCity(id, rightPx = rooms().answers.length ? 432 : 0) {
       const c = cityLayer.clusterOf(id);
       if (!c) return;
+      if (cityView && !netOn) {
+        // the venue itself, centred in the free area, close enough to read its streets
+        camNote('fly to venue');
+        fitCity([new THREE.Vector3(c.spot.x, 0, c.spot.z)], insets(rightPx), { minD: 3000, maxD: 8000 });
+        return;
+      }
       // the venue with you, from the home heading: never a blind close-up
       const p = new THREE.Vector3(c.spot.x, 0, c.spot.z);
       fit([new THREE.Vector3(0, PERSON_Y, 0), p, p.clone().setY(LABEL_Y + 20)], insets(rightPx), { heading: HOME_HEADING, tilt: 0.84, k: 5, minD: 1500, maxD: 4600 });
@@ -1426,6 +1482,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       }
     },
     frame(nodes, rightPx = 0, mode = 'me') {
+      answerFramedAt = performance.now();
       const go = () => (mode === 'people' ? framePeople(nodes, rightPx) : frameNodes(nodes, rightPx, 4, mode !== 'chain'));
       go();
       // the answer's faces step out of their rooms as the highlight lands: frame again once they

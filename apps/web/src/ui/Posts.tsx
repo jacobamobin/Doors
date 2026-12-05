@@ -60,7 +60,7 @@ export function tagged(p: Post) {
   // the API lists the author first: that account is the post's own, not someone tagged in it
   const list = Array.isArray(p.mentions) ? p.mentions : [];
   for (const [i, m] of list.entries()) {
-    if (!m || typeof m.handle !== 'string') continue;
+    if (!m || typeof m.handle !== 'string' || (!m.handle.replace(/^@/, '').trim() && !m.name)) continue;
     if (i === 0 && p.author) continue;
     const key = m.personId ?? m.handle.toLowerCase();
     if (seen.has(key)) continue;
@@ -76,10 +76,10 @@ const label = (m: { handle: string; name: string | null }) => m.name ?? `@${m.ha
  *  accounts are buttons; a bare handle is just text. */
 export function TagChip({ m, small = false }: { m: { handle: string; personId: string | null; name: string | null }; small?: boolean }) {
   const inGraph = useRooms((s) => !!m.personId && !!s.graph?.people[m.personId]);
-  if (!m.personId && !m.name) return <span className={`ptag plain ${small ? 'sm' : ''}`}>{label(m)}</span>;
+  if (!m.personId && !m.name) return <span className={`ptchip plain ${small ? 'sm' : ''}`}>{label(m)}</span>;
   const name = label(m);
   return (
-    <button className={`ptag ${inGraph ? 'in' : ''} ${small ? 'sm' : ''}`} title={inGraph ? `Show ${name} on the map` : `Ask about ${name}`}
+    <button className={`ptchip ${inGraph ? 'in' : ''} ${small ? 'sm' : ''}`} title={inGraph ? `Show ${name} on the map` : `Ask about ${name}`}
       onClick={(ev) => { ev.stopPropagation(); openPerson({ personId: m.personId, name }, `Show me posts with ${name}`); }}>
       {name}
     </button>

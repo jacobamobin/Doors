@@ -41,6 +41,8 @@ export interface CityCluster {
 }
 
 /** px on screen */
+/** camera height (m) above which the edge chips show: the whole-GTA frame, not a zoomed-in district */
+const EDGE_CHIPS_ABOVE = 60000;
 const BEAD_PX = (n: number) => 5 + Math.min(6, Math.sqrt(n) * 1.1);
 const LIFT_PX = 16;
 const GLOW_PX = (n: number) => 30 + Math.min(34, Math.sqrt(n) * 6);
@@ -266,7 +268,7 @@ export class CityLayer {
    */
   draw(project: (v: THREE.Vector3) => { x: number; y: number; ok: boolean }, pxPerUnit: (depth: number) => number, chrome: Rect[], placed: Rect[], camPos: THREE.Vector3, top: number) {
     const fade = this.fade.value as number;
-    if (!this.group.visible || fade < 0.05) { this.hideDom(); return; }
+    if (!this.group.visible || fade < 0.05) { this.taken = []; this.hideDom(); return; }
     const W = innerWidth, H = innerHeight;
     const clash = (r: Rect, set: Rect[], pad: number) => set.some((p) => r[0] < p[0] + p[2] + pad && p[0] < r[0] + r[2] + pad && r[1] < p[1] + p[3] + pad && p[1] < r[1] + r[3] + pad);
     const live: CityCluster[] = [];
@@ -322,7 +324,8 @@ export class CityLayer {
 
     // edge chips: venues outside the visible city, by direction, the four busiest directions
     let ci = 0;
-    if (this.wide) {
+    // zoomed into a part of the city, the towns past its edge are noise: only from high up
+    if (this.wide && camPos.y > EDGE_CHIPS_ABOVE) {
       const dirs = new Map<number, { n: number; best: CityCluster; next: CityEvent | null }>();
       const now = Date.now();
       for (const c of this.clusters) {
@@ -356,7 +359,10 @@ export class CityLayer {
         const mx = 24, mt = top + 12, mb = 104;
         const kx = dx > 0 ? (W - mx - w / 2 - cx) / dx : dx < 0 ? (mx + w / 2 - cx) / dx : Infinity;
         const ky = dy > 0 ? (H - mb - h / 2 - cy) / dy : dy < 0 ? (mt + h / 2 - cy) / dy : Infinity;
-        const k = Math.min(1, kx, ky);
+        // always on the frame's edge (an unprojectable point gave a unit vector, and k = 1 left the
+        // chip a pixel from the middle of the screen)
+        const k = Math.min(kx, ky);
+        if (!Number.isFinite(k)) continue;
         let x = cx + dx * k - w / 2, y = cy + dy * k - h / 2;
         // stay clear of panels and of the other chips: slide along the edge, else leave it out
         let r: Rect = [x, y, w, h];
@@ -431,7 +437,12 @@ export class CityLayer {
       li++;
     }
     for (; li < LABELS; li++) { this.labels[li].style.opacity = '0'; this.labels[li].style.pointerEvents = 'none'; }
+    // what the map's own labels must keep clear of next frame: every bead, badge, chip and label
+    this.taken = taken;
+    for (const c of shown) taken.push([c.sx - c.sr, c.sy - c.sr, c.sr * 2, c.sr * 2]);
   }
+  /** Screen rects the city layer drew last frame (beads, badges, chips, labels): road names yield to them. */
+  taken: Rect[] = [];
 
   /** The bead under a screen point (host coordinates): at least a 28 px target, nearest first. */
   pick(x: number, y: number): CityCluster | null {
