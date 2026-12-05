@@ -8,6 +8,7 @@ import * as THREE from 'three/webgpu';
 import { ShapeUtils, Vector2 } from 'three';
 import { attribute, color, exp, float, Fn, mix, normalLocal, positionLocal, smoothstep, sin, cos, uniform, vec3, max } from 'three/tsl';
 import type { Area } from './area';
+import { facade, windows } from './light';
 
 export const ripple = uniform(0); // wave front radius in metres
 export const cityFade = uniform(0); // 0 = city fully up, 1 = city sunk (network view)
@@ -24,10 +25,10 @@ export const growAt = Fn(([d]: [THREE.Node]) => {
 
 /** `mark`: a point (local metres) whose building is tinted, e.g. Stan HQ */
 export function buildCity(area: Area, radius: number, mark?: { x: number; z: number }): THREE.Mesh {
-  const pos: number[] = [], nor: number[] = [], dist: number[] = [], seed: number[] = [], hi: number[] = [];
-  let marked = 0;
+  const pos: number[] = [], nor: number[] = [], dist: number[] = [], seed: number[] = [], hi: number[] = [], tops: number[] = [];
+  let marked = 0, curTop = 0;
   const push = (x: number, y: number, z: number, nx: number, ny: number, nz: number, d: number, s: number) => {
-    pos.push(x, y, z); nor.push(nx, ny, nz); dist.push(d); seed.push(s); hi.push(marked);
+    pos.push(x, y, z); nor.push(nx, ny, nz); dist.push(d); seed.push(s); hi.push(marked); tops.push(curTop);
   };
   const contains = (r: Float32Array, p: { x: number; z: number }) => {
     let c = false;
@@ -50,6 +51,7 @@ export function buildCity(area: Area, radius: number, mark?: { x: number; z: num
     const s = (Math.sin(cx * 12.9898 + cz * 78.233) * 43758.5453) % 1;
     const ccw = signed > 0; // counter-clockwise in the (x, z) plane
     const top = b.h, bot = b.base;
+    curTop = top;
     // walls
     for (let i = 0; i < n; i++) {
       const j = (i + 1) % n;
@@ -85,6 +87,7 @@ export function buildCity(area: Area, radius: number, mark?: { x: number; z: num
   g.setAttribute('aDist', new THREE.Float32BufferAttribute(dist, 1));
   g.setAttribute('aSeed', new THREE.Float32BufferAttribute(seed, 1));
   g.setAttribute('aHi', new THREE.Float32BufferAttribute(hi, 1));
+  g.setAttribute('aTop', new THREE.Float32BufferAttribute(tops, 1));
   g.computeBoundingSphere();
 
   const mat = new THREE.MeshLambertNodeMaterial();
@@ -93,16 +96,15 @@ export function buildCity(area: Area, radius: number, mark?: { x: number; z: num
   const edge = mix(float(1), smoothstep(float(radius), float(radius * 0.72), d), rim); // buildings shrink into the haze at the rim
   const grow = max(growAt(d), 0.05).mul(edge).mul(float(1).sub(cityFade.mul(0.92)));
   mat.positionNode = vec3(positionLocal.x, positionLocal.y.mul(grow), positionLocal.z);
-  const wall = mix(color('#ecebe7'), color('#f6f4f0'), sd.abs());
-  const roof = color('#fdfcfa');
-  const base = mix(wall, roof, normalLocal.y.clamp(0, 1));
-  // ambient occlusion at the foot of each wall
-  const ao = mix(float(0.84), float(1), smoothstep(0, 10, positionLocal.y.mul(grow)));
+  // the building's height: its roof is the highest point of its own vertices, carried as aTop
+  const base = facade(positionLocal.y.mul(grow), attribute<'float'>('aTop', 'float').mul(grow), normalLocal, sd);
+  const ao = float(1);
   // a faint accent glow rides the wave front
   const front = exp(ripple.sub(d).div(26).pow(2).negate()).mul(ripple.lessThan(radius * 1.2).select(1, 0));
   // the marked building (Stan HQ) wears a warm tint of the accent
   const tint = mix(base, mix(base, vec3(ACCENT.r, ACCENT.g, ACCENT.b), 0.32), attribute<'float'>('aHi', 'float'));
   mat.colorNode = mix(tint.mul(ao), vec3(ACCENT.r, ACCENT.g, ACCENT.b), front.mul(0.35));
+  mat.emissiveNode = windows(positionLocal.y.mul(grow), normalLocal, sd, float(1));
   const mesh = new THREE.Mesh(g, mat);
   mesh.castShadow = true;
   mesh.receiveShadow = true;

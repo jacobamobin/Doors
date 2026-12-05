@@ -3,7 +3,8 @@
  * Rendered with three.js WebGPURenderer (falls back to WebGL 2 automatically).
  */
 import * as THREE from 'three/webgpu';
-import { float, mix, positionLocal, smoothstep, uniform, vec3, color, time, sin } from 'three/tsl';
+import { float, mix, positionLocal, smoothstep, uniform, vec3, vec4, color, time, sin, pass, mrt, output, emissive } from 'three/tsl';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import type { NodeRef } from '@rooms/core';
 import { useRooms, rooms, type RoomsState } from '@/state/store';
 import { clock } from '@/state/clock';
@@ -12,6 +13,7 @@ import { startDrag } from '@/ui/drag';
 import { loadArea, groundMask } from './area';
 import { buildCity, ripple, cityFade, ACCENT } from './buildings';
 import { LANDMARKS, Skyline, night } from './skyline';
+import { horizon, skyNode, sunDir } from './water';
 import { buildGround, GROUND, scan } from './ground';
 import { Atlas } from './atlas';
 import { PeopleLayer, type PersonSprite } from './people';
@@ -115,10 +117,22 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   let fx = fxForced ? params.get('fx') : backend === 'webgpu' ? 'high' : 'low';
   const lowFx = () => {
     fx = 'low';
+    glow = null;
     sun.shadow.mapSize.set(2048, 2048);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     renderer.setSize(host.clientWidth, host.clientHeight, false);
   };
+  /**
+   * Bloom on the high tier: only what glows (door beams and caps, lit windows, the routes' beads)
+   * goes through it, read from an emissive target, so the paper-white city never smears.
+   */
+  let glow: THREE.RenderPipeline | null = null;
+  if (fx === 'high') {
+    const scenePass = pass(scene, camera);
+    scenePass.setMRT(mrt({ output, emissive }));
+    const lit = scenePass.getTextureNode('emissive');
+    glow = new THREE.RenderPipeline(renderer, scenePass.getTextureNode('output').add(bloom(lit, 0.55, 0.3, 0.2)));
+  }
   if (fx === 'low') lowFx();
   /**
    * Frame-time probe: real frames (requestAnimationFrame to requestAnimationFrame), the last 240 kept
@@ -144,11 +158,16 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   const tod = params.get('tod');
   if (tod === 'dusk' || tod === 'night') {
     night.value = tod === 'night' ? 1 : 0.45;
-    hemi.intensity = tod === 'night' ? 1.3 : 2.3;
-    hemi.color.set(tod === 'night' ? '#b9c2dc' : '#fff1e4');
+    hemi.intensity = tod === 'night' ? 0.42 : 2.3;
+    hemi.color.set(tod === 'night' ? '#8f9cc0' : '#fff1e4');
+    hemi.groundColor.set(tod === 'night' ? '#1c2230' : '#ebe5dc');
     sun.color.set(tod === 'night' ? '#9aa8d6' : '#ffc79e');
-    sun.intensity = tod === 'night' ? 0.2 : 0.75;
+    sun.intensity = tod === 'night' ? 0.18 : 0.75;
   }
+  // the sky: haze at the horizon, a little cooler overhead; the fog is the horizon's colour
+  scene.backgroundNode = skyNode();
+  horizon(night.value as number, (scene.fog as THREE.Fog).color);
+  sunDir.value.copy(sun.position).normalize();
 
   let ground = buildGround(null, EXTENT);
   scene.add(ground);
@@ -251,6 +270,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       const y = positionLocal.y;
       m.colorNode = upcoming ? color('#ffffff') : color(ACCENT);
       m.opacityNode = float(1).sub(y).pow(1.35).mul(upcoming ? 0.95 : 0.72).mul(opacity).add(smoothstep(0.985, 1, y).mul(0));
+      // the door's light blooms (see `glow`): strongest at its foot, fading up the beam
+      m.mrtNode = mrt({ emissive: vec4((upcoming ? color('#ffffff') : color(ACCENT)).mul(float(1).sub(y).pow(2).mul(opacity).mul(0.55)), 1) });
       const beam = new THREE.Mesh(pillarGeo, m);
       beam.scale.set(7, 1, 7);
       beam.renderOrder = 3;
@@ -1550,7 +1571,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     }
     arcs.update(clock.now, project);
     if (netOn) drawHulls();
-    renderer.render(scene, camera);
+    if (glow) glow.render(); else renderer.render(scene, camera);
   }
 
   const api: WorldApi = {

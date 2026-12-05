@@ -3,6 +3,7 @@
 import * as THREE from 'three/webgpu';
 import { atan, color, exp, float, fract, length, mix, positionWorld, smoothstep, texture, uniform, sin, time } from 'three/tsl';
 import { ripple, ACCENT } from './buildings';
+import { waterColor } from './water';
 
 export const GROUND = new THREE.Color('#f4f2ee');
 export const rippleAmt = uniform(1);
@@ -27,9 +28,8 @@ export function buildGround(mask: HTMLCanvasElement | null, extent: number): THR
     const m = texture(tex, uv);
     const water = inside.select(m.r, float(0));
     const park = inside.select(m.g, float(0));
-    const shimmer = sin(p.x.mul(0.05).add(p.y.mul(0.018)).add(time.mul(0.6))).mul(0.006);
     land = mix(land, color('#e6eadd'), park.mul(0.75));
-    land = mix(land, color('#dbe4e8').add(shimmer), water);
+    land = mix(land, waterColor('#dbe4e8'), water);
   }
   // the ripple: a crisp accent ring with a soft trailing glow
   const ring = exp(r.sub(ripple).div(5).pow(2).negate());

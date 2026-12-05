@@ -10,8 +10,10 @@
  * Lines are ribbons with mitred joins, kept a constant width on screen; one draw call per kind.
  */
 import * as THREE from 'three/webgpu';
-import { attribute, float, length, positionLocal, positionWorld, smoothstep, uniform, vec3 } from 'three/tsl';
+import { attribute, color, float, length, positionLocal, positionWorld, smoothstep, uniform, vec3 } from 'three/tsl';
 import { toLocal, type LatLng } from './projection';
+import { waterColor } from './water';
+import { dim } from './light';
 
 type Rect = [number, number, number, number];
 type Ring = number[][];
@@ -163,10 +165,11 @@ export class GtaMap {
     return float(1).sub(inX.mul(inZ).mul(this.seeCore));
   }
 
-  private fill(parent: THREE.Object3D, shapes: THREE.Shape[], colour: string, opacity: THREE.Node, y: number, order: number) {
+  private fill(parent: THREE.Object3D, shapes: THREE.Shape[], colour: string, opacity: THREE.Node, y: number, order: number, wet = false) {
     if (!shapes.length) return;
     const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
     m.color = new THREE.Color(colour);
+    m.colorNode = wet ? waterColor(colour) : dim(color(colour));
     m.opacityNode = opacity;
     const mesh = new THREE.Mesh(new THREE.ShapeGeometry(shapes, 4).rotateX(-Math.PI / 2), m);
     mesh.position.y = lift(y);
@@ -179,7 +182,7 @@ export class GtaMap {
     const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
     const off = attribute('off', 'vec2');
     m.positionNode = positionLocal.add(vec3(off.x, 0, off.y).mul(attribute('w', 'float').mul(this.upp).mul(0.5)));
-    m.colorNode = attribute('color', 'vec3');
+    m.colorNode = dim(attribute('color', 'vec3'));
     m.opacityNode = opacity;
     const mesh = new THREE.Mesh(r.geometry(), m);
     mesh.position.y = lift(y);
@@ -265,13 +268,13 @@ export class GtaMap {
     const away = smoothstep(this.inner.mul(0.85), this.inner, length(positionWorld.xz));
     const coarse = this.coreMask();
     this.fill(this.group, parks, PARK, this.fade.mul(0.7).mul(coarse), 1.5, 0);
-    this.fill(this.group, water, WATER, this.fade.mul(0.96).mul(coarse), 3, 0);
+    this.fill(this.group, water, WATER, this.fade.mul(0.96).mul(coarse), 3, 0, true);
     const hairline = (arr: number[], colour: string, opacity: THREE.Node, y: number) => {
       if (!arr.length) return;
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
       const m = new THREE.LineBasicNodeMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
-      m.color = new THREE.Color(colour);
+      m.colorNode = dim(color(colour));
       m.opacityNode = opacity;
       const l = new THREE.LineSegments(g, m);
       l.position.y = lift(y);
@@ -309,7 +312,7 @@ export class GtaMap {
     if (core.water.length) {
       const lake = shape(core.water[0]);
       for (const h of core.water.slice(1)) lake.holes.push(new THREE.Path(dec(h).map((p) => new THREE.Vector2(p.x, -p.z))));
-      this.fill(this.coreGroup, [lake], WATER, show.mul(0.96), 3, 0);
+      this.fill(this.coreGroup, [lake], WATER, show.mul(0.96), 3, 0, true);
       const edge = new Ribbons();
       for (const r of core.water) edge.line(dec(r), SHORE, 1);
       this.ribbon(this.coreGroup, edge, show.mul(0.55), 3.4, 1);
