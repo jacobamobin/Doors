@@ -34,3 +34,6 @@ export * from './companies';
 export * from './companydb';
 export * from './niche';
 export * from './poidb';
+export * from './passrule';
+export * from './streetpass';
+export * from './chatstreetpass';
