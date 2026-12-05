@@ -4,7 +4,7 @@ import { extract } from './llm';
 import { listEventPosts, type PostsBy } from './socialdb';
 import type { EventPost } from './blocks';
 import { upsertPlace, upsertPerson, addEdge, normEventUrl } from './db';
-import { areaOf, isHackathon, type CityHost, type LumaListing } from './city';
+import { areaOf, isHackathon, isTicketSku, type CityHost, type LumaListing } from './city';
 import { isAllDay } from './cityq';
 import { POST_PRESENCE } from './social';
 
@@ -95,6 +95,7 @@ export async function listCityEvents(o: { from?: string; to?: string; q?: string
     // An event that is on right now still counts as coming up: it is listed until it ends (all-day and hackathon listings without an end run a day / two days).
     const st = new Date(r.starts_at!).toISOString(), en = r.ends_at ? new Date(r.ends_at).toISOString() : null;
     const end = en ? Date.parse(en) : t + (isAllDay(st, en) ? 24 : r.kind === 'hackathon' ? 48 : 4) * 3600_000;
+    if (isTicketSku(r.name)) return false;
     if (box && r.lat != null && r.lng != null && (r.lng < box.w || r.lng > box.e || r.lat < box.s || r.lat > box.n)) return false;
     if (cats.length && !cats.some((c) => (r.tags ?? []).includes(c) || (c === 'hackathon' && isHackathon(r.name, r.source)))) return false;
     return t <= to && (t >= from || end >= from) && (!q || r.name.toLowerCase().includes(q) || (r.place_name ?? '').toLowerCase().includes(q) || (r.hosts ?? []).some((h) => h.name.toLowerCase().includes(q)));

@@ -45,6 +45,8 @@ export interface Step { tool: string; label: string; nodes: NodeRef[] }
 export interface DoorRowOut extends DoorRow { person: Person; viaPerson: Person | null }
 export interface DoorResponse {
   target: NodeRef;
+  /** The door's name when the target is not on the map (a company from the companies layer). */
+  name?: string;
   known: DoorRowOut[];
   oneHop: DoorRowOut[];
   outside: DoorRowOut[];

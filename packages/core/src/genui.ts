@@ -114,12 +114,14 @@ export function sanitizeBlocks<T>(answer: T, g?: Graph): T {
 // ---------------------------------------------------------------- deterministic helpers for the code fast paths
 
 /** Door answers: known / one hop / outside counts, shown as a slim strip on the door card. */
-export function doorStats(door: Pick<DoorResponse, 'known' | 'oneHop' | 'outside'>): Block {
-  return { type: 'stats', title: null, items: [
+export function doorStats(door: Pick<DoorResponse, 'known' | 'oneHop' | 'outside'>): Block | null {
+  // zero tiers are left out; with only one tier left the strip would just repeat the card, so none
+  const items = [
     { label: 'You know', value: door.known.length, caption: 'a tie here' },
     { label: 'One hop', value: door.oneHop.length, caption: 'a friend can introduce' },
     { label: 'Outside', value: door.outside.length, caption: 'public role here' },
-  ] };
+  ].filter((i) => i.value > 0);
+  return items.length >= 2 ? { type: 'stats', title: null, items } : null;
 }
 
 /** StreetPass list answers: how many passes were hung out / talked / brief (none for a single pass or a follow-up draft). */

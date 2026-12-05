@@ -8,7 +8,8 @@ import { world } from '@/world/instance';
 import { Avatar, SourceLink } from '@/ui/Avatar';
 import { grabbable } from '@/ui/drag';
 import { MessagePreview } from './MessagePreview';
-import type { Draft } from './draft';
+import { pickChannel, type Draft } from './draft';
+import { prefetchDraft } from '@/state/api';
 import { LinkIcons, metaLine } from '@/ui/PersonMeta';
 
 const fmt = (iso: string | null, o: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', year: 'numeric' }) => (iso ? new Date(iso).toLocaleDateString('en-CA', o) : '');
@@ -160,6 +161,14 @@ export function IntroCard({ personId, why, history, path, draft: given }: { pers
   const [draft, setDraft] = useState(false);
   const h = useMemo(() => history ?? (g ? sharedHistory(g, g.meId, personId) : null), [history, g, personId]);
   const steps = useMemo(() => (path !== undefined ? path : g && ix && h && !h.events.length ? pathBetween(g, ix, g.meId, personId, 3) : null), [path, g, ix, h, personId]);
+  // the intro draft takes the server a few seconds: start it as the card appears, so the button opens it at once
+  const sessionId = useRooms((s) => s.sessionId);
+  const bridgeId = !given && steps && steps.length > 1 ? steps[0].personId : null;
+  useEffect(() => {
+    const b = bridgeId ? g?.people[bridgeId] : null;
+    if (!b || !sessionId) return;
+    prefetchDraft({ sessionId, toId: b.id, aboutId: personId, target: P(personId), mode: 'in', channel: pickChannel(b, 'in') });
+  }, [bridgeId, sessionId, personId, g]);
   const p = g?.people[personId];
   if (!g || !ix || !p || !h) return null;
   const nm = first(p.name);
@@ -182,7 +191,7 @@ export function IntroCard({ personId, why, history, path, draft: given }: { pers
           {h.lastSeen && (
             <div className="ifact"><span>Last together</span><b>{h.lastSeen.name}</b>{fmt(h.lastSeen.startsAt, { month: 'short', year: 'numeric' }) && <em>{fmt(h.lastSeen.startsAt, { month: 'short', year: 'numeric' })}{h.lastSeen.placeName && h.lastSeen.placeName.length <= 22 && !/[&/@]|\b(and|at|x|corner of)\b|\b(st|ave|rd|blvd)\b.*\b(st|ave|rd|blvd)\b/i.test(h.lastSeen.placeName) ? ` · ${h.lastSeen.placeName}` : ''}</em>}</div>
           )}
-          <div className="ifact"><span>Together</span><b>{h.events.length} event{h.events.length === 1 ? '' : 's'}</b>{h.totalLabel ? <em>{h.totalLabel}</em> : null}</div>
+          <div className="ifact"><span>Together</span><b>{h.events.length} event{h.events.length === 1 ? '' : 's'}</b></div>
         </div>
       )}
       {!draft && (h.events.length > 0 || h.projects.length > 0) && (

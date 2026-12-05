@@ -38,7 +38,8 @@ describe('composable block schema', () => {
   });
   test('doorStats counts the three tiers', () => {
     const b = doorStats({ known: [{}] as never, oneHop: [{}, {}] as never, outside: [] });
-    expect(b.type === 'stats' && b.items.map((i) => i.value)).toEqual([1, 2, 0]);
+    expect(b?.type === 'stats' && b.items.map((i) => i.value)).toEqual([1, 2]); // zero tiers are left out
+    expect(doorStats({ known: [{}, {}] as never, oneHop: [], outside: [] })).toBeNull(); // one tier: no strip
   });
 });
 

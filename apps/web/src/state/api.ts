@@ -199,8 +199,23 @@ export function chatStream(sessionId: string, text: string, chips: NodeRef[], h:
   return () => ac.abort();
 }
 
-export async function fetchDraft(body: { sessionId: string; toId: string; aboutId?: string | null; target: NodeRef; mode?: 'in' | 'hired'; channel?: Channel }): Promise<Draft> {
-  return json(await post('/api/draft', body));
+type DraftReq = { sessionId: string; toId: string; aboutId?: string | null; target: NodeRef; mode?: 'in' | 'hired'; channel?: Channel };
+/** Drafts asked for (or prefetched) this page load, by request: a card can start one before its button is pressed. */
+const drafts = new Map<string, Promise<Draft>>();
+export function fetchDraft(body: DraftReq): Promise<Draft> {
+  const key = JSON.stringify([body.sessionId, body.toId, body.aboutId ?? null, body.target.kind, body.target.id, body.mode ?? null, body.channel ?? null]);
+  let p = drafts.get(key);
+  if (!p) {
+    p = post('/api/draft', body).then((r) => json<Draft>(r));
+    drafts.set(key, p);
+    p.catch(() => drafts.delete(key));
+  }
+  return p;
+}
+/** Starts a draft early so opening it later is instant (failures are forgotten and retried on open). */
+export function prefetchDraft(body: DraftReq): void {
+  if (isFixture()) return;
+  fetchDraft(body).catch(() => {});
 }
 
 /** Asks the server about a door; for a place this also queues research into who runs it. */
