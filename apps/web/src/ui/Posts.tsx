@@ -137,13 +137,24 @@ export function Lightbox() {
   const { posts, i, close, step, cover } = useLightbox();
   const post = i >= 0 ? posts[i] : null;
   const last = useRef<Post | null>(null);
+  const body = useRef<HTMLDivElement>(null);
   if (post) last.current = post;
+  const open = !!post;
+  // the keys only reach this page while it has focus: hold it on the dialog, and take it back from
+  // an embed's frame once a click inside it (play, mute) has landed
+  useEffect(() => {
+    if (!open) return;
+    body.current?.focus({ preventScroll: true });
+    const back = () => setTimeout(() => { if (document.activeElement instanceof HTMLIFrameElement) body.current?.focus({ preventScroll: true }); }, 0);
+    window.addEventListener('blur', back);
+    return () => window.removeEventListener('blur', back);
+  }, [open]);
   useEffect(() => {
     if (!post) return;
     const k = (e: KeyboardEvent) => {
       if (e.key === 'Escape') { e.stopPropagation(); close(); }
-      else if (e.key === 'ArrowRight') step(1);
-      else if (e.key === 'ArrowLeft') step(-1);
+      else if (e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); step(1); }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); step(-1); }
     };
     window.addEventListener('keydown', k, true);
     return () => window.removeEventListener('keydown', k, true);
@@ -152,7 +163,7 @@ export function Lightbox() {
   return (
     <div className={`lightbox ${post ? 'on' : ''}`} onPointerDown={(e) => { if (e.target === e.currentTarget) close(); }} aria-hidden={!post}>
       {p && (
-        <div className="lb-body" role="dialog" aria-label="Post">
+        <div className="lb-body" role="dialog" aria-label="Post" tabIndex={-1} ref={body}>
           {post && <Embed post={p} cover={cover} />}
           <div className="lb-bar">
             <span className="lb-who"><PlatformIcon p={p.platform} />{p.author ?? NAME[p.platform]}</span>

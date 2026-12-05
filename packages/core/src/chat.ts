@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { buildDoorResponse, bestSource, inGraph, type Answer, type Block, type Step } from './blocks';
 import { sql } from './sql';
 import { loadGraph, projectsOf, HERE_NOW } from './db';
+import { eventDetails, hackathonsOfPerson, techUsers, topJudges } from './hackq';
 import { parseCityQuestion, torontoDate, torontoDateTime } from './cityq';
 import { findEventsByWords, listAttendees, listCityEvents, listPosts } from './citydb';
 import { draftMessage, draftFacts, momentsBetween, pickChannel, type Channel, type Draft } from './draft';
@@ -126,6 +127,10 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
     emit('answer', answer); emit('done', {}); return;
   }
 
+  // Hackathon facts from the deep Devpost data (winners, projects, sponsors, tech, judges): no model.
+  const hq = await hackFast(text, g, step).catch(() => null);
+  if (hq) { emit('answer', hq); emit('done', {}); return; }
+
   // "Who is at X?" / "Who else is registered for X?": the stored attendee list (hosts, judges, project teams, public guests), no model.
   const atQ = /\bwho(?:'s| is| are| else is| else are)?\s+(?:else\s+)?(?:registered|going|attending|at|coming|signed up|joining)(?:\s+(?:for|to|at))?\s+(.+?)\s*[?.!]*$/i.exec(text);
   if (atQ && !/\b(?:meet|know|connect)\b/i.test(text)) {
@@ -222,7 +227,12 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
     { role: 'system', content: systemPrompt(g, a.chips) },
     { role: 'user', content: text || (a.chips.length === 2 ? 'How do these two connect?' : 'Tell me about this.') },
   ];
-  const model = process.env.OPENROUTER_MODEL ?? 'anthropic/claude-sonnet-5.5';
+  // A fast model answers; Sonnet is the automatic fallback (and the whole chat's model once the fast one returns a bad step).
+  const fallback = process.env.OPENROUTER_MODEL ?? 'anthropic/claude-sonnet-5.5';
+  let model = process.env.OPENROUTER_CHAT_MODEL ?? 'anthropic/claude-haiku-5.5';
+  const sort = process.env.OPENROUTER_CHAT_SORT;
+  const known = new Set(TOOLS.map((t) => (t as { function: { name: string } }).function.name));
+  const badStep = (m: OpenAI.Chat.ChatCompletionMessage | undefined) => !m || (!m.tool_calls?.length && !(m.content ?? '').trim()) || !!m.tool_calls?.some((tc) => tc.type !== 'function' || !known.has(tc.function.name) || (() => { try { JSON.parse(tc.function.arguments || '{}'); return false; } catch { return true; } })());
   let final: unknown = null;
 
   const started = Date.now();
@@ -230,11 +240,13 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
     if (a.signal?.aborted) return;
     // After the deadline the model must answer with what it has.
     const last = i === MAX_STEPS - 1 || Date.now() - started > CHAT_DEADLINE_MS * 0.6;
-    const res = (await frontier().chat.completions.create({
-      model, messages, tools: TOOLS, temperature: 0.2, max_tokens: 2500, reasoning: { effort: 'low' },
+    const call = async (mdl: string) => (await frontier().chat.completions.create({
+      model: mdl, messages, tools: TOOLS, temperature: 0.2, max_tokens: 2500, reasoning: mdl === fallback ? { effort: 'low' } : { effort: process.env.OPENROUTER_CHAT_REASONING ?? 'none' }, ...(sort && mdl !== fallback ? { provider: { sort } } : {}),
       tool_choice: last ? { type: 'function', function: { name: 'answer' } } : 'auto',
     } as never, { signal: AbortSignal.any([...(a.signal ? [a.signal] : []), AbortSignal.timeout(Math.max(3000, CHAT_DEADLINE_MS - (Date.now() - started)))]) })) as OpenAI.Chat.ChatCompletion;
-    const msg = res.choices[0]?.message;
+    let msg: OpenAI.Chat.ChatCompletionMessage | undefined;
+    try { msg = (await call(model)).choices[0]?.message; } catch (e) { if (a.signal?.aborted || model === fallback) throw e; msg = undefined; }
+    if (badStep(msg) && model !== fallback) { model = fallback; msg = (await call(model)).choices[0]?.message; }
     if (!msg) break;
     messages.push(msg);
     if (!msg.tool_calls?.length) { final = { blocks: [{ type: 'text', text: msg.content ?? '' }], followUps: [] }; break; }
@@ -485,4 +497,67 @@ export async function performConfirm(sessionId: string, action: string, payload:
     return { ok: true, queued: hits.length, finished, pages: hits.map((h) => ({ url: h.url, title: h.title })) };
   }
   return { ok: false, error: 'unknown action' };
+}
+
+
+const STOP = new Set(['the', 'a', 'an', 'this', 'that', 'event', 'hackathon', 'there', 'at', 'in', 'for', 'of']);
+async function hackFast(text: string, g: Graph, step: (s: { tool: string; label: string; nodes: NodeRef[] }) => void): Promise<Answer | null> {
+  const t = text.trim();
+  const evOf = async (phrase: string) => {
+    const words = phrase.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w && !STOP.has(w));
+    if (!words.length) return null;
+    const inG = Object.values(g.events).find((e) => words.every((w) => e.name.toLowerCase().includes(w)));
+    return inG ? { id: inG.id, name: inG.name } : (await findEventsByWords(words, 1).catch(() => []))[0] ?? null;
+  };
+  const when = (d: { event: { startsAt: string | null; endsAt: string | null } }) => torontoDateTime(d.event.startsAt, d.event.endsAt) ?? '';
+  const text1 = (s: string, followUps: string[] = []): Answer => ({ blocks: [{ type: 'text', text: s }], followUps });
+  let m = /\bwho won\s+(.+?)\s*[?.!]*$/i.exec(t);
+  if (m) {
+    const ev = await evOf(m[1]); const d = ev ? await eventDetails(ev.id, { projectLimit: 1 }) : null;
+    if (!ev || !d) return null;
+    step({ tool: 'hackathon_winners', label: `Looking up the winners of ${ev.name}`, nodes: [] });
+    if (!d.winners.length) return text1(`I have no published winners for ${ev.name} (${when(d)}).`, [`Who sponsored ${ev.name}?`]);
+    const byPrize = new Map<string, string[]>(); for (const w of d.winners) (byPrize.get(w.prize) ?? byPrize.set(w.prize, []).get(w.prize)!).push(w.name);
+    const lines = [...byPrize].slice(0, 12).map(([p, n]) => `${p}: ${n.join(', ')}`);
+    return text1(`${ev.name} (${when(d)}), ${d.stats.projects} projects. Winners: ${lines.join('; ')}.`, [`What did people build at ${ev.name}?`, `Who sponsored ${ev.name}?`]);
+  }
+  m = /\bwhat did (?:people|everyone|folks|teams?|hackers?) (?:build|make|submit|ship)(?: at| for| in)?\s+(.+?)\s*[?.!]*$/i.exec(t);
+  if (m) {
+    const ev = await evOf(m[1]); const d = ev ? await eventDetails(ev.id, { projectLimit: 8 }) : null;
+    if (!ev || !d || !d.projects.length) return null;
+    step({ tool: 'hackathon_projects', label: `Looking at what was built at ${ev.name}`, nodes: [] });
+    const lines = d.projects.map((p) => `${p.name}${p.tagline ? `: ${p.tagline.replace(/[.!]+$/, '')}` : ''}${p.prizes.length ? ` (won ${p.prizes[0]})` : ''}${p.builtWith.length ? ` [${p.builtWith.slice(0, 4).join(', ')}]` : ''}`);
+    return text1(`${d.stats.projects} projects at ${ev.name}. Winners first: ${lines.join(' | ')}.`, [`Who won ${ev.name}?`, `Who sponsored ${ev.name}?`]);
+  }
+  m = /\b(?:who (?:sponsored|sponsors|were the sponsors of|are the sponsors of)|sponsors (?:of|for|at))\s+(.+?)\s*[?.!]*$/i.exec(t);
+  if (m) {
+    const ev = await evOf(m[1]); const d = ev ? await eventDetails(ev.id, { projectLimit: 1 }) : null;
+    if (!ev || !d || !d.sponsors.length) return null;
+    step({ tool: 'hackathon_sponsors', label: `Looking up the sponsors of ${ev.name}`, nodes: [] });
+    const tiers = new Map<string, string[]>(); for (const s of d.sponsors) (tiers.get(s.tier ?? 'Sponsors') ?? tiers.set(s.tier ?? 'Sponsors', []).get(s.tier ?? 'Sponsors')!).push(s.name);
+    return text1(`${ev.name} had ${d.sponsors.length} sponsors. ${[...tiers].map(([k, v]) => `${k}: ${v.join(', ')}`).join('. ')}.`, [`Who won ${ev.name}?`]);
+  }
+  m = /\bwhich hackathons (?:has|did|have)\s+(.+?)\s+(?:been to|attended|gone to|done|joined|competed in|entered)\s*[?.!]*$/i.exec(t);
+  if (m) {
+    const who = /^(?:i|me)$/i.test(m[1]) ? g.people[g.meId]?.name ?? '' : m[1];
+    const inG = Object.values(g.people).find((x) => x.name.toLowerCase() === who.toLowerCase());
+    const r = who ? await hackathonsOfPerson(who, inG?.id) : null;
+    if (!r || !r.events.length) return null;
+    step({ tool: 'person_hackathons', label: `Looking up ${r.person}'s hackathons`, nodes: [] });
+    return text1(`${r.person} has ${r.events.length} hackathon${r.events.length === 1 ? '' : 's'} on record: ${r.events.slice(0, 15).map((e) => `${e.name}${e.startsAt ? ` (${torontoDate(e.startsAt)?.slice(0, 7)})` : ''}, ${e.how}`).join('; ')}.`, [`How could I meet ${r.person}?`]);
+  }
+  m = /\bwho (?:has|have|had)\s+(?:used|built with|worked with|shipped with)\s+(.+?)\s+(?:at|in|for)\s+(?:toronto |gta |city )?hackathons?\s*[?.!]*$/i.exec(t);
+  if (m) {
+    const r = await techUsers(m[1]);
+    if (!r.projects) return text1(`I found no Toronto hackathon projects built with ${m[1]}.`);
+    step({ tool: 'tech_search', label: `Searching hackathon projects built with ${m[1]}`, nodes: [] });
+    return text1(`${r.projects} Toronto hackathon projects list ${m[1]}. Most active: ${r.people.map((p) => `${p.name} (${p.projects[0]})`).join('; ')}.`, [`Who judges the most Toronto hackathons?`]);
+  }
+  if (/\bwho judges the most\b/i.test(t)) {
+    const r = await topJudges();
+    if (!r.length) return null;
+    step({ tool: 'top_judges', label: 'Counting judges across Toronto hackathons', nodes: [] });
+    return text1(`Judges on the most Toronto hackathons: ${r.map((j) => `${j.name}${j.title ? ` (${j.title})` : ''}, ${j.hackathons}`).join('; ')}.`, ['Who won Hack the Valley X?']);
+  }
+  return null;
 }

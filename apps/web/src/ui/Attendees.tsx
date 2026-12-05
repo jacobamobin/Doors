@@ -37,7 +37,9 @@ export function AttendeesSection({ eventId, attendeeCount = null }: { eventId: s
   const registered = first?.registeredCount ?? attendeeCount;
   if (failed || (!first && registered == null)) return null;
   const total = first?.total ?? 0;
-  const head = [registered != null ? `${registered.toLocaleString('en-CA')} registered` : null, total > 0 ? `${total.toLocaleString('en-CA')} we can name` : null].filter(Boolean).join(' · ');
+  // a registered count below the names we found is stale: never show a total smaller than the named count
+  const reg = registered != null && registered >= total ? registered : null;
+  const head = [reg != null ? `${reg.toLocaleString('en-CA')} registered` : null, total > 0 ? `${total.toLocaleString('en-CA')} we can name` : null].filter(Boolean).join(' · ');
   return (
     <div className="att">
       <div className="sect">{head || 'Who was there'}</div>
