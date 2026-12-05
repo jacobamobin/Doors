@@ -20,6 +20,7 @@ const mins = (until: number) => Math.max(1, Math.floor((until - Date.now()) / 60
 
 // Long jobs, each repeated until its output says nothing is left.
 const jobs: { name: string; args: () => string[]; done: (o: string) => boolean; once?: boolean }[] = [
+  { name: 'people-posts', args: () => ['--set=priority', '--limit=1500'], done: (o) => / 0 people with a handle to search|cap reached|share of the cap/.test(o) },
   { name: 'profiles-harvest', args: () => ['--source=devpost', '--limit=30000'], done: (o) => / 0 devpost profiles to read/.test(o) },
   { name: 'profiles-harvest', args: () => ['--source=github', '--limit=30000'], done: (o) => / 0 github profiles to read/.test(o) },
   { name: 'posts-enrich', args: () => ['--relink', '--limit=0'], done: () => true },
