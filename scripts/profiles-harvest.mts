@@ -13,13 +13,13 @@ const deadline = Date.now() + minutes * 60_000;
 const db = sql();
 const log = (...a: unknown[]) => console.log(new Date().toISOString().slice(11, 19), ...a);
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-const STAN = ['https://luma.com/hackaistan', 'https://soon-hackathon.devpost.com/', 'https://soon-hackathon-f26.devpost.com/', 'https://hackai-to.devpost.com/', 'https://hackai-toronto.devpost.com', 'https://hackai-toronto.devpost.com/'];
+const STAN = ['https://luma.com/hackaistan', 'https://soon-hackathon.devpost.com', 'https://soon-hackathon-f26.devpost.com', 'https://hackai-to.devpost.com', 'https://hackai-toronto.devpost.com'];
 
 const field = source === 'devpost' ? 'devpost' : 'github';
 const rows = await db<{ id: string; u: string }[]>`
   with jacob as (select distinct i.node_id as id from session_items i join sessions s on s.id = i.session_id join people p on p.id = s.person_id
       where lower(p.devpost) = 'jacobamobin' and not s.test and i.kind = 'person'),
-    stan as (select distinct e.src_id as id from edges e join events ev on ev.id = e.dst_id where ev.url = any(${STAN}) and e.src_kind = 'person' and not e.hidden),
+    stan as (select distinct e.src_id as id from edges e join events ev on ev.id = e.dst_id where rtrim(ev.url, '/') = any(${STAN}) and e.src_kind = 'person' and not e.hidden),
     n as (select src_id as id, count(*) as k from edges where src_kind = 'person' and dst_kind = 'event' and not hidden group by src_id)
   select p.id, ${db.unsafe(field)} as u from people p left join n on n.id = p.id
   where not p.hidden and ${db.unsafe(field)} is not null and not (p.profiles_read ? ${source})
@@ -53,23 +53,22 @@ async function one(r: { id: string; u: string }) {
   read++;
   if (facts) {
     const src = url.replace(/^https:\/\//, '');
-    for (const l of facts.links) {
-      // A person's own page linking back to the same profile adds nothing.
-      if ((l.platform === 'devpost' && source === 'devpost') || (l.platform === 'github' && source === 'github' && l.handle === r.u.toLowerCase())) continue;
-      const ins = await db`insert into person_links (person_id, platform, handle, url, source) values (${r.id}, ${l.platform}, ${l.handle}, ${l.url}, ${src}) on conflict do nothing returning 1`;
-      if (ins.length) { links++; counts[l.platform] = (counts[l.platform] ?? 0) + 1; }
+    // A person's own page linking back to the same profile adds nothing. One multi-row insert per person.
+    const keep = facts.links.filter((l) => !((l.platform === 'devpost' && source === 'devpost') || (l.platform === 'github' && source === 'github' && l.handle === r.u.toLowerCase())));
+    if (keep.length) {
+      const ins = await db<{ platform: string }[]>`insert into person_links ${db(keep.map((l) => ({ person_id: r.id, platform: l.platform, handle: l.handle, url: l.url, source: src })))} on conflict do nothing returning platform`;
+      for (const x of ins) { links++; counts[x.platform] = (counts[x.platform] ?? 0) + 1; }
     }
     const pick = (p: string) => facts.links.find((l) => l.platform === p)?.handle ?? null;
     const site = facts.links.find((l) => l.platform === 'site')?.url ?? null;
     await db`update people set location = coalesce(location, ${facts.location}), bio = coalesce(bio, ${facts.bio}),
       skills = case when cardinality(skills) = 0 then ${facts.skills} else skills end, linkedin = coalesce(linkedin, ${pick('linkedin')}),
       x = coalesce(x, ${pick('x')}), instagram = coalesce(instagram, ${pick('instagram')}), site = coalesce(site, ${site}),
-      company = coalesce(company, ${source === 'github' ? facts.company : null}) where id = ${r.id}`;
+      company = coalesce(company, ${source === 'github' ? facts.company : null}), profiles_read = profiles_read || ${db.json({ [source]: new Date().toISOString() })} where id = ${r.id}`;
     // A GitHub username found on Devpost fills the field unless another person already holds it.
     const gh = pick('github');
     if (gh && source === 'devpost') await db`update people set github = ${gh} where id = ${r.id} and github is null and not exists (select 1 from people o where lower(o.github) = ${gh})`.catch(() => undefined);
-  }
-  await db`update people set profiles_read = profiles_read || ${db.json({ [source]: new Date().toISOString() })} where id = ${r.id}`;
+  } else await db`update people set profiles_read = profiles_read || ${db.json({ [source]: new Date().toISOString() })} where id = ${r.id}`;
   if (read % 100 === 0) log(`read ${read}, links ${links}`, JSON.stringify(counts));
 }
 await Promise.all(rows.map((r) => pool.run(() => one(r))));
