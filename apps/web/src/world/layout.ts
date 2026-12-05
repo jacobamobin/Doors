@@ -13,6 +13,19 @@ export interface Spot {
   far: number | null;
 }
 
+/**
+ * The city view (the Toronto layer): the whole city opens out instead of folding onto a ring round
+ * you. Beyond the near zone distance grows as a gentle power of the true distance, so downtown keeps
+ * its shape and Mississauga, Markham and Scarborough stand where they are, a little drawn in. Past
+ * CITY_REACH a venue is outside the visible city (an edge chip, for city events).
+ */
+export const CITY_REACH = 26000;
+const CITY_POW = 0.42;
+let cityView = false;
+export function setCityView(on: boolean) { cityView = on; }
+export function isCityView() { return cityView; }
+const cityR = (d: number) => NEAR * Math.pow(d / NEAR, CITY_POW);
+
 /** Events beyond the horizon sit on a ring at their true bearing, labelled with the real distance. */
 export function placeLatLng(origin: LatLng, p: LatLng): Spot {
   const l = toLocal(origin, p);
@@ -20,9 +33,13 @@ export function placeLatLng(origin: LatLng, p: LatLng): Spot {
   if (d <= NEAR) return { x: l.x, z: l.z, far: null };
   // beyond the near zone distance is compressed (log), so a hackathon in Waterloo or California
   // still stands in frame at its true bearing; the label carries the real distance
-  const r = NEAR + 110 * Math.log10(d / NEAR);
+  const r = cityView
+    ? d <= CITY_REACH ? cityR(d) : cityR(CITY_REACH) + 110 * Math.log10(d / CITY_REACH)
+    : NEAR + 110 * Math.log10(d / NEAR);
   return { x: (l.x / d) * r, z: (l.z / d) * r, far: d > HORIZON ? distanceM(origin, p) : null };
 }
+/** How far the city view's map reaches, in world units. */
+export const cityRadius = () => cityR(CITY_REACH);
 
 /** Event spots; several events at one venue fan round it so their pillars do not overlap. Events
  * with no known venue are returned in `homeless`, for the caller to seat on its own stable arc. */

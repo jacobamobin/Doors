@@ -4,9 +4,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
 import { confirmAction, isFixture } from '@/state/api';
-import { kindOf, useCity, type CityEvent } from '@/state/city';
+import { kindOf, urlKey, useCity, type CityEvent } from '@/state/city';
 import { world } from '@/world/instance';
-import { PostsSection } from './Posts';
+import { CoverHero, PostsSection } from './Posts';
+import { AttendeesSection } from './Attendees';
 
 const KIND: Record<string, string> = { hackathon: 'Hackathon', meetup: 'Meetup', workshop: 'Workshop', other: 'Event' };
 
@@ -22,31 +23,54 @@ export function fmtWhen(e: Pick<CityEvent, 'startsAt' | 'endsAt'>) {
   return sameDay ? `${day} · ${t} to ${en.toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit' })}` : `${day} to ${en.toLocaleDateString('en-CA', { month: 'short', day: 'numeric' })}`;
 }
 
-function AddButton({ e }: { e: CityEvent }) {
+/** Is this city event one of the rooms in your graph yet? */
+function useInGraph(e: CityEvent | null) {
+  return useRooms((s) => {
+    if (!s.graph || !e) return false;
+    const k = urlKey(e.url);
+    return Object.values(s.graph.events).some((g) => !!g.url && urlKey(g.url) === k);
+  });
+}
+
+function AddButton({ e, inGraph }: { e: CityEvent; inGraph: boolean }) {
   const sessionId = useRooms((s) => s.sessionId);
-  const [state, setState] = useState<'idle' | 'busy' | 'done' | 'failed'>('idle');
+  const added = useCity((s) => !!s.added[urlKey(e.url)]);
+  const markAdded = useCity((s) => s.markAdded);
+  const [state, setState] = useState<'idle' | 'busy' | 'failed'>('idle');
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => { setState('idle'); setErr(null); }, [e.id]);
   const run = async () => {
     setState('busy');
     try {
       const r = !isFixture() && sessionId ? await confirmAction(sessionId, 'add_event', { url: e.url }) : { ok: true };
-      setState(r.ok ? 'done' : 'failed');
-      if (!r.ok) setErr(r.error ?? 'That event could not be added.');
+      if (r.ok) { markAdded(e.url); setState('idle'); }
+      else { setState('failed'); setErr(r.error ?? 'That event could not be added.'); }
     } catch {
       setState('failed');
       setErr('That event could not be added.');
     }
   };
   if (e.mine) return null;
+  if (added || inGraph) return <button className="btn on-map" disabled aria-disabled><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden><path d="m2.5 6.2 2.3 2.3 4.7-5" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>On your map</button>;
   return (
     <>
-      {state === 'done'
-        ? <span className="yes">Added. It will rise as a room once its page is read.</span>
-        : <button className="btn" disabled={state === 'busy'} onClick={run}>{state === 'busy' ? <><i className="spin" />Adding</> : state === 'failed' ? 'Try again' : 'Add to my map'}</button>}
+      <button className="btn" disabled={state === 'busy'} onClick={run}>{state === 'busy' ? <><i className="spin" />Adding</> : state === 'failed' ? 'Try again' : 'Add to my map'}</button>
       {state === 'failed' && err && <div className="err" style={{ flexBasis: '100%' }}>{err}</div>}
     </>
   );
+}
+
+/** "Who can get me in?" asks about a room in your graph: until this event is one, it waits. */
+function WhoButton({ e, inGraph, onAsk }: { e: CityEvent; inGraph: boolean; onAsk: () => void }) {
+  const added = useCity((s) => !!s.added[urlKey(e.url)]);
+  if (inGraph || e.mine) return <button className="btn accent" onClick={onAsk}>Who can get me in?</button>;
+  if (added) return <button className="btn accent" disabled aria-disabled><i className="spin" />Reading this event…</button>;
+  return <button className="btn accent" disabled aria-disabled title="Add it to your map first, then ask who can get you in">Who can get me in?</button>;
+}
+
+function WhoHint({ e }: { e: CityEvent }) {
+  const added = useCity((s) => !!s.added[urlKey(e.url)]);
+  return <div className="cc-hint">{added ? 'Reading the event page and its guests. Its room rises in a moment.' : 'Add it to your map to see who can get you in.'}</div>;
 }
 
 export function CityCard() {
@@ -57,6 +81,7 @@ export function CityCard() {
   const last = useRef<CityEvent | null>(null);
   if (open) last.current = open;
   const e = open ?? last.current;
+  const inGraphNow = useInGraph(e);
   // a room's card replaces this one
   useEffect(() => { if (selected && useCity.getState().open) openEvent(null); }, [selected, openEvent]);
   useEffect(() => {
@@ -69,11 +94,13 @@ export function CityCard() {
   const others = useCity.getState().events.filter((o) => o.id !== e.id && o.placeName && o.placeName === e.placeName && o.lat === e.lat && o.lng === e.lng);
   const upcoming = Date.parse(e.endsAt ?? e.startsAt) + (e.endsAt ? 0 : 864e5) >= Date.now();
   const site = e.source === 'luma' ? 'Luma' : 'Devpost';
+  const inGraph = inGraphNow;
   return (
     <div className={`conn-card city-card glass glass-strong card below ${open ? '' : 'off'}`} key={e.id}>
       <button className="x" aria-label="Close" onClick={() => openEvent(null)}>
         <svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
       </button>
+      <CoverHero src={e.coverUrl} />
       <div className="kicker">{KIND[kindOf(e)]} · {upcoming ? 'Coming up' : 'Past'}{e.mine ? ' · You were there' : ''}</div>
       <div className="title">{e.name}</div>
       <div className="sub">{fmtWhen(e)}</div>
@@ -84,11 +111,13 @@ export function CityCard() {
       </div>
       {e.tags.length > 0 && <div className="cc-tags">{e.tags.slice(0, 6).map((t) => <span key={t} className="tag">{t}</span>)}</div>}
       <div className="cc-acts">
-        <button className="btn accent" onClick={() => { openEvent(null); ask(`Who can get me into ${e.name}?`); }}>Who can get me in?</button>
-        <AddButton e={e} />
+        <WhoButton e={e} inGraph={inGraph} onAsk={() => { openEvent(null); ask(`Who can get me into ${e.name}?`); }} />
+        <AddButton e={e} inGraph={inGraph} />
         <a className="hchip" href={e.url} target="_blank" rel="noreferrer">Open on {site}<span className="ext">↗</span></a>
+        {!inGraph && !e.mine && <WhoHint e={e} />}
       </div>
-      <PostsSection eventId={e.id} count={e.postCount} />
+      <AttendeesSection eventId={e.id} attendeeCount={e.attendeeCount} />
+      <PostsSection eventId={e.id} count={e.postCount} cover={e.coverUrl ?? null} />
       {others.length > 0 && (
         <>
           <div className="sect">Also at this venue · {others.length}</div>

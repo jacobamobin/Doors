@@ -12,11 +12,12 @@ export function PostsBlock({ block }: { block: object }) {
   const g = useRooms((s) => s.graph);
   const posts = Array.isArray(b.posts) ? b.posts.filter((p) => p && typeof p.url === 'string') : [];
   const name = b.eventName ?? (b.eventId ? g?.events[b.eventId]?.name : null);
+  const cover = useCity((s) => (b.eventId ? s.events.find((e) => e.id === b.eventId)?.coverUrl : null)) ?? (b.eventId ? g?.events[b.eventId]?.coverUrl : null) ?? null;
   if (!posts.length) return <div className="sub" style={{ marginTop: 8 }}>No public posts found{name ? ` from ${name}` : ''} yet.</div>;
   return (
     <div className="posts in-answer">
       <div className="sect">{name ? `Posts from ${name}` : 'Posts'} · {posts.length}</div>
-      <PostStrip posts={posts} />
+      <PostStrip posts={posts} cover={cover} />
     </div>
   );
 }

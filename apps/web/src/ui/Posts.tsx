@@ -1,14 +1,19 @@
 'use client';
 /**
  * What people are posting from an event: a strip of tiles (three in view) and a lightbox that loads
- * the platform's own embed only when opened. An embed that has not loaded after a few seconds is
- * replaced by the caption card with the link, never an empty frame.
+ * the platform's own embed only when opened. Only Instagram, YouTube and TikTok embed reliably; every
+ * other post (LinkedIn, X) opens as a caption card: the event's cover, the platform, the author, the
+ * whole caption and the link. An embed that has not loaded after a few seconds becomes that card
+ * too, never an empty frame.
  */
 import { useEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { useCity, type Platform, type Post } from '@/state/city';
 
 const NAME: Record<Platform, string> = { instagram: 'Instagram', x: 'X', tiktok: 'TikTok', linkedin: 'LinkedIn', youtube: 'YouTube' };
+/** platforms whose embed loads reliably in a frame */
+const EMBEDS: ReadonlySet<Platform> = new Set(['instagram', 'youtube', 'tiktok']);
+const embeddable = (p: Post) => !!p.embedUrl && EMBEDS.has(p.platform);
 
 export function PlatformIcon({ p, size = 14 }: { p: Platform; size?: number }) {
   const s = { width: size, height: size };
@@ -30,25 +35,28 @@ export function PlatformIcon({ p, size = 14 }: { p: Platform; size?: number }) {
 interface LightboxState {
   posts: Post[];
   i: number;
-  open(posts: Post[], i: number): void;
+  /** the event's cover image, the hero of a caption card */
+  cover: string | null;
+  open(posts: Post[], i: number, cover?: string | null): void;
   close(): void;
   step(d: number): void;
 }
 export const useLightbox = create<LightboxState>((set, get) => ({
   posts: [],
   i: -1,
-  open: (posts, i) => set({ posts, i }),
+  cover: null,
+  open: (posts, i, cover = null) => set({ posts, i, cover }),
   close: () => set({ i: -1 }),
   step: (d) => { const { posts, i } = get(); if (posts.length) set({ i: (i + d + posts.length) % posts.length }); },
 }));
 
 /** A row of post tiles: three in view, the rest a scroll away. */
-export function PostStrip({ posts }: { posts: Post[] }) {
+export function PostStrip({ posts, cover = null }: { posts: Post[]; cover?: string | null }) {
   const open = useLightbox((s) => s.open);
   return (
     <div className="pstrip" role="list">
       {posts.map((p, i) => (
-        <button key={p.url} role="listitem" className={`ptile ${p.kind === 'reel' || p.kind === 'video' ? 'tall' : ''}`} onClick={() => open(posts, i)} title={p.caption ?? p.url}>
+        <button key={p.url} role="listitem" className={`ptile ${p.kind === 'reel' || p.kind === 'video' ? 'tall' : ''}`} onClick={() => open(posts, i, cover)} title={p.caption ?? p.url}>
           <span className="pt-hd"><PlatformIcon p={p.platform} />{p.kind === 'reel' ? <em>Reel</em> : p.kind === 'video' ? <em>Video</em> : null}</span>
           <span className="pt-cap">{p.caption ?? 'Open the post'}</span>
           <span className="pt-by">{p.author ?? NAME[p.platform]}</span>
@@ -59,7 +67,7 @@ export function PostStrip({ posts }: { posts: Post[] }) {
 }
 
 /** The "Posts" section of an event card: loads on mount, shimmer while it does. */
-export function PostsSection({ eventId, count }: { eventId: string; count: number }) {
+export function PostsSection({ eventId, count, cover = null }: { eventId: string; count: number; cover?: string | null }) {
   const entry = useCity((s) => s.posts[eventId]);
   const loadPosts = useCity((s) => s.loadPosts);
   useEffect(() => { if (count > 0) void loadPosts(eventId); }, [eventId, count, loadPosts]);
@@ -71,42 +79,62 @@ export function PostsSection({ eventId, count }: { eventId: string; count: numbe
       {status === 'loading' && (
         <div className="pstrip">{[0, 1, 2].map((i) => <span key={i} className="ptile skel" />)}</div>
       )}
-      {status === 'ready' && entry.posts.length > 0 && <PostStrip posts={entry.posts} />}
+      {status === 'ready' && entry.posts.length > 0 && <PostStrip posts={entry.posts} cover={cover} />}
       {status === 'ready' && entry.posts.length === 0 && <div className="sub">No public posts found yet.</div>}
       {status === 'error' && <div className="sub">Posts could not be loaded right now.</div>}
     </div>
   );
 }
 
-function Embed({ post }: { post: Post }) {
-  const [state, setState] = useState<'loading' | 'ok' | 'failed'>(post.embedUrl ? 'loading' : 'failed');
+/** An event's cover across the top of its card; gone quietly if the image will not load. */
+export function CoverHero({ src }: { src: string | null | undefined }) {
+  const [ok, setOk] = useState(true);
+  useEffect(() => setOk(true), [src]);
+  if (!src || !ok) return null;
+  return <img className="cc-hero" src={src} alt="" onError={() => setOk(false)} />;
+}
+
+/** A post that cannot (or did not) embed: designed, not a blank frame. */
+function CaptionCard({ post, cover }: { post: Post; cover: string | null }) {
+  const [hero, setHero] = useState(!!cover);
+  useEffect(() => setHero(!!cover), [cover]);
+  return (
+    <div className="lb-card">
+      {hero && cover && <img className="lb-hero" src={cover} alt="" onError={() => setHero(false)} />}
+      <div className="lb-card-bd">
+        <span className={`lb-mark p-${post.platform}`}><PlatformIcon p={post.platform} size={16} />{NAME[post.platform]}{post.kind === 'reel' ? ' reel' : post.kind === 'video' ? ' video' : ''}</span>
+        <div className="lb-by">
+          <b>{post.author ?? `A ${NAME[post.platform]} post`}</b>
+          {post.postedAt && <small>{new Date(post.postedAt).toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric' })}</small>}
+        </div>
+        <p className="lb-cap">{post.caption?.trim() || 'This post has no caption we could read. It is one click away.'}</p>
+        <a className="btn accent" href={post.url} target="_blank" rel="noreferrer">Open on {NAME[post.platform]} ↗</a>
+      </div>
+    </div>
+  );
+}
+
+function Embed({ post, cover }: { post: Post; cover: string | null }) {
+  const can = embeddable(post);
+  const [state, setState] = useState<'loading' | 'ok' | 'failed'>(can ? 'loading' : 'failed');
   useEffect(() => {
-    setState(post.embedUrl ? 'loading' : 'failed');
-    if (!post.embedUrl) return;
+    setState(can ? 'loading' : 'failed');
+    if (!can) return;
     const t = setTimeout(() => setState((s) => (s === 'loading' ? 'failed' : s)), 6000);
     return () => clearTimeout(t);
-  }, [post.embedUrl]);
+  }, [post.embedUrl, can]);
+  if (state === 'failed') return <CaptionCard post={post} cover={cover} />;
   const tall = post.platform === 'instagram' || post.platform === 'tiktok' || post.kind === 'reel';
   return (
     <div className={`lb-frame ${tall ? 'tall' : 'wide'} ${state}`}>
-      {post.embedUrl && state !== 'failed' && (
-        <iframe key={post.embedUrl} src={post.embedUrl} title={`${NAME[post.platform]} post${post.author ? ` by ${post.author}` : ''}`} allow="autoplay; encrypted-media; picture-in-picture; clipboard-write" allowFullScreen loading="eager" referrerPolicy="strict-origin-when-cross-origin" onLoad={() => setState('ok')} />
-      )}
+      <iframe key={post.embedUrl} src={post.embedUrl!} title={`${NAME[post.platform]} post${post.author ? ` by ${post.author}` : ''}`} allow="autoplay; encrypted-media; picture-in-picture; clipboard-write" allowFullScreen loading="eager" referrerPolicy="strict-origin-when-cross-origin" onLoad={() => setState('ok')} />
       {state === 'loading' && <div className="lb-wait"><span className="skel" /><small>Loading the post from {NAME[post.platform]}…</small></div>}
-      {state === 'failed' && (
-        <div className="lb-fallback">
-          <span className="pt-hd"><PlatformIcon p={post.platform} size={18} />{NAME[post.platform]}{post.kind === 'reel' ? ' reel' : ''}</span>
-          <p>{post.caption ?? 'This post cannot be shown here.'}</p>
-          <small>{post.author ?? ''}{post.postedAt ? ` · ${new Date(post.postedAt).toLocaleDateString('en-CA', { month: 'short', day: 'numeric' })}` : ''}</small>
-          <a className="btn accent" href={post.url} target="_blank" rel="noreferrer">Open on {NAME[post.platform]}</a>
-        </div>
-      )}
     </div>
   );
 }
 
 export function Lightbox() {
-  const { posts, i, close, step } = useLightbox();
+  const { posts, i, close, step, cover } = useLightbox();
   const post = i >= 0 ? posts[i] : null;
   const last = useRef<Post | null>(null);
   if (post) last.current = post;
@@ -125,11 +153,12 @@ export function Lightbox() {
     <div className={`lightbox ${post ? 'on' : ''}`} onPointerDown={(e) => { if (e.target === e.currentTarget) close(); }} aria-hidden={!post}>
       {p && (
         <div className="lb-body" role="dialog" aria-label="Post">
-          {post && <Embed post={p} />}
+          {post && <Embed post={p} cover={cover} />}
           <div className="lb-bar">
             <span className="lb-who"><PlatformIcon p={p.platform} />{p.author ?? NAME[p.platform]}</span>
             <span className="lb-n">{posts.length > 1 ? `${i + 1} of ${posts.length}` : ''}</span>
-            <a className="btn xs" href={p.url} target="_blank" rel="noreferrer">Open on {NAME[p.platform]} ↗</a>
+            {/* a caption card carries its own link */}
+            {embeddable(p) && <a className="btn xs" href={p.url} target="_blank" rel="noreferrer">Open on {NAME[p.platform]} ↗</a>}
           </div>
           {posts.length > 1 && <button className="lb-nav prev" aria-label="Previous post" onClick={() => step(-1)}><svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M10 3 5 8l5 5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg></button>}
           {posts.length > 1 && <button className="lb-nav next" aria-label="Next post" onClick={() => step(1)}><svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="m6 3 5 5-5 5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg></button>}

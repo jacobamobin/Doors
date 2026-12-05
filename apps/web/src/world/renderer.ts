@@ -17,7 +17,7 @@ import { PeopleLayer, type PersonSprite } from './people';
 import { Particles } from './particles';
 import { Arcs, type ArcSpec } from './arcs';
 import { CameraRig } from './camera';
-import { arcSlot, dry, eventSpots, ringSlot, placeLatLng, type Spot } from './layout';
+import { arcSlot, dry, eventSpots, ringSlot, placeLatLng, setCityView, type Spot } from './layout';
 import { STAN_HQ, toLatLng, distanceM, type LatLng } from './projection';
 import { clearRenderer, setRenderer, startLoop } from './loop';
 import { clearWorld, setWorld, type WorldApi } from './instance';
@@ -44,6 +44,8 @@ interface Marker {
   rise: number; vr: number; tr: number;
   /** measured label size, for overlap tests */
   lw?: number; lh?: number;
+  /** when the label was last measured (ms); a label measured hidden or before its font has no size */
+  lAt?: number;
   /** where its label was drawn this frame (screen rect), null when hidden: labels are click targets */
   lr?: [number, number, number, number] | null;
   height: number;
@@ -146,7 +148,10 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   /* ---------- the city layer (opt-in): every Toronto tech event as a quiet bead ---------- */
   const cityLayer = new CityLayer(scene, dom.labels);
   cityLayer.onOpen = (e) => { useCity.getState().openEvent(e); api.flyToCity(e.id); };
+  cityLayer.onHover = (k) => useCity.getState().hover(k);
   let cityDirty = true;
+  /** the city view is on (see setView) */
+  let cityView = false;
   function syncCity() {
     cityDirty = false;
     const c = useCity.getState(), s = rooms();
@@ -564,7 +569,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       p.ts = 1;
       const firstT = Math.min(...[...(ix.attended.get(id) ?? [])].map((e) => eventTime(g, e)).filter(Number.isFinite), Infinity);
       const before = !Number.isFinite(cursor) || firstT <= cursor;
-      p.ta = (!st.shown || capped) && !focus.has(id) ? 0 : !before ? 0.1 : dimming && !focus.has(id) ? 0.22 : 1;
+      // in the city view faces would be a few pixels apart: only the ones an answer or a card names stand
+      p.ta = ((!st.shown || capped) || cityView) && !focus.has(id) ? 0 : !before ? 0.1 : dimming && !focus.has(id) ? 0.22 : 1;
       p.ring = (sel && sel.kind === 'person' && sel.id === id) || hl?.nodes.some((n) => n.id === id) ? 2 : known.has(id) ? 1 : 0;
     }
     if (netOn) {
@@ -832,7 +838,51 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     fit(pts, insets(rightPx), { heading: HOME_HEADING, tilt: 0.84, k: 4, minD: 2600, maxD: 4600 });
   }
 
+  /**
+   * The city view: with the Toronto layer on (map view, world ready) the map opens out to the whole
+   * city, rooms and venues easing to their city positions, and the camera eases back to hold it.
+   * Turning it off puts every room back exactly where it stood.
+   */
+  const homeSpots = new Map<string, Spot>();
+  const homeAnchors = new Map<string, { x: number; z: number }>();
+  function setView(on: boolean) {
+    if (on === cityView) return;
+    cityView = on;
+    setCityView(on);
+    cityLayer.wide = on;
+    const g = rooms().graph;
+    if (on) {
+      homeSpots.clear(); homeAnchors.clear();
+      for (const [id, m] of markers) homeSpots.set(id, m.spot);
+      for (const [id, a] of anchorOf) homeAnchors.set(id, a);
+    }
+    if (g) {
+      const { spots } = eventSpots(origin, g, wet);
+      for (const [id, m] of markers) {
+        const home = !on ? homeSpots.get(id) : undefined;
+        let to: Spot | undefined = home;
+        if (!to && m.kind === 'event') { const sp = spots.get(id); if (sp) to = on ? sp : roomFor(sp); }
+        if (!to && m.kind === 'place') { const p = g.places[id]; if (p) to = dry(placeLatLng(origin, p), wet); }
+        if (!to) continue;
+        m.spot = to;
+        if (m.kind === 'event') { const a = !on ? homeAnchors.get(id) : undefined; anchorOf.set(id, a ?? { x: to.x, z: to.z }); }
+      }
+    }
+    cityDirty = true;
+    layoutDirty = true;
+    if (on) frameCity(); else if (!netOn) flyHome();
+  }
+  /** Hold the visible city: you, your rooms and every venue inside the city's reach. */
+  function frameCity() {
+    if (layoutDirty) relayout();
+    if (cityDirty) syncCity();
+    const pts = [new THREE.Vector3(0, PERSON_Y, 0), ...cityLayer.framePoints()];
+    for (const m of markers.values()) if (m.ta >= 0.5 && m.kind === 'event') pts.push(new THREE.Vector3(m.spot.x, 0, m.spot.z));
+    fit(pts, insets(), { heading: HOME_HEADING, tilt: 0.72, k: 2.6, minD: 1800, maxD: 11000 });
+  }
+
   function flyHome(dimmedToo = false, right = 0) {
+    if (cityView) return frameCity();
     if (layoutDirty) relayout(); // a just-cleared highlight must not leave everything dimmed out of the frame
     // with an answer still open, home is the whole world (dimmed rooms included) beside its column
     fit(homePoints(dimmedToo ? 0.2 : 0.5), insets(right), { heading: HOME_HEADING, tilt: 0.86, k: 3.2, minD: 700 });
@@ -1079,13 +1129,19 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     }
     youRing.scale.setScalar(30 + Math.sin(now * 1.8) * 2);
     // the network view stands further back: keep its faces out of the haze
-    { const f = scene.fog as THREE.Fog; f.near = netOn ? 9000 : 3200; f.far = netOn ? 16000 : 9000; }
-    { const ph = rooms().phase; rig.drift = ph === 'enter' || ph === 'candidates' ? 0.035 : ph === 'building' ? 0.012 : ph === 'ready' && !rooms().selected && !rooms().highlight && rooms().view === 'map' ? 0.008 : 0; }
+    { const f = scene.fog as THREE.Fog; f.near = netOn ? 9000 : cityView ? 9000 : 3200; f.far = netOn ? 16000 : cityView ? 20000 : 9000; }
+    // the Toronto layer holds still: a drifting city makes every badge and chip swim
+    { const ph = rooms().phase; rig.drift = ph === 'enter' || ph === 'candidates' ? 0.035 : ph === 'building' ? 0.012 : ph === 'ready' && !rooms().selected && !rooms().highlight && rooms().view === 'map' && !useCity.getState().on ? 0.008 : 0; }
+    // the city view may stand further back; on the way home the limit follows the camera down
+    ground.scale.setScalar(cityView ? 4 : 1); // the plane's edge would show from the city view's height
+    rig.controls.maxDistance = cityView ? 12000 : Math.max(7000, Math.min(12000, rig.current().distance + 1));
     { const ph = rooms().phase; const want = ph === 'building' ? 1 : ph === 'candidates' ? 0.55 : 0; scan.value += (want - scan.value) * Math.min(1, dt * 1.5); }
     cityFade.value += ((rooms().view === 'network' ? 1 : 0) - cityFade.value) * Math.min(1, dt * 3);
     if (cityDirty) syncCity();
-    cityLayer.setOn(useCity.getState().on && rooms().view === 'map' && (rooms().phase === 'ready' || rooms().phase === 'building'));
-    cityLayer.tick(dt);
+    const cityOn = useCity.getState().on && rooms().view === 'map' && (rooms().phase === 'ready' || rooms().phase === 'building');
+    cityLayer.setOn(cityOn);
+    setView(cityOn && rooms().phase === 'ready' && !netOn);
+    cityLayer.tick(dt, camera.position, (d) => H / (fov() * Math.max(1, d)));
     rig.update(dt);
     if (rig.flying) arcs.hideTip();
   });
@@ -1134,7 +1190,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     for (const [ev, c] of crowdOf) {
       const m = markers.get(ev);
       let b = badges.get(ev);
-      const want = !netOn && c.hidden > 0 && !!m && m.onScreen && m.alpha > 0.5;
+      const want = !netOn && !cityView && c.hidden > 0 && !!m && m.onScreen && m.alpha > 0.5;
       if (!want) { if (b) b.style.opacity = '0', b.style.pointerEvents = 'none'; continue; }
       if (!b) {
         b = document.createElement('button');
@@ -1156,10 +1212,18 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       placed.push([ctr.x - 22, ctr.y + px * 2 + 22 - 12, 44, 24]);
     }
     const chrome = chromeRects();
-    const TOP = 92; // below the top bar and scrubber
-    const W = innerWidth;
+    // below the top bar (and anything hanging under it), with clear air: no label ever touches it
+    let TOP = 92;
+    for (const r of chrome) if (r[1] < 40 && r[3] < 140 && r[2] > W * 0.5) TOP = Math.max(TOP, r[1] + r[3] + 14);
+    const nowMs = performance.now();
     for (const c of cands) {
-      const w = (c.m.lw ||= c.m.label.offsetWidth || 120), h = (c.m.lh ||= c.m.label.offsetHeight || 36);
+      // measured again now and then: a size read while the label was hidden, or before the web font
+      // arrived, is wrong, and a wrong size lets labels overlap and creep under the top bar
+      if (!c.m.lw || !c.m.lAt || nowMs - c.m.lAt > 2000) {
+        const ow = c.m.label.offsetWidth, oh = c.m.label.offsetHeight;
+        if (ow > 0 && oh > 0) { c.m.lw = ow; c.m.lh = oh; c.m.lAt = nowMs; }
+      }
+      const w = c.m.lw || 160, h = c.m.lh || 40;
       // events sit above their cap (see .wl-event), places beside their diamond (.wl-place); when the
       // natural spot is taken, try higher, then either side, then below
       const up = h + 6;
@@ -1180,7 +1244,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       const mustShow = (c.m.kind === 'event' && c.m.ta >= 0.5) || c.pri >= 1e4;
       for (const [dx, dy] of opts) {
         const o = spot(dx, dy);
-        if (clash(o.r, placed, 4) || clash(o.r, chrome, 6)) continue;
+        // a venue's name gives way to the rooms' names with room to spare
+        if (clash(o.r, placed, c.m.kind === 'place' && c.pri < 1e4 ? 12 : 4) || clash(o.r, chrome, 6)) continue;
         const cost = overlap(o.r, faces);
         if (!best || cost < best.cost) best = { ...o, cost };
         if (cost === 0) break;
@@ -1192,7 +1257,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         c.m.label.style.opacity = String(Math.min(1, c.m.alpha));
       } else { c.m.label.style.opacity = '0'; c.m.lr = null; }
     }
-    cityLayer.draw(project, (d) => H / (fov() * Math.max(1, d)), chrome, placed, camera.position);
+    cityLayer.draw(project, (d) => H / (fov() * Math.max(1, d)), chrome, placed, camera.position, TOP);
     if (tagFor) {
       const p = sprites.get(tagFor);
       if (p && p.onScreen) tag.style.transform = `translate3d(${p.sx.toFixed(1)}px, ${(p.sy + (PORTRAIT_PX * (1 + p.lift * 0.35)) / 2 + 8).toFixed(1)}px, 0)`;
