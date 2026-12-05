@@ -485,6 +485,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   function flyHome() {
     const pts: [number, number][] = [[0, 0]];
     for (const m of markers.values()) if (m.tr > 0) pts.push([m.spot.x, m.spot.z]);
+    // and the crowds standing round them
+    for (const p of sprites.values()) if (p.ta > 0.5) pts.push([p.tx, p.tz]);
     const building = rooms().phase === 'building';
     frameXZ(pts, building ? 330 : 0, building ? 350 : 0, { heading: 0.22, tilt: 0.86, minR: 300 });
   }
@@ -690,6 +692,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       }
     }
     youRing.scale.setScalar(30 + Math.sin(now * 1.8) * 2);
+    { const ph = rooms().phase; rig.drift = ph === 'enter' || ph === 'candidates' ? 0.035 : ph === 'ready' && !rooms().selected && !rooms().highlight && rooms().view === 'map' ? 0.008 : 0; }
     { const ph = rooms().phase; const want = ph === 'building' ? 1 : ph === 'candidates' ? 0.55 : 0; scan.value += (want - scan.value) * Math.min(1, dt * 1.5); }
     cityFade.value += ((rooms().view === 'network' ? 1 : 0) - cityFade.value) * Math.min(1, dt * 3);
     rig.update(dt);

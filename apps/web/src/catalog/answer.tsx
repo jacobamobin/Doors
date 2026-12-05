@@ -2,12 +2,28 @@
 import { useEffect } from 'react';
 import { useRooms, type Answer } from '@/state/store';
 import { world } from '@/world/instance';
+import type { NodeRef } from '@rooms/core';
 import type { Block } from './blocks';
 import { EventCard, IntroCard, Lead, Note, PathView, PeopleRow, PlaceCard, ScheduleCard } from './cards';
 import { DoorAnswer } from './DoorAnswer';
 import { MessagePreview } from './MessagePreview';
 import { doorMode } from './local';
 import { ConfirmCard } from './ConfirmCard';
+
+/** Every node an answer mentions, in order, without repeats. */
+function refsOf(blocks: Block[]): NodeRef[] {
+  const out: NodeRef[] = [];
+  const add = (r: NodeRef) => { if (!out.some((o) => o.kind === r.kind && o.id === r.id)) out.push(r); };
+  for (const b of blocks) {
+    if (b.type === 'people') b.people.forEach((p) => add({ kind: 'person', id: p.personId }));
+    else if (b.type === 'intro') add({ kind: 'person', id: b.personId });
+    else if (b.type === 'event') add({ kind: 'event', id: b.eventId });
+    else if (b.type === 'schedule') b.items.forEach((it) => add({ kind: 'event', id: it.eventId }));
+    else if (b.type === 'place') add({ kind: 'place', id: b.placeId });
+    else if (b.type === 'flyTo') add(b.ref);
+  }
+  return out;
+}
 
 /** The catalogue: every block type an answer may use. Unknown types render nothing. */
 function BlockView({ block, query }: { block: Block; query: string }) {
@@ -56,19 +72,32 @@ function Trail({ answer }: { answer: Answer }) {
 
 export function AnswerView({ answer }: { answer: Answer }) {
   const ask = useRooms((s) => s.ask);
-  // blocks that drive the map: fly to a node; frame a door or a path once its arcs exist
+  // blocks that drive the map: a door or a path frames its arcs; otherwise everyone the answer
+  // names is lit and framed clear of the answer column
   useEffect(() => {
     const blocks = answer.blocks;
     if (!blocks) return;
     const fly = blocks.find((b) => b.type === 'flyTo');
     const framed = blocks.find((b) => b.type === 'door' || b.type === 'path');
+    let mine: { nodes: NodeRef[]; edges: [] } | null = null;
+    if (!framed) {
+      const refs = refsOf(blocks);
+      if (refs.length > 1) {
+        mine = { nodes: refs, edges: [] };
+        useRooms.getState().setHighlight(mine);
+      }
+    }
     const t = setTimeout(() => {
       const hl = useRooms.getState().highlight;
       if (framed && hl) world()?.frame(hl.nodes, 432);
       else if (framed?.type === 'door') world()?.frame([framed.door.target], 432);
+      else if (mine) world()?.frame(mine.nodes, 432);
       else if (fly?.type === 'flyTo') world()?.frame([fly.ref], 432);
     }, 80);
-    return () => clearTimeout(t);
+    return () => {
+      clearTimeout(t);
+      if (mine && useRooms.getState().highlight === mine) useRooms.getState().setHighlight(null);
+    };
   }, [answer.blocks]);
   return (
     <div>

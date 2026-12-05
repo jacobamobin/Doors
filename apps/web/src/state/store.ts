@@ -70,6 +70,7 @@ export interface RoomsState {
 
 const queue: string[] = [];
 let stopStream: (() => void) | null = null;
+let streamFor: string | null = null;
 let refetchPending = false;
 let lastRefetch = -10;
 let lastAgentAt = 0;
@@ -122,6 +123,21 @@ export const useRooms = create<RoomsState>((set, get) => {
     set({ revealVersion: get().revealVersion + 1 });
   });
 
+  // the stream opens with the session, so the candidate search is already visible as it happens
+  const openStream = (a: Awaited<ReturnType<typeof api>>, id: string) => {
+    if (streamFor === id) return;
+    stopStream?.();
+    streamFor = id;
+    stopStream = a.stream(id, 0, {
+      agent: (e) => {
+        lastAgentAt = clock.now;
+        set({ agentEvents: [...get().agentEvents, e] });
+      },
+      item: () => scheduleRefetch(),
+      status: (st) => { buildDone = st.pending + st.running === 0 && st.done + st.dead > 0; },
+    });
+  };
+
   const goReady = () => {
     if (get().phase !== 'building') return;
     set({ phase: 'ready', readyAt: clock.now });
@@ -167,6 +183,7 @@ export const useRooms = create<RoomsState>((set, get) => {
         const a = await api();
         const { sessionId } = await a.createSession({ name: name.trim(), lat: loc.lat, lng: loc.lng, acceptedTerms: true });
         set({ sessionId });
+        openStream(a, sessionId);
         pollStats();
         clock.every(2, pollStats);
         const poll = async () => {
@@ -193,15 +210,7 @@ export const useRooms = create<RoomsState>((set, get) => {
       a.pick(id, candidateId)
         .then(() => refetch())
         .catch((e) => console.warn('pick failed', e));
-      stopStream?.();
-      stopStream = a.stream(id, 0, {
-        agent: (e) => {
-          lastAgentAt = clock.now;
-          set({ agentEvents: [...get().agentEvents, e] });
-        },
-        item: () => scheduleRefetch(),
-        status: (st) => { buildDone = st.pending + st.running === 0 && st.done + st.dead > 0; },
-      });
+      openStream(a, id);
       const check = () => {
         const s = get();
         if (s.phase !== 'building') return;

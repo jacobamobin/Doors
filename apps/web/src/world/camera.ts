@@ -39,7 +39,7 @@ export class CameraRig {
     c.zoomToCursor = true;
     c.zoomSpeed = 0.9;
     c.rotateSpeed = 0.5;
-    c.addEventListener('start', () => (this.flight = null));
+    c.addEventListener('start', () => { this.flight = null; this.touchedAt = performance.now(); });
     this.set({ target: new THREE.Vector3(0, 0, 0), distance: 3400, tilt: 0.5, heading: 0 });
   }
 
@@ -51,6 +51,11 @@ export class CameraRig {
       s.target.z + r * Math.sin(s.tilt) * Math.cos(s.heading),
     );
   }
+
+  /** last time the user moved the camera (ms) */
+  touchedAt = 0;
+  /** radians per second of slow orbit when nothing else moves the camera; 0 for none */
+  drift = 0;
 
   set(s: Shot) {
     this.controls.target.copy(s.target);
@@ -111,7 +116,11 @@ export class CameraRig {
       }
       this.controls.update();
     } else {
-      this.controls.update();
+      const idle = performance.now() - this.touchedAt > 6000;
+      this.controls.autoRotate = this.drift !== 0 && idle;
+      // MapControls: autoRotateSpeed 1 is one turn per 60 s
+      this.controls.autoRotateSpeed = (this.drift * 60) / (Math.PI * 2);
+      this.controls.update(dt);
     }
     // idle detection for explore-by-panning
     const moved = this.camera.position.distanceToSquared(this.lastPos) > 0.01 || this.controls.target.distanceToSquared(this.lastTarget) > 0.01;

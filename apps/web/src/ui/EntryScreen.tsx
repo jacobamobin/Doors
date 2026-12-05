@@ -57,6 +57,11 @@ export function EntryScreen() {
   );
 }
 
+const SITES = [
+  { host: 'devpost.com', label: 'Devpost' },
+  { host: 'github.com', label: 'GitHub' },
+];
+
 export function Candidates() {
   const phase = useRooms((s) => s.phase);
   const cands = useRooms((s) => s.candidates);
@@ -68,11 +73,23 @@ export function Candidates() {
     <div className={`who ${show ? '' : 'gone'}`}>
       <div>
         <h2>Which one is you?</h2>
-        <p>{cands ? `We found ${cands.length - 1 || 'no'} public profile${cands.length === 2 ? '' : 's'} for “${name}”. Pick yours so we only show your rooms.` : `Looking for “${name}” on Devpost and GitHub…`}</p>
+        <p>{cands ? `We found ${cands.length - 1 || 'no'} public profile${cands.length === 2 ? '' : 's'} for “${name}”. Pick yours so we only show your rooms.` : `Looking for “${name}” in public profiles…`}</p>
+        <div className="probe">
+          {SITES.map((site, i) => {
+            const n = cands ? cands.filter((c) => !c.empty && c.sources.some((u) => hostOf(u).endsWith(site.host))).length : null;
+            return (
+              <span key={site.host} className={`pb ${n == null ? 'live' : n ? 'hit' : 'miss'}`} style={{ animationDelay: `${i * 90}ms` }}>
+                <img src={`/portrait?u=${encodeURIComponent(`https://${site.host}/favicon.ico`)}&s=32`} alt="" />
+                {site.label}
+                <b>{n == null ? <i className="spin" /> : n ? `${n} found` : 'none'}</b>
+              </span>
+            );
+          })}
+        </div>
         <div className="cands">
           {!cands &&
             [0, 1, 2].map((i) => (
-              <div key={i} className="cand glass" style={{ animationDelay: `${i * 70}ms` }}>
+              <div key={i} className="cand glass skelcard" style={{ animationDelay: `${i * 70}ms` }}>
                 <div className="skel" style={{ width: 52, height: 52, borderRadius: 26 }} />
                 <div className="skel" style={{ width: 120, height: 14, marginTop: 14 }} />
                 <div className="skel" style={{ width: 160, height: 11, marginTop: 6 }} />
@@ -80,7 +97,7 @@ export function Candidates() {
               </div>
             ))}
           {cands?.map((c, i) => (
-            <button key={c.id} className={`cand glass ${c.empty ? 'empty' : ''}`} style={{ animationDelay: `${i * 70}ms`, opacity: picked && picked !== c.id ? 0.4 : 1 }} disabled={!!picked} onClick={() => { setPicked(c.id); pick(c.id); }}>
+            <button key={c.id} className={`cand glass resolve ${c.empty ? 'empty' : ''} ${picked === c.id ? 'chosen' : ''}`} style={{ animationDelay: `${i * 70}ms`, opacity: picked && picked !== c.id ? 0.4 : 1 }} disabled={!!picked} onClick={() => { setPicked(c.id); pick(c.id); }}>
               {c.empty ? (
                 <>
                   <b style={{ marginTop: 0 }}>None of these</b>
@@ -91,7 +108,7 @@ export function Candidates() {
                   <Avatar name={c.name} photoUrl={c.photoUrl} size={52} />
                   <b>{c.name}</b>
                   <span>{c.headline}</span>
-                  <em>{c.sources.map((s) => <span key={s} style={{ color: 'inherit', fontSize: 11, marginTop: 0 }}>{hostOf(s)}{new URL(s).pathname}</span>)}</em>
+                  <em>{c.sources.map((s) => <span key={s} className="csrc">{hostOf(s)}{new URL(s).pathname}</span>)}</em>
                 </>
               )}
             </button>

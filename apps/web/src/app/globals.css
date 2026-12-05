@@ -484,3 +484,17 @@ html.demo nextjs-portal, html.demo [data-dev-only] { display: none !important; }
 .dtag { flex: none; font-weight: 500; padding: 2px 7px; }
 /* while a draft is open, the answer shows just that route and the message */
 .card:has(.drow.open) .trail, .card:has(.drow.open) .fups, .card:has(.drow.open) .blk:not(:has(.c-door)) { display: none; }
+
+/* candidate search: the sites being searched, then cards resolving out of the shimmer */
+.probe { display: flex; gap: 8px; justify-content: center; margin: -10px 0 22px; }
+.pb { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 6px 0 9px; border-radius: 15px; font-size: 13px; font-weight: 500; background: rgba(255,255,255,0.7); box-shadow: var(--glass-edge), 0 2px 8px rgba(20,20,30,0.05); animation: chipin var(--spring-pop-ms) var(--spring-pop) both; }
+.pb img { width: 14px; height: 14px; border-radius: 4px; }
+.pb b { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 10px; font-size: 13px; font-weight: 500; color: var(--muted); background: rgba(20,20,30,0.05); font-variant-numeric: tabular-nums; }
+.pb.hit b { color: #24714a; background: rgba(46,140,87,0.12); }
+.pb .spin { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid rgba(var(--acc), 0.25); border-top-color: var(--accent); animation: spin 0.8s linear infinite; }
+@keyframes spin { to { rotate: 360deg; } }
+.cand.resolve { animation: resolve 0.7s var(--spring-soft) both; }
+@keyframes resolve { from { opacity: 0; filter: blur(10px); scale: 0.97; } }
+.cand.chosen { translate: 0 -6px; box-shadow: var(--glass-edge), 0 0 0 2px var(--accent), var(--lift-shadow); }
+.cand .csrc { color: inherit; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.cand b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
