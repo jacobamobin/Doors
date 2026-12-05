@@ -54,6 +54,11 @@ if (arg('limit')) list = list.slice(0, Number(arg('limit')));
 console.log('hackathons to read', list.length);
 
 // ---- 2. one hackathon ----
+// Venues the organisers confirmed that the Devpost page does not state (private residences): the town centre, never downtown.
+const OVERRIDE: Record<string, { label: string; lat: number; lng: number }> = {
+  'soon-hackathon': { label: 'Private residence, Goodwood, Ontario', lat: 44.0372, lng: -79.1961 },
+  'soon-hackathon-f26': { label: 'Newmarket, Ontario', lat: 44.0592, lng: -79.4613 },
+};
 async function geo(venue: string | null, address: string | null) {
   if (!venue && !address) return null;
   for (const t of [venue && address ? `${venue}, ${address}` : null, address, venue].filter(Boolean) as string[]) {
@@ -71,7 +76,9 @@ async function one(url: string, meta: { title: string; loc: string; dates: strin
   const page = await cached(url, parseHackPage); if (!page) { stats.missing.push(url); return; }
   const sub = url.match(/https:\/\/([^.]+)\.devpost/)![1];
   const [row] = await db<{ id: string; name: string; starts_at: Date | null; ends_at: Date | null; place_name: string | null; lat: number | null }[]>`select id, name, starts_at, ends_at, place_name, lat from events where url in (${url}, ${url.replace(/\/$/, '')}) and merged_into is null limit 1`;
-  const g = (page.inPerson === false || /^online/i.test(page.venueText ?? '')) ? null : await geo(page.venueText, page.address);
+  const ov = OVERRIDE[sub];
+  if (ov) { page.venueText = ov.label; page.address = ov.label; }
+  const g = ov ? { lat: ov.lat, lng: ov.lng, placeId: null as string | null, name: ov.label } : ((page.inPerson === false || /^online/i.test(page.venueText ?? '')) ? null : await geo(page.venueText, page.address));
   let id = row?.id;
   const title = row?.name ?? meta.title ?? sub;
   if (!id) {
