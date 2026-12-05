@@ -18,6 +18,7 @@ import { cleanMsg } from '../format';
 import { createStageRenderer, FLOATS, MAX_INSTANCES, type StageRenderer } from './stage-gpu';
 import { COLLAPSE_MS, useLaunches, type Track } from './Swarm';
 import type { Swarm, SwarmAgent } from './data';
+import { FleetBoard, FleetMeters, fleetLive, useFleet } from './Fleet';
 
 const reduced = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const ease = (t: number) => 1 - (1 - t) ** 3;
@@ -160,13 +161,25 @@ export function SwarmDock({ swarm }: { swarm: Swarm }) {
   const graph = useRooms((s) => s.graph);
   const run = swarm.run;
   const t = swarm.totals;
-  const live = t.running > 0 || (run?.endsAt != null && run.endsAt > now);
+  const fleet = useFleet(swarm);
+  const live = t.running > 0 || (run?.endsAt != null && run.endsAt > now) || fleetLive(fleet, now);
   useEffect(() => { if (!live) return; const id = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(id); }, [live]);
   if (!live && !open) return null;
   const pages = swarm.agents.filter((a) => a.status === 'done' || a.status === 'cached').length;
   return (
     <>
       {live && typeof document !== 'undefined' && createPortal(
+        fleet ? (
+          <button type="button" className="sw-dock" onClick={() => setOpen(true)} aria-label="Open the live agents">
+            <span className="sw-pdot live" />
+            <span className="swd-c"><b className="tnum"><Counter value={fleet.totals.active} />/{fleet.width}</b> agents on TELUS GPUs</span>
+            <span className="swd-c"><b className="tnum"><Counter value={fleet.totals.searches} /></b> searches</span>
+            <span className="swd-c"><b className="tnum"><Counter value={fleet.totals.fetches} /></b> pages</span>
+            <span className="swd-c"><b className="tnum">{fmtTokens(fleet.totals.tokens)}</b> tokens</span>
+            <span className="swd-c"><b className="tnum"><Counter value={fleet.totals.verified} /></b> verified ties</span>
+            {fleet.endsAt != null && <span className="swd-c"><b className="tnum">{fmtLeft(fleet.endsAt - now)}</b> left</span>}
+          </button>
+        ) :
         <button type="button" className="sw-dock" onClick={() => setOpen(true)} aria-label="Open the live agents">
           <span className="sw-pdot live" />
           <span className="swd-c"><b className="tnum"><Counter value={t.agents} /></b> agents</span>
@@ -204,7 +217,11 @@ export function SwarmStage({ swarm, folding = false, onClose, onSkip, replay = f
   const agents = swarm.agents;
   const tracks = useLaunches(agents, replay);
   const [now, setNow] = useState(() => performance.now());
-  useEffect(() => { const id = setInterval(() => setNow(performance.now()), 160); return () => clearInterval(id); }, []);
+  const [wall, setWall] = useState(() => Date.now());
+  const fleet = useFleet(swarm);
+  // the fleet view only needs its countdown each second; the page view paces its reveal on this clock
+  const slow = !!fleet;
+  useEffect(() => { const id = setInterval(() => { setNow(performance.now()); setWall(Date.now()); }, slow ? 1000 : 160); return () => clearInterval(id); }, [slow]);
   const groups = useMemo(() => clusters(agents), [agents]);
   const hueOf = useMemo(() => {
     const m = new Map<string, number>();
@@ -224,6 +241,22 @@ export function SwarmStage({ swarm, folding = false, onClose, onSkip, replay = f
     return () => window.removeEventListener('keydown', k);
   }, [onClose]);
   if (typeof document === 'undefined') return null;
+  if (fleet) return createPortal(
+    <section className={`sw-stage fleet ${folding ? 'folding' : ''}`} aria-label="Agents working on TELUS GPUs" style={{ ['--fold-ms' as string]: `${COLLAPSE_MS}ms` }}>
+      <header className="sws-hd">
+        <div className="sws-title">
+          <span className={`sw-pdot ${fleet.totals.active ? 'live' : ''}`} />
+          <b>{fleet.totals.active ? `${fleet.totals.active} agents searching and reading for you` : `${fleet.width} agents searched and read for you`}</b>
+          {fleet.mock && <span className="flt-mock">mock data</span>}
+        </div>
+        <FleetMeters fleet={fleet} now={wall} />
+        {onSkip && <button type="button" className="btn sm sws-btn" onClick={onSkip}>Skip ahead</button>}
+        {onClose && <button type="button" className="sws-x" onClick={onClose} aria-label="Close the swarm"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>}
+      </header>
+      <FleetBoard fleet={fleet} />
+    </section>,
+    document.body,
+  );
   return createPortal(
     <section className={`sw-stage ${folding ? 'folding' : ''} ${replay ? 'replay' : ''}`} aria-label="Agents reading the public web" style={{ ['--fold-ms' as string]: `${COLLAPSE_MS}ms` }}>
       <header className="sws-hd">
