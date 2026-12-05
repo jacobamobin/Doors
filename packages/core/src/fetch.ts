@@ -83,7 +83,7 @@ export function createFetcher(deps: FetcherDeps = {}) {
     for (let attempt = 1; attempt <= 3; attempt++) {
       await pace(host);
       try {
-        const res = await fetchImpl(url, { headers: { 'user-agent': UA, accept: 'text/html,*/*' }, redirect: 'follow', signal: AbortSignal.timeout(20_000) });
+        const res = await fetchImpl(url, { headers: { 'user-agent': UA, ...(host === 'api.github.com' && process.env.GITHUB_TOKEN ? { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}) }, redirect: 'follow', signal: AbortSignal.timeout(20_000) });
         if (res.status === 429 || res.status >= 500) {
           last = new HttpError(res.status, url);
           if (attempt < 3) await sleep(1000 * 2 ** (attempt - 1));
@@ -128,7 +128,7 @@ export function createFetcher(deps: FetcherDeps = {}) {
       try {
         const { html } = await plain(url);
         const md = htmlToMarkdown(html);
-        if (html.length >= 2048) page = { url, html, ...md };
+        if (html.length >= 2048 || /^\s*[\[{]/.test(html)) page = { url, html, ...md };
       } catch (e) {
         // Only a block (not a missing page or a rate limit) is worth a rendered fetch.
         if (!(e instanceof HttpError && (e.status === 403 || e.status === 401 || e.status === 451))) throw e;

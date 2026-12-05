@@ -1,0 +1,68 @@
+import {
+  addEdge, fetchPage, parseDevpostGallery, parseDevpostHackathon, parseDevpostProfile, parseDevpostProject,
+  upsertEvent, upsertPerson, type Handler, type JobSpec, type NodeRef,
+} from '@rooms/core';
+import { geocode } from './geocode';
+
+const profileJob = (u: string): JobSpec => ({ kind: 'devpost_profile', key: u.toLowerCase(), payload: { username: u } });
+const projectJob = (s: string): JobSpec => ({ kind: 'devpost_project', key: s, payload: { slug: s } });
+const hackathonJob = (s: string): JobSpec => ({ kind: 'devpost_hackathon', key: s, payload: { subdomain: s } });
+
+export const devpostProfile: Handler = async (payload, ctx) => {
+  const username = String(payload.username);
+  const url = `https://devpost.com/${username}`;
+  await ctx.emit('devpost', `Reading Devpost profile ${username}`, url);
+  const page = await fetchPage(url);
+  const p = parseDevpostProfile(page.html, username);
+  const person = await upsertPerson(
+    { name: p.name, devpost: username, photoUrl: p.photoUrl, headline: p.headline, github: p.github, x: p.x, site: p.site, confidence: 0.95 }, url);
+  const next: JobSpec[] = p.projectSlugs.map(projectJob);
+  if (p.github) next.push({ kind: 'github_profile', key: p.github.toLowerCase(), payload: { login: p.github } });
+  return { nodes: [{ kind: 'person', id: person.id }], next, summary: `${p.name}: ${p.projectSlugs.length} Devpost projects`, url };
+};
+
+export const devpostProject: Handler = async (payload, ctx) => {
+  const slug = String(payload.slug);
+  const url = `https://devpost.com/software/${slug}`;
+  await ctx.emit('devpost', `Reading project ${slug}`, url);
+  const page = await fetchPage(url);
+  const pr = parseDevpostProject(page.html, slug);
+
+  const people = [];
+  for (const t of pr.teammates) people.push(await upsertPerson({ name: t.name, devpost: t.username, photoUrl: t.photoUrl, confidence: 0.9 }, url));
+  const nodes: NodeRef[] = people.map((p) => ({ kind: 'person', id: p.id }));
+
+  for (let i = 0; i < people.length; i++)
+    for (let j = i + 1; j < people.length; j++)
+      await addEdge({ src: nodes[i], dst: nodes[j], kind: 'teammate', evidence: `Built "${pr.title}" together`, sourceUrl: url, confidence: 0.95 });
+
+  for (const h of pr.hackathons) {
+    const ev = await upsertEvent({ name: h.name, kind: 'hackathon', url: `https://${h.subdomain}.devpost.com/`, startsAt: null, endsAt: null, lat: null, lng: null, placeId: null });
+    nodes.push({ kind: 'event', id: ev.id });
+    for (const p of people)
+      await addEdge({ src: { kind: 'person', id: p.id }, dst: { kind: 'event', id: ev.id }, kind: 'attended', evidence: `Submitted "${pr.title}" to ${h.name}`, sourceUrl: url, confidence: 0.95 });
+  }
+  const next: JobSpec[] = [...pr.teammates.map((t) => profileJob(t.username)), ...pr.hackathons.map((h) => hackathonJob(h.subdomain))];
+  return { nodes, next, summary: `"${pr.title}": ${people.length} people, ${pr.hackathons.length} hackathons`, url };
+};
+
+export const devpostHackathon: Handler = async (payload, ctx) => {
+  const sub = String(payload.subdomain);
+  const url = `https://${sub}.devpost.com/`;
+  await ctx.emit('devpost', `Reading hackathon ${sub}`, url);
+  const page = await fetchPage(url);
+  const h = parseDevpostHackathon(page.html, sub);
+  const geo = h.location ? await geocode(h.location).catch(() => null) : null;
+  const ev = await upsertEvent({ name: h.name, kind: 'hackathon', url, startsAt: h.startsAt, endsAt: h.endsAt, lat: geo?.lat ?? null, lng: geo?.lng ?? null, placeId: geo?.placeId ?? null });
+
+  const slugs = new Set<string>();
+  for (let n = 1; n <= 3; n++) {
+    const gurl = `${url}project-gallery?page=${n}`;
+    await ctx.emit('devpost', `Reading project gallery of ${h.name} (page ${n})`, gurl);
+    let g;
+    try { g = parseDevpostGallery((await fetchPage(gurl)).html); } catch (e) { if (n === 1) throw e; break; }
+    g.projectSlugs.forEach((s) => slugs.add(s));
+    if (!g.hasNext) break;
+  }
+  return { nodes: [{ kind: 'event', id: ev.id }], next: [...slugs].slice(0, 10).map((s) => ({ ...projectJob(s), depthStep: 0 })), summary: `${h.name}: ${Math.min(slugs.size, 10)} gallery projects`, url };
+};

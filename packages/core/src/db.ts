@@ -34,12 +34,19 @@ async function findByKeys(p: Partial<Person>): Promise<Person | null> {
   return rows[0] ? personOf(rows[0]) : null;
 }
 
+async function findOnPage(name: string, sourceUrl: string): Promise<Person | null> {
+  const [r] = await sql()`select * from people where lower(name) = lower(${name}) and source_url = ${sourceUrl}
+    and devpost is null and github is null and luma_id is null limit 1`;
+  return r ? personOf(r) : null;
+}
+
 /** Finds by strong key and merges, or creates. A bare name always creates a new, low-confidence person. */
 export async function upsertPerson(incoming: Partial<Person> & { name: string }, sourceUrl: string): Promise<Person> {
   const db = sql();
   const keyed = strongKeys(incoming).length > 0;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const existing = keyed ? await findByKeys(incoming) : null;
+    // Without a strong key, only the same name from the same page counts as the same person.
+    const existing = keyed ? await findByKeys(incoming) : await findOnPage(incoming.name, sourceUrl);
     if (existing) {
       const m = mergePerson(existing, incoming);
       const write = async (mm: Person) => db`update people set name = ${mm.name}, photo_url = ${mm.photoUrl}, headline = ${mm.headline},
@@ -67,7 +74,23 @@ export async function upsertPerson(incoming: Partial<Person> & { name: string },
   throw new Error(`upsertPerson: could not upsert ${incoming.name}`);
 }
 
+/**
+ * The same real event often has a Luma page and a Devpost page. When a new url has a start time and a location, an existing event
+ * starting within 36 hours and sitting within about 1 km with the same first six letters of name is the same event (geocoded addresses are only roughly placed): it gets the new facts instead of a second row.
+ */
 export async function upsertEvent(e: Omit<Event, 'id'>): Promise<Event> {
+  const db = sql();
+  if (e.startsAt && e.lat != null && e.lng != null) {
+    const [same] = await db`select * from events where url <> ${e.url}
+      and not exists (select 1 from events x where x.url = ${e.url})
+      and starts_at between ${e.startsAt}::timestamptz - interval '36 hours' and ${e.startsAt}::timestamptz + interval '36 hours'
+      and abs(lat - ${e.lat}) < 0.01 and abs(lng - ${e.lng}) < 0.014
+      and left(regexp_replace(lower(name), '[^a-z0-9]', '', 'g'), 6) = left(regexp_replace(lower(${e.name}), '[^a-z0-9]', '', 'g'), 6) order by created_at limit 1`;
+    if (same) {
+      const [r] = await db`update events set ends_at = coalesce(ends_at, ${e.endsAt}), place_id = coalesce(place_id, ${e.placeId}) where id = ${same.id} returning *`;
+      return eventOf(r);
+    }
+  }
   const [r] = await sql()`insert into events (name, kind, url, starts_at, ends_at, lat, lng, place_id)
     values (${e.name}, ${e.kind}, ${e.url}, ${e.startsAt}, ${e.endsAt}, ${e.lat}, ${e.lng}, ${e.placeId})
     on conflict (url) do update set

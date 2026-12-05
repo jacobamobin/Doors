@@ -1,0 +1,92 @@
+import { sql } from './sql';
+import { upsertPerson } from './db';
+import { emptyCandidate, normName, type Candidate } from './candidates';
+import { PgJobStore } from './queue.pg';
+import { enqueue, type EnqueueOutcome } from './queue';
+import { classifyEventUrl } from './luma';
+import type { AgentEvent } from './types';
+
+const store = () => new PgJobStore();
+
+export async function createSession(name: string, lat: number | null, lng: number | null): Promise<string> {
+  const [s] = await sql()`insert into sessions (name_input, lat, lng, accepted_terms_at, status)
+    values (${name.trim()}, ${lat}, ${lng}, now(), 'candidates') returning id`;
+  const id = s.id as string;
+  await enqueue(store(), id, { kind: 'resolve_candidates', key: normName(name), payload: { name: name.trim() } }, 0);
+  return id;
+}
+
+export async function getSession(id: string) {
+  const [s] = await sql()`select id, name_input, lat, lng, person_id, status from sessions where id = ${id}`;
+  return s ?? null;
+}
+
+export async function getCandidates(sessionId: string): Promise<{ status: 'pending' | 'ready'; candidates: Candidate[] } | null> {
+  const s = await getSession(sessionId);
+  if (!s) return null;
+  const [job] = await sql()`select status, result from jobs where dedupe_key = ${'resolve_candidates:' + normName(s.name_input)}`;
+  if (job?.status === 'done') return { status: 'ready', candidates: (job.result?.data?.candidates as Candidate[]) ?? [emptyCandidate(s.name_input)] };
+  // A dead lookup must not trap the user: they can still start from their name.
+  if (job?.status === 'dead') return { status: 'ready', candidates: [emptyCandidate(s.name_input)] };
+  return { status: 'pending', candidates: [] };
+}
+
+export async function pickCandidate(sessionId: string, candidateId: string): Promise<{ personId: string } | { error: string }> {
+  const s = await getSession(sessionId);
+  if (!s) return { error: 'unknown session' };
+  const got = await getCandidates(sessionId);
+  const cand = got?.status === 'ready' ? got.candidates.find((c) => c.id === candidateId) : undefined;
+  if (!cand) return { error: 'unknown candidate' };
+  const db = sql();
+  const person = cand.empty
+    ? await upsertPerson({ name: s.name_input, confidence: 0.9 }, `rooms:session:${sessionId}`)
+    : await upsertPerson({ name: cand.name, devpost: cand.devpost, github: cand.github, photoUrl: cand.photoUrl, headline: cand.headline, confidence: 0.95 }, cand.sources[0] ?? '');
+  await db`update sessions set person_id = ${person.id}, status = 'building' where id = ${sessionId}`;
+  await db`insert into session_items (session_id, kind, node_id) values (${sessionId}, 'person', ${person.id}) on conflict do nothing`;
+  await db`insert into agent_events (session_id, agent, status, message) values (${sessionId}, 'rooms', 'done', ${'Starting from ' + person.name})`;
+  const jobs = store();
+  if (cand.devpost) await enqueue(jobs, sessionId, { kind: 'devpost_profile', key: cand.devpost.toLowerCase(), payload: { username: cand.devpost } }, 0);
+  if (cand.github) await enqueue(jobs, sessionId, { kind: 'github_profile', key: cand.github.toLowerCase(), payload: { login: cand.github } }, 0);
+  return { personId: person.id };
+}
+
+export async function addEventUrl(sessionId: string, url: string): Promise<{ outcome: EnqueueOutcome; kind: string } | null> {
+  const spec = classifyEventUrl(url);
+  if (!spec) return null;
+  const outcome = await enqueue(store(), sessionId, spec, 0);
+  return { outcome, kind: spec.kind };
+}
+
+export async function hidePerson(id: string): Promise<boolean> {
+  const rows = await sql()`update people set hidden = true where id = ${id} returning id`;
+  return rows.length > 0;
+}
+
+export async function stats() {
+  const [r] = await sql()`select
+    (select count(*)::int from sessions) as sessions,
+    (select count(*)::int from jobs where status = 'running') as running,
+    (select count(*)::int from sources) as pages`;
+  return { sessions: r.sessions as number, agentsRunning: r.running as number, pagesRead: r.pages as number };
+}
+
+export async function sessionStatus(sessionId: string) {
+  const [r] = await sql()`select
+    count(*) filter (where j.status = 'pending')::int as pending,
+    count(*) filter (where j.status = 'running')::int as running,
+    count(*) filter (where j.status = 'done')::int as done,
+    count(*) filter (where j.status = 'dead')::int as dead
+    from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId}`;
+  const s = await getSession(sessionId);
+  return { status: (s?.status as string) ?? 'unknown', pending: r.pending as number, running: r.running as number, done: r.done as number, dead: r.dead as number };
+}
+
+export async function agentEventsAfter(sessionId: string, after: number): Promise<AgentEvent[]> {
+  const rows = await sql()`select seq, at, agent, status, message, url from agent_events where session_id = ${sessionId} and seq > ${after} order by seq limit 200`;
+  return rows.map((r) => ({ seq: Number(r.seq), at: new Date(r.at).toISOString(), agent: r.agent, status: r.status, message: r.message, url: r.url }));
+}
+
+export async function itemsAfter(sessionId: string, after: number) {
+  const rows = await sql()`select seq, kind, node_id, added_at from session_items where session_id = ${sessionId} and seq > ${after} order by seq limit 200`;
+  return rows.map((r) => ({ seq: Number(r.seq), kind: r.kind as string, nodeId: r.node_id as string, addedAt: new Date(r.added_at).toISOString() }));
+}

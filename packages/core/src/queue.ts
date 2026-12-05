@@ -4,12 +4,18 @@ export type JobKind =
   | 'resolve_candidates' | 'devpost_profile' | 'devpost_project' | 'devpost_hackathon'
   | 'luma_event' | 'github_profile' | 'web_page' | 'place_research' | 'noop';
 
-export interface JobSpec { kind: JobKind; key: string; payload: Record<string, unknown> }
+export interface JobSpec {
+  kind: JobKind; key: string; payload: Record<string, unknown>;
+  /** How much deeper than its parent this job sits (default 1). Gallery projects use 0 so a hackathon's attendees are reached. */
+  depthStep?: number;
+}
 export interface JobResult {
   nodes: NodeRef[];
   next: JobSpec[];
   /** One line shown in the agent panel when the job finishes. */
   summary?: string;
+  /** Free-form payload kept on the job row (e.g. the candidate list). */
+  data?: unknown;
   url?: string;
 }
 
@@ -103,7 +109,7 @@ async function deliver(store: JobStore, sessionId: string, job: JobRow, result: 
     message: (result.summary ?? `${job.kind} finished: ${result.nodes.length} found`) + (cached ? ' (already researched)' : ''),
     url: result.url ?? null,
   });
-  for (const n of result.next) await enqueue(store, sessionId, n, depth + 1);
+  for (const n of result.next) await enqueue(store, sessionId, n, depth + (n.depthStep ?? 1));
 }
 
 export async function complete(store: JobStore, jobId: string, result: JobResult): Promise<void> {
