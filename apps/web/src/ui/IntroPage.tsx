@@ -30,7 +30,7 @@ export function IntroPage({ token }: { token: string }) {
     {p !== undefined && (
     <div className="intro-page">
       <div className="entry glass glass-strong" style={{ width: 460 }}>
-        <div className="brand" style={{ marginBottom: 6 }}><i />Rooms</div>
+        <div className="brand" style={{ marginBottom: 6 }}><i />Doors</div>
         {!p || state === 'used' ? (
           <p style={{ fontSize: 'var(--t-md)', color: 'var(--ink)' }}>This link has already been answered.</p>
         ) : state === 'ask' ? (
@@ -54,7 +54,7 @@ export function IntroPage({ token }: { token: string }) {
               <button className="btn go-btn" style={{ flex: 1 }} onClick={() => answer(false)}>Not now</button>
               <button className="btn primary go-btn" style={{ flex: 2 }} onClick={() => answer(true)}>Yes, introduce them</button>
             </div>
-            <div className="fine">Rooms never sends messages. Saying yes confirms you know each other.</div>
+            <div className="fine">Doors never sends messages. Saying yes confirms you know each other.</div>
           </>
         ) : (
           <div className="intro-done">

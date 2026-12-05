@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "test": "node --no-warnings --import ./src/dev/ts-resolve.mjs --test src/ui/*.test.ts"
   },
   "dependencies": {
     "@rooms/core": "workspace:*",

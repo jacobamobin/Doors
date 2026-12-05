@@ -80,8 +80,8 @@ function demoQuestions(g: Graph | null): string[] {
     door,
     'Who have I built the most with?',
     far ? `How do I get introduced to ${far}?` : 'Who should I meet next?',
-    // with the rehearsed door on key 2, the company door moves here
-    htv && hired ? hired : "What's coming up?",
+    // key 5: the company door the demo shows (a route through Aathithya to David Vu)
+    'Who can get me hired at IBM?',
     two.length === 2 ? `How do ${g.people[two[0]].name.split(' ')[0]} and ${g.people[two[1]].name.split(' ')[0]} connect?` : 'Who do I know near here?',
   ];
   return all;
@@ -296,7 +296,7 @@ export function AskBar() {
             else if (e.key === 'Escape') setClosed(true);
             else if (hits.length && (e.key === 'Tab' || (e.key === 'Enter' && sel > 0))) { e.preventDefault(); choose(hits[sel]); }
           }}
-          onBlur={() => setClosed(true)} onFocus={() => setClosed(false)} placeholder={waiting ? 'Loading your map…' : view === 'network' && !chips.length ? 'Type to filter everyone you know' : linkHint && !chips.length ? 'Paste a Luma or Devpost link for the event you are at' : placeholder} aria-label="Ask Rooms" />
+          onBlur={() => setClosed(true)} onFocus={() => setClosed(false)} placeholder={waiting ? 'Loading your map…' : view === 'network' && !chips.length ? 'Type to filter everyone you know' : linkHint && !chips.length ? 'Paste a Luma or Devpost link for the event you are at' : placeholder} aria-label="Ask Doors" />
         <button className="go" type="submit" aria-label="Ask">
           <svg width="17" height="17" viewBox="0 0 16 16" fill="none"><path d="M3 8h9M8.5 4.5 12 8l-3.5 3.5" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </button>
