@@ -44,6 +44,9 @@ export function Launch() {
   const [ripple, setRipple] = useState<{ x: number; y: number; key: number } | null>(null);
   // the white sequence itself: on from the pick, fading out when it hands over or reveals
   const [seq, setSeq] = useState<'on' | 'out' | null>(null);
+  // Esc or Skip: straight to the reveal, minimum or not
+  const skipped = useRef(false);
+  const skip = () => { skipped.current = true; useRooms.getState().skip(); };
   const fadeOut = () => { setSeq((v) => (v === 'on' ? 'out' : v)); setTimeout(() => setSeq((v) => (v === 'out' ? null : v)), FADE_MS + 60); };
 
   // a fresh pick starts it (a reopened session goes straight to the app)
@@ -54,6 +57,7 @@ export function Launch() {
       setT0(performance.now());
       setStage('seq');
       setSeq('on');
+      skipped.current = false;
       useRooms.getState().holdReady(true);
       document.documentElement.classList.add('launching');
       cover(true);
@@ -85,7 +89,7 @@ export function Launch() {
       const el = n - t0;
       const s = useRooms.getState();
       if (stage === 'seq' && el >= LAUNCH_MIN_MS && s.launchHold) s.holdReady(false);
-      if (s.phase === 'ready' && (stage === 'hold' || el >= LAUNCH_MIN_MS)) { reveal(); return; }
+      if (s.phase === 'ready' && (stage === 'hold' || el >= LAUNCH_MIN_MS || skipped.current)) { reveal(); return; }
       // on a phone the sequence itself is the compact fleet view: it stays, with its progress line, until ready
       if (stage === 'seq' && el >= LAUNCH_MAX_MS && window.innerWidth > 700) {
         setStage('hold');
@@ -100,7 +104,7 @@ export function Launch() {
   // Esc skips to the reveal
   useEffect(() => {
     if (stage !== 'seq' && stage !== 'hold') return;
-    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); useRooms.getState().skip(); } };
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); skip(); } };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
   }, [stage]);
@@ -115,27 +119,50 @@ export function Launch() {
 
   return (
     <>
-      {seq && t0 != null && <Sequence t0={t0} out={seq === 'out'} onSkip={() => useRooms.getState().skip()} />}
-      {ripple && <div key={ripple.key} className="ln-ripple" style={{ left: ripple.x, top: ripple.y }} aria-hidden><i /><i /><i /><span className="ln-door"><b /></span></div>}
+      {seq && t0 != null && <Sequence t0={t0} out={seq === 'out'} onSkip={skip} />}
+      {ripple && <Ripple key={ripple.key} x={ripple.x} y={ripple.y} />}
     </>
   );
 }
 
+/** The orange ripple and the door opening at your spot on the map; it follows you while the camera flies home. */
+function Ripple({ x, y }: { x: number; y: number }) {
+  const el = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let raf = 0;
+    const end = performance.now() + 1800;
+    const follow = () => {
+      const g = useRooms.getState().graph;
+      let at: { x: number; y: number } | null = null;
+      try { at = g ? world()?.screenOf({ kind: 'person', id: g.meId }) ?? null : null; } catch { /* no map */ }
+      if (at && el.current && at.x > 0 && at.y > 0 && at.x < innerWidth && at.y < innerHeight) { el.current.style.left = `${at.x}px`; el.current.style.top = `${at.y}px`; }
+      if (performance.now() < end) raf = requestAnimationFrame(follow);
+    };
+    raf = requestAnimationFrame(follow);
+    return () => cancelAnimationFrame(raf);
+  }, []);
+  return <div ref={el} className="ln-ripple" style={{ left: x, top: y }} aria-hidden><i /><i /><i /><span className="ln-door"><b /></span></div>;
+}
+
 const LIVE: FleetState[] = ['search', 'fetch', 'read', 'save', 'verify', 'think', 'other'];
 
-/** The GPU banks: one cell per lane, lit as the lane starts work. */
-function Banks({ fleet, boot }: { fleet: Fleet; boot: boolean }) {
+/**
+ * The run's slots: every slot it may grow to, in halves by slot range (the endpoint does not say which GPU served
+ * a call), lit as each lane starts work.
+ */
+function Banks({ fleet, total, boot }: { fleet: Fleet; total: number; boot: boolean }) {
   const bySlot = new Map(fleet.agents.map((a) => [a.slot, a]));
   const base = fleet.agents.some((a) => a.slot === 0) ? 0 : 1;
-  const banks = Array.from({ length: Math.max(1, fleet.gpus) }, (_, g) => g);
+  const per = fleet.perGpu || 64;
+  const halves = Array.from({ length: Math.max(1, Math.ceil(total / per)) }, (_, g) => g);
   return (
     <div className={`ln-banks ${boot ? 'boot' : ''}`}>
-      {banks.map((g) => {
-        const slots = Array.from({ length: Math.min(fleet.perGpu, fleet.width - g * fleet.perGpu) }, (_, i) => base + g * fleet.perGpu + i);
-        const busy = slots.filter((s) => { const a = bySlot.get(s); return a && a.state !== 'idle'; }).length;
+      {halves.map((g) => {
+        const slots = Array.from({ length: Math.min(per, total - g * per) }, (_, i) => base + g * per + i);
+        const busy = slots.filter((s) => { const a = bySlot.get(s); return !!a && LIVE.includes(a.state); }).length;
         return (
           <div key={g} className="ln-bank">
-            <div className="ln-bank-hd"><b>GPU {g + 1}</b><span className="tnum">{busy}/{slots.length} lanes</span></div>
+            <div className="ln-bank-hd"><b>Slots {slots[0]}–{slots[slots.length - 1]}</b><span className="tnum">{busy} working</span></div>
             <div className="ln-bar" aria-hidden><i style={{ width: `${(100 * busy) / Math.max(1, slots.length)}%` }} /></div>
             <ol className="ln-cells">
               {slots.map((s, i) => {
@@ -204,7 +231,11 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
   const cells: [string, number | null | undefined][] = [
     ['people', t?.people], ['events', t?.events], ['projects', projects], ['ties', graph ? graph.edges.length : null], ['pages read', pages],
   ];
-  const model = all.find((a) => a.model)?.model ?? null;
+  const run = swarm?.run;
+  const model = run?.model ?? all.find((a) => a.model)?.model ?? null;
+  const where = run?.gpuLabel ?? null;
+  const total = run?.maxWidth ?? fleet?.width ?? 0;
+  const inUse = run?.inUse ?? fleet?.totals.active ?? null;
   const tokens = swarm?.run?.tokens ?? fleet?.totals.tokens ?? null;
   const first = name.split(/\s+/)[0] || 'you';
   return (
@@ -215,12 +246,12 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
       </header>
       <div className="ln-body">
         <div className="ln-head">
-          <span className="ln-kicker"><span className="sw-pdot live" />{fleet ? 'Live on TELUS GPUs' : 'Live'}{fleet?.mock && <span className="flt-mock">mock data</span>}</span>
+          <span className="ln-kicker"><span className="sw-pdot live" />{where ? `Live on ${where}` : 'Live'}{fleet?.mock && <span className="flt-mock">mock data</span>}</span>
           <h1>{width != null ? <>Dispatching <span className="tnum">{width}</span> agents</> : 'Dispatching agents'}</h1>
           <p>Reading the public web for {first}{recalled > 0 ? `, with ${plural(recalled, 'page')} already in memory` : ''}.</p>
           {el >= LAUNCH_MAX_MS && <p className="ln-hold">Your doors open as soon as the first results are in.</p>}
         </div>
-        {fleet ? <Banks fleet={fleet} boot={el < 2400 && !still} /> : all.length > 0 && (
+        {fleet && total > 0 ? <Banks fleet={fleet} total={total} boot={el < 2400 && !still} /> : all.length > 0 && (
           <ol className="ln-agents">{shown.slice(0, 160).map((a) => <li key={a.id} className={`s-${a.status}`} />)}</ol>
         )}
         <div className="ln-counts">
@@ -229,15 +260,15 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
           ))}
         </div>
         <Sites agents={shown} />
-        {fleet && (
+        {(where || fleet) && (
           <footer className="ln-where">
             <div className="ln-run">
-              <span>Running on <b>{fleet.gpus} NVIDIA H200 GPU{fleet.gpus === 1 ? '' : 's'}</b> in Canada (TELUS)</span>
+              {where && <span>Running on <b>{where}</b></span>}
               {model && <span>Model <b>{model}</b></span>}
-              <span><b className="tnum">{fleet.totals.active}</b> of <b className="tnum">{fleet.width}</b> slots in use</span>
-              {tokens != null && tokens > 0 && <span><b className="tnum">{fmtTokens(tokens)}</b> tokens processed</span>}
+              {inUse != null && width != null && <span><b className="tnum">{inUse}</b> of <b className="tnum">{width}</b> slots in use</span>}
+              {tokens != null && tokens > 0 && <span><b className="tnum">{fmtTokens(tokens)}</b> tokens this run</span>}
             </div>
-            <p>Pages are read and enriched by an open model on Canadian GPUs. That text is not sent to any third-party AI provider.</p>
+            <p>Pages are read and enriched by an open model on Canadian GPUs.</p>
           </footer>
         )}
       </div>

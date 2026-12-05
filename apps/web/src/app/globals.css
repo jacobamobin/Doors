@@ -1676,7 +1676,7 @@ a.swl-pg:hover { color: var(--ink); text-decoration: underline; }
 .ld-more { position: absolute; z-index: 2; bottom: 26px; left: 50%; translate: -50% 0; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); animation: ldbob 2.4s ease-in-out infinite; }
 @keyframes ldbob { 50% { translate: -50% 4px; } }
 
-.ld-story { position: relative; z-index: 2; background: #fcfbf9; padding: 72px 40px 64px; min-height: 86vh; display: flex; flex-direction: column; align-items: center; }
+.ld-story { position: relative; z-index: 2; background: #fcfbf9; padding: 84px 40px 56px; min-height: 100vh; justify-content: center; display: flex; flex-direction: column; align-items: center; }
 .ld-beats { width: min(1160px, 100%); display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
 .ldb { display: flex; flex-direction: column; }
 .ldb h2 { margin: 18px 4px 6px; font-size: var(--t-lg); font-weight: 600; letter-spacing: -0.025em; }
@@ -1858,3 +1858,5 @@ html.launching .sw-stage, html.launching .cp-skip { visibility: hidden; }
   .cand { width: auto !important; }
 }
 .ln-head p.ln-hold { margin-top: 6px; font-size: 12px; color: var(--accent-ink); }
+.ld-privacy { margin: 10px 0 0; max-width: 560px; font-size: 11px; line-height: 1.5; color: var(--muted); text-align: center; }
+.ld-top { background: linear-gradient(to bottom, rgba(252,251,249,0.96) 60%, rgba(252,251,249,0)); }

@@ -150,6 +150,18 @@ export interface FleetBuilder {
   snapshot(opts?: { width?: number | null; endsAt?: number | null; perGpu?: number | null }): Fleet | null;
 }
 
+/**
+ * Core's agent_events carry their structured fields in `data` (phase start|end|final, callId, slot, tool, query, url, domain, ms, ok,
+ * tokens {in,out}, fromSlot, finding, final, recalled): lift them onto the event, with phase and ok read as the step's status.
+ */
+function flatten(o: Record<string, unknown> | null): Record<string, unknown> | null {
+  const d = o ? obj(o.data) : null;
+  if (!o || !d) return o;
+  const phase = typeof d.phase === 'string' ? d.phase : null;
+  const status = d.ok === false ? 'failed' : phase === 'start' ? 'running' : phase === 'end' || phase === 'final' ? 'done' : o.status;
+  return { ...o, ...d, at: o.at ?? d.at, status, final: d.final === true || phase === 'final', message: o.message };
+}
+
 /** Builds the fleet event by event, so a long run is not re-read on every update. */
 export function createFleetBuilder(): FleetBuilder {
   const bySlot = new Map<number, FleetAgent>();
@@ -165,7 +177,7 @@ export function createFleetBuilder(): FleetBuilder {
   let cache: { key: string; f: Fleet | null } | null = null;
   const totals = { active: 0, searches: 0, fetches: 0, tokensIn: 0, tokensOut: 0, tokens: 0, findings: 0, verified: 0, newPeople: 0, handoffs: 0, recalled: 0 };
   const one = (raw: unknown) => {
-    const o = obj(raw);
+    const o = flatten(obj(raw));
     if (!o) return;
     const slot = num(o.slot);
     if (slot == null || slot < 1 || slot > 4096) return;

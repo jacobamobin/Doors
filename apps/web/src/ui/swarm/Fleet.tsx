@@ -1,6 +1,6 @@
 'use client';
 /**
- * The live fleet on the swarm stage: every lane at once as its own tile, banked per GPU, each tile
+ * The live fleet on the swarm stage: every lane at once as its own tile, in halves by slot range (the endpoint does not say which GPU served a call), each tile
  * saying its goal, its current tool step and how many steps it has taken, lighting up when it saves a
  * verified finding. Leads handed between lanes through the frontier arc from the lane that found the
  * lead to the lane that took it. Hover a tile for its trace, click to keep it open. Live meters above,
@@ -213,7 +213,7 @@ function Trace({ a, pinned, left, onClose }: { a: FleetAgent; pinned: boolean; l
     <aside className={`flt-trace ${pinned ? 'pinned' : ''} ${left ? 'left' : ''}`} aria-label={`Agent ${a.slot} trace`}>
       <header>
         <b>Agent {a.slot}</b>
-        <span>GPU {a.gpu + 1} · {a.steps} steps · {a.findings} findings{a.verified ? ` · ${a.verified} verified` : ''}</span>
+        <span>{a.steps} steps · {a.findings} findings{a.verified ? ` · ${a.verified} verified` : ''}</span>
         {pinned && <button type="button" className="sws-x" onClick={onClose} aria-label="Close the trace"><svg width="10" height="10" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>}
       </header>
       <div className="flt-tr-body">
@@ -313,7 +313,7 @@ export function FleetBoard({ fleet }: { fleet: Fleet }) {
           const act = b.filter((a) => a.state !== 'idle' && a.state !== 'done' && a.state !== 'failed' && a.state !== 'recalled').length;
           return (
             <section key={g} className="flt-bank">
-              <div className="flt-bank-hd"><b>GPU {g + 1}</b><span className="tnum">{act} of {b.length} working</span>{g === 0 ? <span className="flt-key"><i className="k-search">⌕</i>search <i className="k-fetch">↓</i>fetch <i className="k-read">▤</i>read <i className="k-save">✦</i>save <i className="k-verify">✓</i>verify <i>◷</i>recalled</span> : null}<span className="flt-tel">TELUS</span></div>
+              <div className="flt-bank-hd"><b>Slots {b[0]?.slot ?? g * fleet.perGpu + 1}–{b[b.length - 1]?.slot ?? (g + 1) * fleet.perGpu}</b><span className="tnum">{act} of {b.length} working</span>{g === 0 ? <span className="flt-key"><i className="k-search">⌕</i>search <i className="k-fetch">↓</i>fetch <i className="k-read">▤</i>read <i className="k-save">✦</i>save <i className="k-verify">✓</i>verify <i>◷</i>recalled</span> : null}</div>
               <ol className="flt-grid">
                 {b.map((a, i) => <Tile key={a.slot} a={a} sig={tileSig(a)} i={i + g * 8} on={shown === a.slot} fresh={a.lastVerifiedAt != null && fleet.lastAt - a.lastVerifiedAt < 1400} onHover={setHover} onPick={pick} reg={reg} />)}
               </ol>

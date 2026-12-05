@@ -253,12 +253,12 @@ function BeatAsk() {
   );
 }
 
-type Counts = { people: number; projects: number; events: number; ties: number; pages: number };
+type Counts = { people: number; projects: number; events: number; sourcePages: number };
 function useCounts() {
   const [c, setC] = useState<Counts | null>(null);
   useEffect(() => {
     let stop = false;
-    fetch('/api/counts').then((r) => (r.ok ? r.json() : null)).then((j) => { if (!stop && j && typeof j.people === 'number') setC(j); }).catch(() => {});
+    fetch('/api/stats/world').then((r) => (r.ok ? r.json() : null)).then((j) => { if (!stop && j && typeof j.people === 'number' && typeof j.sourcePages === 'number') setC(j); }).catch(() => {});
     return () => { stop = true; };
   }, []);
   return c;
@@ -358,6 +358,7 @@ export function Landing() {
           <p className="ld-sub">It reads what is public about you: the people you built with, the events you crossed paths at, and who can get you in.</p>
           <div className="ld-box">
             <input ref={input} className="ld-input" placeholder="Type your name" value={name} onChange={(e) => { setName(e.target.value); setHint(false); }}
+              onKeyDown={(e) => { if (e.key.length === 1 && (scroller.current?.scrollTop ?? 0) > 40) toTop(); }}
               autoComplete="off" spellCheck={false} aria-label="Your full name" aria-describedby="ld-terms" autoFocus disabled={busy} />
             <button className="ld-go" type="submit" aria-label="Start" disabled={busy}>
               {busy ? <i className="spin" /> : <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden><path d="M4 9h10M10 5l4 4-4 4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>}
@@ -397,8 +398,9 @@ export function Landing() {
           </article>
         </div>
         <p className={`ld-counts tnum ${counts ? 'on' : ''}`} aria-live="polite">
-          {counts ? <>So far: <b>{fmt(counts.people)}</b> people, <b>{fmt(counts.projects)}</b> projects, <b>{fmt(counts.events)}</b> events, <b>{fmt(counts.ties)}</b> ties, from <b>{fmt(counts.pages)}</b> pages read.</> : ' '}
+          {counts ? <>So far: <b>{fmt(counts.people)}</b> people, <b>{fmt(counts.projects)}</b> projects and <b>{fmt(counts.events)}</b> events, from <b>{fmt(counts.sourcePages)}</b> public pages read.</> : ' '}
         </p>
+        <p className="ld-privacy">Pages are read and enriched by an open model on Canadian GPUs. The chat assistant uses a separate model and sees only short excerpts when you ask it something.</p>
         <p className="ld-close">The people who can get you in are already on the public web. Doors finds the route.</p>
         <button type="button" className="ld-back" onClick={toTop}>
           <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden><path d="M3 7.5 6 4.5l3 3" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" /></svg>
