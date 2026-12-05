@@ -1,5 +1,6 @@
 import { fetchPage } from './fetch';
-import { upsertPlace } from './db';
+import { placeOf, upsertPlace } from './db';
+import { sql } from './sql';
 import type { Place } from './types';
 
 type Raw = {
@@ -28,6 +29,13 @@ export function mapPlace(raw: unknown): Omit<Place, 'id'> {
 
 /** Photon text search (OpenStreetMap), max 5, upserted. */
 export async function searchPlaces(q: string, near: { lat: number; lng: number }): Promise<Place[]> {
+  const local = await localPlaces(q).catch(() => []);
+  const remote = await searchPhoton(q, near).catch(() => []);
+  const seen = new Set(local.map((p) => p.id));
+  return [...local, ...remote.filter((p) => !seen.has(p.id))].slice(0, 5);
+}
+
+async function searchPhoton(q: string, near: { lat: number; lng: number }): Promise<Place[]> {
   const url = `https://photon.komoot.io/api?q=${encodeURIComponent(q)}&limit=5&lat=${near.lat.toFixed(3)}&lon=${near.lng.toFixed(3)}`;
   const page = await fetchPage(url);
   const j = JSON.parse(page.html) as { features?: unknown[] };
@@ -54,8 +62,30 @@ export async function nearbyPlaces(b: { south: number; west: number; north: numb
   return out;
 }
 
+const COARSE = new Set(['city', 'district', 'state', 'county', 'country', 'locality', 'other', 'postcode', 'borough', 'region']);
+/** True when a Photon feature is a specific building, street address or named venue (not a city, district or postcode). */
+export function isStreetLevel(f: unknown): boolean {
+  const p = (f as Raw)?.properties ?? {};
+  if (p.housenumber) return true;
+  if (COARSE.has(String(p.type))) return false;
+  return p.type === 'house' || p.type === 'street' || ['amenity', 'building', 'office', 'tourism', 'leisure', 'shop', 'education', 'craft', 'historic'].includes(String(p.osm_key));
+}
+
+/** Places we already know (companies, venues) whose name or alias starts with the query. */
+export async function localPlaces(q: string): Promise<Place[]> {
+  const like = `${q.trim().replace(/[%_]/g, '')}%`;
+  const rows = await sql()`select * from places where name ilike ${like} or exists (select 1 from unnest(aliases) a where a ilike ${like}) order by (kind = 'company') desc, name limit 5`;
+  return rows.map(placeOf);
+}
+
 /** Best-effort location text -> Place. Online and virtual events have no place. */
 export async function geocodeText(text: string, near = { lat: 43.65, lng: -79.38 }): Promise<Place | null> {
   if (/^(online|virtual|remote)\b/i.test(text.trim())) return null;
-  return (await searchPlaces(text, near))[0] ?? null;
+  const url = `https://photon.komoot.io/api?q=${encodeURIComponent(text)}&limit=3&lat=${near.lat.toFixed(3)}&lon=${near.lng.toFixed(3)}`;
+  const j = JSON.parse((await fetchPage(url)).html) as { features?: unknown[] };
+  for (const f of j.features ?? []) {
+    if (!isStreetLevel(f)) continue;
+    try { return await upsertPlace(mapPlace(f)); } catch { /* try the next feature */ }
+  }
+  return null; // no street-level match: leave the event unplaced rather than guess
 }

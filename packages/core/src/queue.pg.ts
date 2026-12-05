@@ -1,4 +1,5 @@
 import { sql } from './sql';
+import { addEdge } from './db';
 import type { NodeRef } from './types';
 import { dedupeKeyOf, type JobKind, type JobResult, type JobRow, type JobSpec, type JobStatus, type JobStore, type SessionEvent } from './queue';
 
@@ -81,6 +82,15 @@ export class PgJobStore implements JobStore {
   }
   async reset(jobId: string) {
     await this.db`update jobs set status = 'pending', attempts = 0, result = null, finished_at = null, error = null, locked_at = null where id = ${jobId}`;
+  }
+  /** The session owner is at an event they added: attended edge, evidence "You added this event". */
+  async userAddedEvents(sessionId: string, eventIds: string[]) {
+    if (!eventIds.length) return;
+    const [s] = await this.db`select person_id from sessions where id = ${sessionId}`;
+    if (!s?.person_id) return;
+    const evs = await this.db`select id, url from events where id = any(${eventIds}::uuid[])`;
+    for (const e of evs)
+      await addEdge({ src: { kind: 'person', id: s.person_id }, dst: { kind: 'event', id: e.id }, kind: 'attended', evidence: 'You added this event', sourceUrl: e.url, confidence: 0.9 });
   }
   async reapStale(olderThanMs: number, max: number) {
     const rows = await this.db`

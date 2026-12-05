@@ -64,5 +64,5 @@ export const devpostHackathon: Handler = async (payload, ctx) => {
     g.projectSlugs.forEach((s) => slugs.add(s));
     if (!g.hasNext) break;
   }
-  return { nodes: [{ kind: 'event', id: ev.id }], next: [...slugs].slice(0, 3).map((s) => ({ ...projectJob(s), depthStep: 0 })), summary: `${h.name}: ${Math.min(slugs.size, 3)} gallery projects`, url };
+  return { nodes: [{ kind: 'event', id: ev.id }], next: [...slugs].slice(0, payload.full ? 24 : 3).map((s) => ({ ...projectJob(s), depthStep: 0 })), summary: `${h.name}: ${Math.min(slugs.size, payload.full ? 24 : 3)} gallery projects`, url };
 };

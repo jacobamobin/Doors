@@ -59,6 +59,6 @@ export function classifyEventUrl(url: string): JobSpec | null {
   if (slug) return { kind: 'luma_event', key: slug, payload: { url: `https://luma.com/${slug}` } };
   const m = u.hostname.match(/^([a-z0-9-]+)\.devpost\.com$/i);
   if (m && !['www', 'info', 'secure', 'help'].includes(m[1].toLowerCase()))
-    return { kind: 'devpost_hackathon', key: m[1].toLowerCase(), payload: { subdomain: m[1].toLowerCase() } };
+    return { kind: 'devpost_hackathon', key: m[1].toLowerCase(), payload: { subdomain: m[1].toLowerCase(), full: true } };
   return { kind: 'web_page', key: u.href, payload: { url: u.href } };
 }

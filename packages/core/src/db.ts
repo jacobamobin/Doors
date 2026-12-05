@@ -105,12 +105,13 @@ export async function upsertEvent(e: Omit<Event, 'id'>): Promise<Event> {
   return eventOf(r);
 }
 
-export async function upsertPlace(p: Omit<Place, 'id'>): Promise<Place> {
+export async function upsertPlace(p: Omit<Place, 'id'>, aliases: string[] = []): Promise<Place> {
   const db = sql();
   if (p.externalId) {
-    const [r] = await db`insert into places (name, kind, address, lat, lng, photo_url, external_id)
-      values (${p.name}, ${p.kind}, ${p.address}, ${p.lat}, ${p.lng}, ${p.photoUrl}, ${p.externalId})
-      on conflict (external_id) do update set address = coalesce(places.address, excluded.address), photo_url = coalesce(places.photo_url, excluded.photo_url)
+    const [r] = await db`insert into places (name, kind, address, lat, lng, photo_url, external_id, aliases)
+      values (${p.name}, ${p.kind}, ${p.address}, ${p.lat}, ${p.lng}, ${p.photoUrl}, ${p.externalId}, ${aliases})
+      on conflict (external_id) do update set address = coalesce(places.address, excluded.address), photo_url = coalesce(places.photo_url, excluded.photo_url),
+        aliases = (select array(select distinct unnest(places.aliases || excluded.aliases)))
       returning *`;
     return placeOf(r);
   }

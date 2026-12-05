@@ -55,6 +55,8 @@ export interface JobStore {
   reset(jobId: string): Promise<void>;
   /** Running jobs locked longer than `olderThanMs` go back to pending (or dead at max attempts). */
   reapStale(olderThanMs: number, max: number): Promise<number>;
+  /** Optional: called when a job the user added directly (depth 0 event page) is delivered to a session. */
+  userAddedEvents?(sessionId: string, eventIds: string[]): Promise<void>;
 }
 
 export const MAX_DEPTH = 2;
@@ -103,6 +105,8 @@ async function sessionsHas(store: JobStore, jobId: string, sessionId: string) {
 
 async function deliver(store: JobStore, sessionId: string, job: JobRow, result: JobResult, depth: number, cached: boolean) {
   await store.addItems(sessionId, result.nodes);
+  if (depth === 0 && (job.kind === 'luma_event' || job.kind === 'devpost_hackathon') && store.userAddedEvents)
+    await store.userAddedEvents(sessionId, result.nodes.filter((n) => n.kind === 'event').map((n) => n.id));
   await store.addEvent(sessionId, {
     agent: job.kind,
     status: 'done',
