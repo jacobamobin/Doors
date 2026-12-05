@@ -16,7 +16,7 @@ import { useSwarm } from './swarm/data';
 import { AgentsPill, COLLAPSE_MS, SwarmView } from './swarm/Swarm';
 import { StreetPassPanel } from './StreetPass';
 import { turnLocationOn } from './location';
-import { buildBriefing, loadBriefing, type BriefDoor, type Briefing } from './briefing';
+import { buildBriefing, doorIds, fetchBriefing, type BriefDoor, type Briefing } from './briefing';
 
 const TIER_LABEL: Record<BriefDoor['tier'], string> = { known: 'You know', oneHop: 'One hop', outside: 'Outside' };
 
@@ -33,31 +33,56 @@ export function DoorMark({ size = 16 }: { size?: number }) {
 
 /** The server's briefing for this session, or one built here from the graph (the server gets 2.5 s). */
 /** how long the companion waits for the server's briefing before building one from the graph */
-export const BRIEFING_WAIT_MS = 4500;
+export const BRIEFING_POLL_MS = 700;
+/** consecutive failures (not "still building") before the briefing is built here from the graph */
+const BRIEFING_MAX_FAILS = 5;
 
 /**
- * The server's briefing for this session, or (after BRIEFING_WAIT_MS, or on any failure) one built
- * here from the graph. Decided once per session: whichever arrives first is kept, so the doors never
- * swap under the reader. Null while it is still being found.
+ * The server's briefing for this session. Until one is ready (the server says `{ ready: false }` while the
+ * session builds) it is polled every BRIEFING_POLL_MS and the panel shows "Finding your doors"; only an
+ * endpoint that keeps failing (or a fixture with no session) gets the one built here from the graph.
+ * Once shown, it is looked at once more when the session settles or its people count changes, and the
+ * doors are replaced only if they are different doors. Null while it is still being found.
  */
-function useBriefing(): Briefing | null {
+function useBriefing(settled: boolean): Briefing | null {
   const phase = useRooms((s) => s.phase);
   const sessionId = useRooms((s) => s.sessionId);
   const graph = useRooms((s) => s.graph);
+  const people = graph ? Object.keys(graph.people).length : 0;
   const [got, setGot] = useState<{ sid: string | null; b: Briefing } | null>(null);
   const ready = phase === 'ready' && !!graph;
+  const sid = isFixture() ? null : sessionId;
   useEffect(() => {
     if (!ready) return;
-    const sid = isFixture() ? null : sessionId;
     if (got && got.sid === sid) return;
-    let live = true;
-    const settle = (b: Briefing) => { if (live) { live = false; setGot({ sid, b }); } };
-    const local = () => { const g = useRooms.getState().graph; if (g) settle(buildBriefing(g)); };
-    const t = setTimeout(local, BRIEFING_WAIT_MS);
-    loadBriefing(sid, useRooms.getState().graph!).then(settle).catch(local).finally(() => clearTimeout(t));
-    return () => { live = false; clearTimeout(t); };
-  }, [ready, sessionId]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!ready || !got) return null;
+    if (!sid) { setGot({ sid, b: buildBriefing(useRooms.getState().graph!) }); return; }
+    let stop = false, fails = 0;
+    let t: ReturnType<typeof setTimeout> | null = null;
+    const tick = async () => {
+      const r = await fetchBriefing(sid);
+      if (stop) return;
+      if (r && r !== 'pending') return setGot({ sid, b: r });
+      fails = r === 'pending' ? 0 : fails + 1;
+      const g = useRooms.getState().graph;
+      if (fails >= BRIEFING_MAX_FAILS && g) return setGot({ sid, b: buildBriefing(g) });
+      t = setTimeout(tick, BRIEFING_POLL_MS);
+    };
+    void tick();
+    return () => { stop = true; if (t) clearTimeout(t); };
+  }, [ready, sid]); // eslint-disable-line react-hooks/exhaustive-deps
+  // one more look when the session settles or finds more people: new doors replace the old, the same doors stay put
+  const shown = got && got.sid === sid && got.b.source === 'server' ? got : null;
+  useEffect(() => {
+    if (!shown?.sid) return;
+    const at = shown;
+    let stop = false;
+    const t = setTimeout(async () => {
+      const r = await fetchBriefing(at.sid!);
+      if (!stop && r && r !== 'pending' && doorIds(r) !== doorIds(at.b)) setGot({ sid: at.sid, b: r });
+    }, 900);
+    return () => { stop = true; clearTimeout(t); };
+  }, [settled, people]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!ready || !got || got.sid !== sid) return null;
   return got.b;
 }
 
@@ -128,7 +153,16 @@ function useAgenda(): { items: AgendaItem[]; status: string } {
               const g = useRooms.getState().graph;
               // one of your own rooms opens its card on the map; a city event flies to its venue
               if (ref?.id && ref.kind === 'event' && g?.events[ref.id]) { useRooms.getState().select(ref); world()?.flyTo(ref); }
-              else if (lat != null && lng != null) world()?.flyToCity(String(x.id ?? ''), undefined, { lat, lng, url });
+              else if (lat != null && lng != null) {
+                // a city event: its card opens with the flight (the city's own copy when loaded, else this row's)
+                const id = String(x.id ?? ''), lc = title.toLowerCase();
+                const known = useCity.getState().events.find((e) => e.id === id || e.name.toLowerCase() === lc);
+                const ev: CityEvent = known ?? { id, name: title, startsAt: new Date(t).toISOString(), endsAt: typeof x.endsAt === 'string' ? x.endsAt : null,
+                  lat, lng, placeName: typeof x.placeName === 'string' ? x.placeName : null, url: url ?? '', source: url && /devpost/.test(url) ? 'devpost' : 'luma',
+                  hosts: [], attendeeCount: null, tags: [], postCount: 0, mine: false };
+                useCity.getState().openEvent(ev);
+                world()?.flyToCity(ev.id, undefined, { lat, lng, url });
+              }
               else if (q) ask(q);
             } }];
         }));
@@ -238,8 +272,8 @@ export function Companion() {
   const view = useRooms((s) => s.view);
   const ask = useRooms((s) => s.ask);
   const toggleView = useRooms((s) => s.toggleView);
-  const brief = useBriefing();
   const swarm = useSwarm();
+  const brief = useBriefing(!!swarm?.settled);
   // the city calendar data feeds the agenda, and its flag keeps the map's framing clear of this panel
   useEffect(() => { if (phase === 'ready') useCity.getState().setCalendar(true); }, [phase]);
   const skip = useRooms((s) => s.skip);
@@ -266,10 +300,8 @@ export function Companion() {
   const openDoor = (d: BriefDoor) => {
     setActive(d.id);
     const s = useRooms.getState();
-    if (d.ref && view === 'map' && (d.ref.kind === 'person' || d.ref.kind === 'event' || d.ref.kind === 'place')) {
-      s.setHighlight({ nodes: [d.ref], edges: [] });
-      try { world()?.frame([d.ref], 0, d.ref.kind === 'person' ? 'people' : 'me'); } catch { /* not on the map */ }
-    }
+    // light it now; the answer frames the map (framing one ref on its own dove into a single building)
+    if (d.ref && view === 'map' && (d.ref.kind === 'person' || d.ref.kind === 'event' || d.ref.kind === 'place')) s.setHighlight({ nodes: [d.ref], edges: [] });
     ask(d.ask);
   };
   const back = () => {

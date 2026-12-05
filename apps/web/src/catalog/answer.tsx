@@ -124,6 +124,9 @@ function Trail({ answer }: { answer: Answer }) {
   );
 }
 
+/** fit levels: 1 folds the trail, 2 drops follow-ups and blurbs and compacts rows, 3 drops the chips, 4-6 cap lists at 3, 2, 1 */
+const FIT_MAX = 6;
+
 export function AnswerView({ answer }: { answer: Answer }) {
   const ask = useRooms((s) => s.ask);
   // an intro or draft card already has the primary "draft" button; no chip repeating it
@@ -159,15 +162,19 @@ export function AnswerView({ answer }: { answer: Answer }) {
     };
   }, [answer.blocks]);
   // the card fits the screen whatever the agent wrote: when it would scroll inside itself, the
-  // finished trail folds away first, then each people list shows fewer rows (the rest behind "more")
+  // finished trail folds away first, then the follow-up chips and blurbs go and the rows go compact,
+  // and only then does each people list show fewer rows (the rest behind "more")
   const box = useRef<HTMLDivElement>(null);
   const [fit, setFit] = useState(0);
   useEffect(() => { setFit(0); }, [answer.blocks, answer.followUps]);
   useLayoutEffect(() => {
     if (answer.status === 'thinking') return;
     const card = box.current?.closest('.card');
-    if (!card || fit >= 4) return;
-    const check = () => { if (card.scrollHeight > card.clientHeight + 1) setFit((f) => Math.min(4, Math.max(f, fit + 1))); };
+    if (!card || fit >= FIT_MAX) return;
+    // measured against the room the card can have, not its height while it is still growing open
+    // (which used to fold every list to one row on a short screen)
+    const room = () => Math.max(card.clientHeight, card.parentElement?.clientHeight ?? 0);
+    const check = () => { if (card.scrollHeight > room() + 1) setFit((f) => Math.min(FIT_MAX, Math.max(f, fit + 1))); };
     check();
     // the card grows open and its rows animate in: look again as its size settles
     const ro = new ResizeObserver(check);
@@ -175,9 +182,9 @@ export function AnswerView({ answer }: { answer: Answer }) {
     if (box.current) ro.observe(box.current);
     return () => ro.disconnect();
   }, [answer.status, fit]);
-  const cap = fit >= 4 ? 1 : fit >= 3 ? 2 : fit >= 2 ? 3 : 4;
+  const cap = fit >= 6 ? 1 : fit >= 5 ? 2 : fit >= 4 ? 3 : 4;
   return (
-    <div ref={box} className={fit >= 1 ? 'fit-trail' : ''}>
+    <div ref={box} className={`${fit >= 1 ? 'fit-trail' : ''} ${fit >= 2 ? 'fit-tight' : ''} ${fit >= 3 ? 'fit-chips' : ''}`}>
       <Trail answer={answer} />
       {answer.blocks && tidy(answer.blocks).map((b, i, all) => (
         <div key={i} className={`blk b-${b.type}`} style={{ animationDelay: `${Math.min(i, 6) * 55}ms` }}>

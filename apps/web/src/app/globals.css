@@ -1401,7 +1401,6 @@ a.att-row:hover, button.att-row:hover { background: rgba(255,255,255,0.8); }
    important rows so a door card still fits unscrolled: the stats strip, the "Next door" chips, the
    follow-up chips, and the forwardable blurb under a draft. */
 @media (max-height: 780px) {
-  .companion .card.open :is(.blk.b-stats, .blk.b-chips, .fups) { display: none; }
   .companion .card.open .msg .blurb { display: none; }
   .cp-lead { font-size: 16px; }
   .companion { top: 12px; bottom: 12px; }
@@ -1413,3 +1412,28 @@ a.att-row:hover, button.att-row:hover { background: rgba(255,255,255,0.8); }
 .door-tile .dt-why { -webkit-line-clamp: 3; line-clamp: 3; }
 .door-tile .dt-foot { flex-direction: column; align-items: flex-start; gap: 2px; }
 .door-tile .dt-act { margin-left: 0; max-width: 100%; }
+
+/* an answer card that would scroll: follow-ups and blurbs go first, then rows go compact (names stay) */
+.fit-tight .fups, .fit-tight .msg .blurb { display: none !important; }
+.fit-tight .crow { padding-top: 4px; padding-bottom: 4px; min-height: 0; }
+.fit-tight .crow .av { width: 28px !important; height: 28px !important; font-size: 10px !important; }
+.fit-tight .sect { margin-top: 4px !important; }
+.fit-tight .drow { padding-top: 3px; padding-bottom: 3px; }
+.fit-tight .drow .nm2 { font-size: 14px; line-height: 18px; }
+.fit-tight .drow .evd { line-height: 16px; }
+.fit-tight .drow .evd .srci { line-height: 16px; }
+.fit-tight .drow .av { width: 30px !important; height: 30px !important; }
+.fit-tight .c-door .tier + .tier { margin-top: 4px; }
+/* then the secondary chips under the card go, before any list is cut */
+.fit-chips .blk.b-chips { display: none; }
+/* the intro card repeats the route the path block above it already shows: on a tight card, once is enough */
+.fit-tight:has(.blk.b-path) .c-intro .ipath { display: none; }
+/* compare: names and values wrap to two lines instead of cutting off */
+.cmp-row > span, .cmp-h span { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; line-height: 1.3; }
+.cmp-row { align-items: start; }
+.cmp-row.hd { align-items: center; }
+/* agenda titles get two lines */
+.ag-what b { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; line-height: 1.3; }
+/* StreetPass in the companion: the when/where line wraps (no "· ab…"), the strength pill sits inside the panel */
+.cp-street .sp-row { margin: 0; padding-left: 4px; padding-right: 6px; }
+.cp-street .sp-row .ev { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }

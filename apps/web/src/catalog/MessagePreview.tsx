@@ -13,16 +13,19 @@ import { fetchDraft, isFixture, watchDraft } from '@/state/api';
 const TYPE_BUDGET_MS = 2000;
 /** On its own a draft types at this rate, and never slower than the budget allows. */
 const CPS = 90;
+/** Once the text is here, the type-in never takes longer than this: a chat bubble is quick, an email a little longer. */
+const REVEAL_CAP_MS: Partial<Record<Channel, number>> = { gmail: 900 };
+const REVEAL_CAP_DEFAULT_MS = 600;
 /**
  * Types text in by wall time (performance.now, not the shared clock, which caps a frame at 50 ms
  * and so ran slow on a busy page), finishing by `deadline` whatever the channel or length: time spent
  * waiting for the server's draft comes out of the same budget. A timer finishes it even if no frame runs.
  */
-function useTyped(text: string, deadline: number) {
+function useTyped(text: string, deadline: number, cap: number) {
   const [n, setN] = useState(0);
   useEffect(() => {
     const start = performance.now();
-    const dur = Math.min(text.length / CPS * 1000, Math.max(0, deadline - start));
+    const dur = Math.min(text.length / CPS * 1000, Math.max(0, deadline - start), cap);
     if (!text.length || dur < 60) { setN(text.length); return; }
     setN(0);
     let raf = 0;
@@ -34,13 +37,13 @@ function useTyped(text: string, deadline: number) {
     raf = requestAnimationFrame(tick);
     const end = setTimeout(() => { cancelAnimationFrame(raf); setN(text.length); }, dur + 30);
     return () => { cancelAnimationFrame(raf); clearTimeout(end); };
-  }, [text, deadline]);
+  }, [text, deadline, cap]);
   return { shown: text.slice(0, n), typing: n < text.length };
 }
 
 function Screen({ d, to, pending, deadline, live }: { d: Draft; to: Person; pending?: boolean; deadline: number; live?: boolean }) {
   // streamed text is already arriving at reading speed: show it as it comes, no type-in
-  const typed = useTyped(pending ? '' : d.body, live ? 0 : deadline);
+  const typed = useTyped(pending ? '' : d.body, live ? 0 : deadline, REVEAL_CAP_MS[d.channel] ?? REVEAL_CAP_DEFAULT_MS);
   // the full text is laid out invisibly underneath, so the bubble has its final size from the first
   // letter and nothing below it moves while it types
   // while the server writes, the local draft holds the space invisibly and a quiet typing indicator
