@@ -40,6 +40,7 @@ export const eventOf = (r: R): Event => ({
   ...(r.starts_at && isAllDay(new Date(r.starts_at).toISOString(), r.ends_at ? new Date(r.ends_at).toISOString() : null) ? { allDay: true } : {}),
   ...(r.post_count ? { postCount: Number(r.post_count) } : {}),
   ...(r.cover_url ? { coverUrl: String(r.cover_url) } : {}),
+  ...(r.attendee_count ? { attendeeCount: Number(r.attendee_count) } : {}),
 });
 const ABBR: Record<string, string> = { east: 'e', west: 'w', north: 'n', south: 's', street: 'st', avenue: 'ave', road: 'rd', boulevard: 'blvd', drive: 'dr' };
 const addrKey = (s: string) => s.toLowerCase().replace(/[.,]/g, '').split(/\s+/).map((w) => ABBR[w] ?? w).join(' ');

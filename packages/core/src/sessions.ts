@@ -69,12 +69,13 @@ export async function pickCandidate(sessionId: string, candidateId: string): Pro
 
 /**
  * Events this person is registered for on Luma (their own data, added with scripts/attended.mts) are read again in every new session, so their hosts come in.
+ * Only that evidence counts: an event someone pasted into another session ("You added this event") never follows the person into new sessions.
  * `front`: the ones that have not ended (HackAI when it is on now, next week's meetup) are depth 0 and part of ready, whether or not location is on.
  * `late`: finished ones are depth 3, read after the Devpost chain and never counted by ready.
  */
 export async function enqueueRemembered(sessionId: string, personId: string, phase: 'front' | 'late' | 'all' = 'all'): Promise<number> {
   const rows = await sql()`select ev.url, ev.kind, ev.starts_at, ev.ends_at from edges ed join events ev on ev.id = ed.dst_id
-    where ed.src_id = ${personId} and ed.kind = 'attended' and (ed.evidence like ${LUMA_GOING + '%'} or ed.evidence = 'You added this event') and not ed.hidden and ev.merged_into is null`;
+    where ed.src_id = ${personId} and ed.kind = 'attended' and ed.evidence like ${LUMA_GOING + '%'} and not ed.hidden and ev.merged_into is null`;
   const now = Date.now();
   const live = (r: { starts_at: Date | null; ends_at: Date | null; kind: string }) => !!r.starts_at && (r.ends_at ? +r.ends_at : +r.starts_at + (r.kind === 'hackathon' ? 48 : 4) * 3600_000) >= now;
   let n = 0;

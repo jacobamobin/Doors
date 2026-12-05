@@ -35,3 +35,15 @@ describe('Ethan and Aathithya (QA 9)', () => {
     expect(c.text).not.toMatch(/Qiu/);
   });
 });
+
+describe('the asker is the bridge', () => {
+  const g: Graph = {
+    meId: 'me', places: {}, events: {},
+    people: Object.fromEntries([p('me', 'Jacob Mobin'), p('chac', 'Ethan Chac'), p('aat', 'Aathithya Ananth')].map((x) => [x.id, x])),
+    edges: [e('1', 'me', 'chac', 'Built "Pocket GPT" together'), e('2', 'me', 'aat', 'Built "Bin Buddy" together')],
+  };
+  test('says "you", not the asker\'s name', () => {
+    const c = describeConnection(g, 'chac', 'aat')!;
+    expect(c.text).toBe('Ethan Chac and Aathithya Ananth both built with you: Pocket GPT with Ethan, Bin Buddy with Aathithya.');
+  });
+});

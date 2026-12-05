@@ -37,9 +37,14 @@ export function describeConnection(g: Graph, aId: string, bId: string): Connecti
   if (!found || !found.steps.length) return null;
   const { steps, strength } = found;
   const first = (id: string) => g.people[id]?.name ?? 'someone';
-  const middle = steps.slice(0, -1).map((s) => first(s.personId));
+  const middle = steps.slice(0, -1).map((s) => (s.personId === g.meId ? 'you' : first(s.personId)));
   const link = steps[0].evidence.replace(/\s+/g, ' ').trim().replace(/[.!?]+$/, '');
-  const text = middle.length
+  const title = (t: string) => t.match(/"([^"]+)"/)?.[1] ?? null;
+  const t1 = title(steps[0].evidence), t2 = steps.length === 2 ? title(steps[1].evidence) : null;
+  const viaMe = steps.length === 2 && steps[0].personId === g.meId && t1 && t2;
+  const text = viaMe
+    ? `${first(aId)} and ${first(bId)} both built with you: ${t1} with ${first(aId).split(' ')[0]}, ${t2} with ${first(bId).split(' ')[0]}.`
+    : middle.length
     ? `${first(aId)} and ${first(bId)} connect through ${middle.join(' and ')}. First link: ${link}.`
     : `${first(aId)} and ${first(bId)} are directly linked: ${link}.`;
   const weak = strength === 'crowd' ? ' This is the only link I can find and it is weak: they were only in the same large event, not on a team or in a small group.' : '';
