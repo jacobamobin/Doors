@@ -1,0 +1,254 @@
+import { MIN_CONFIDENCE, type Edge, type Event, type Graph, type NodeRef } from './types';
+
+/** Drops hidden and low-confidence people (the owner of the graph is kept unless hidden) and every edge that touches them. */
+export function visible(g: Graph): Graph {
+  const people: Graph['people'] = {};
+  for (const [id, p] of Object.entries(g.people)) {
+    if (p.hidden) continue;
+    if (p.confidence < MIN_CONFIDENCE && id !== g.meId) continue;
+    people[id] = p;
+  }
+  const ok = (r: NodeRef) => r.kind !== 'person' || r.id in people;
+  return { ...g, people, edges: g.edges.filter((e) => ok(e.src) && ok(e.dst)) };
+}
+
+interface Ev { text: string; sourceUrl: string; w: number }
+const weight = (e: Edge) => (e.confirmed ? 2 : 1);
+const ATTEND = new Set(['attended', 'hosted']);
+
+/** Adjacency over the visible graph: teammate edge, shared attended/hosted event, or shared works_at place. */
+class Index {
+  teammates = new Map<string, Edge[]>();
+  /** event id -> person id -> edge */
+  atEvent = new Map<string, Map<string, Edge>>();
+  /** place id -> person id -> edge (works_at) */
+  atPlace = new Map<string, Map<string, Edge>>();
+  /** person id -> event ids / place ids */
+  eventsOf = new Map<string, Set<string>>();
+  placesOf = new Map<string, Set<string>>();
+
+  constructor(readonly g: Graph) {
+    const add = <T>(m: Map<string, T[]>, k: string, v: T) => m.set(k, [...(m.get(k) ?? []), v]);
+    const nest = (m: Map<string, Map<string, Edge>>, a: string, b: string, e: Edge) => {
+      if (!m.has(a)) m.set(a, new Map());
+      if (!m.get(a)!.has(b)) m.get(a)!.set(b, e);
+    };
+    const set = (m: Map<string, Set<string>>, k: string, v: string) => m.set(k, (m.get(k) ?? new Set()).add(v));
+    for (const e of g.edges) {
+      if (e.kind === 'teammate' && e.src.kind === 'person' && e.dst.kind === 'person') {
+        add(this.teammates, e.src.id, e);
+        add(this.teammates, e.dst.id, e);
+      } else if (ATTEND.has(e.kind) && e.src.kind === 'person' && e.dst.kind === 'event') {
+        nest(this.atEvent, e.dst.id, e.src.id, e);
+        set(this.eventsOf, e.src.id, e.dst.id);
+      } else if (e.kind === 'works_at' && e.src.kind === 'person' && e.dst.kind === 'place') {
+        nest(this.atPlace, e.dst.id, e.src.id, e);
+        set(this.placesOf, e.src.id, e.dst.id);
+      }
+    }
+  }
+
+  neighbours(id: string): Set<string> {
+    const out = new Set<string>();
+    for (const e of this.teammates.get(id) ?? []) out.add(e.src.id === id ? e.dst.id : e.src.id);
+    for (const ev of this.eventsOf.get(id) ?? []) for (const o of this.atEvent.get(ev)!.keys()) out.add(o);
+    for (const pl of this.placesOf.get(id) ?? []) for (const o of this.atPlace.get(pl)!.keys()) out.add(o);
+    out.delete(id);
+    for (const o of [...out]) if (!(o in this.g.people)) out.delete(o);
+    return out;
+  }
+
+  adjacent(a: string, b: string): boolean {
+    return this.evidence(a, b).length > 0;
+  }
+
+  /** Every piece of evidence that links two adjacent people. */
+  evidence(a: string, b: string): Ev[] {
+    const out: Ev[] = [];
+    for (const e of this.teammates.get(a) ?? [])
+      if ((e.src.id === b || e.dst.id === b) && e.src.id !== e.dst.id) out.push({ text: e.evidence, sourceUrl: e.sourceUrl, w: weight(e) });
+    for (const ev of this.eventsOf.get(a) ?? []) {
+      const theirs = this.atEvent.get(ev)?.get(b);
+      if (!theirs) continue;
+      const name = this.g.events[ev]?.name ?? 'an event';
+      out.push({ text: `Both at ${name}`, sourceUrl: theirs.sourceUrl, w: Math.max(weight(theirs), weight(this.atEvent.get(ev)!.get(a)!)) });
+    }
+    for (const pl of this.placesOf.get(a) ?? []) {
+      const theirs = this.atPlace.get(pl)?.get(b);
+      if (!theirs) continue;
+      const name = this.g.places[pl]?.name ?? 'a place';
+      out.push({ text: `Both work at ${name}`, sourceUrl: theirs.sourceUrl, w: weight(theirs) });
+    }
+    return out;
+  }
+}
+
+export function knows(input: Graph): Set<string> {
+  const g = visible(input);
+  const idx = new Index(g);
+  const out = new Set<string>();
+  for (const e of idx.teammates.get(g.meId) ?? []) out.add(e.src.id === g.meId ? e.dst.id : e.src.id);
+  for (const ev of idx.eventsOf.get(g.meId) ?? []) for (const o of idx.atEvent.get(ev)!.keys()) out.add(o);
+  out.delete(g.meId);
+  return new Set([...out].filter((id) => id in g.people));
+}
+
+export interface PathStep { personId: string; evidence: string; sourceUrl: string }
+
+function pathIn(idx: Index, from: string, to: string, maxHops: number): PathStep[] | null {
+  if (!(from in idx.g.people) || !(to in idx.g.people) || from === to) return null;
+  const prev = new Map<string, string>();
+  let frontier = [from];
+  const seen = new Set([from]);
+  for (let hop = 1; hop <= maxHops && frontier.length; hop++) {
+    const next: string[] = [];
+    for (const id of frontier) {
+      for (const nb of [...idx.neighbours(id)].sort()) {
+        if (seen.has(nb)) continue;
+        seen.add(nb);
+        prev.set(nb, id);
+        if (nb === to) {
+          const ids: string[] = [];
+          for (let c: string | undefined = to; c && c !== from; c = prev.get(c)) ids.unshift(c);
+          return ids.map((pid, i) => {
+            const best = idx.evidence(i === 0 ? from : ids[i - 1], pid).sort((a, b) => b.w - a.w)[0];
+            return { personId: pid, evidence: best.text, sourceUrl: best.sourceUrl };
+          });
+        }
+        next.push(nb);
+      }
+    }
+    frontier = next;
+  }
+  return null;
+}
+
+export function pathBetween(g: Graph, from: string, to: string, maxHops = 3): PathStep[] | null {
+  return pathIn(new Index(visible(g)), from, to, maxHops);
+}
+
+export interface DoorRow {
+  personId: string;
+  via: string | null;
+  evidence: { text: string; sourceUrl: string }[];
+  score: number;
+}
+export interface DoorAnswer { known: DoorRow[]; oneHop: DoorRow[]; outside: DoorRow[] }
+
+const TIE_KINDS = new Set(['attended', 'hosted', 'works_at', 'role_at']);
+
+/** Evidence of each person's tie to a target. For persons, ties are adjacency. */
+function ties(idx: Index, target: NodeRef): Map<string, Ev[]> {
+  const g = idx.g;
+  const out = new Map<string, Ev[]>();
+  const push = (id: string, ev: Ev) => out.set(id, [...(out.get(id) ?? []), ev]);
+  if (target.kind === 'person') {
+    for (const nb of idx.neighbours(target.id)) for (const ev of idx.evidence(target.id, nb)) push(nb, ev);
+    out.delete(target.id);
+    return out;
+  }
+  const placeIds = new Set<string>();
+  const eventIds = new Set<string>();
+  if (target.kind === 'place') {
+    placeIds.add(target.id);
+    for (const ev of Object.values(g.events)) if (ev.placeId === target.id) eventIds.add(ev.id);
+  } else {
+    eventIds.add(target.id);
+    const pid = (g.events[target.id] as Event | undefined)?.placeId;
+    if (pid) placeIds.add(pid);
+  }
+  for (const e of g.edges) {
+    if (e.src.kind !== 'person' || !TIE_KINDS.has(e.kind)) continue;
+    const hit = (e.dst.kind === 'place' && placeIds.has(e.dst.id)) || (e.dst.kind === 'event' && eventIds.has(e.dst.id));
+    if (hit) push(e.src.id, { text: e.evidence, sourceUrl: e.sourceUrl, w: weight(e) });
+  }
+  return out;
+}
+
+const strip = (evs: Ev[]) => evs.map(({ text, sourceUrl }) => ({ text, sourceUrl }));
+const total = (evs: Ev[]) => evs.reduce((s, e) => s + e.w, 0);
+const byScore = (a: DoorRow, b: DoorRow) => b.score - a.score || a.personId.localeCompare(b.personId);
+
+export function computeDoor(input: Graph, target: NodeRef): DoorAnswer {
+  const g = visible(input);
+  const idx = new Index(g);
+  const known = knows(g);
+  const tied = ties(idx, target);
+  tied.delete(g.meId);
+  const answer: DoorAnswer = { known: [], oneHop: [], outside: [] };
+  for (const [pid, evs] of tied) {
+    if (!(pid in g.people)) continue;
+    if (known.has(pid)) {
+      answer.known.push({ personId: pid, via: null, evidence: strip(evs), score: total(evs) });
+      continue;
+    }
+    let via: string | null = null;
+    let viaEv: Ev[] = [];
+    for (const k of [...known].sort()) {
+      if (k === pid) continue;
+      const shared = idx.evidence(k, pid);
+      if (shared.length && total(shared) > total(viaEv)) { via = k; viaEv = shared; }
+    }
+    if (via) {
+      const all = [...evs, ...viaEv];
+      answer.oneHop.push({ personId: pid, via, evidence: strip(all), score: total(all) });
+    } else if (g.people[pid].publicRole) {
+      const path = pathIn(idx, g.meId, pid, 3);
+      answer.outside.push({ personId: pid, via: path ? path[0].personId : null, evidence: strip(evs), score: total(evs) });
+    }
+  }
+  answer.known.sort(byScore);
+  answer.oneHop.sort(byScore);
+  answer.outside.sort((a, b) => Number(b.via !== null) - Number(a.via !== null) || byScore(a, b));
+  return answer;
+}
+
+export function connectionsOf(input: Graph, node: NodeRef): Edge[] {
+  const g = visible(input);
+  return g.edges.filter((e) => (e.src.kind === node.kind && e.src.id === node.id) || (e.dst.kind === node.kind && e.dst.id === node.id));
+}
+
+export interface SharedHistory {
+  events: { eventId: string; name: string; startsAt: string | null; hours: number | null; placeName: string | null; sourceUrl: string }[];
+  projects: { title: string; sourceUrl: string }[];
+  lastSeen: { eventId: string; name: string; startsAt: string; placeName: string | null } | null;
+  totalHours: number;
+  mutual: string[];
+}
+
+export function sharedHistory(input: Graph, a: string, b: string): SharedHistory {
+  const g = visible(input);
+  const idx = new Index(g);
+  const placeName = (ev: Event) => (ev.placeId ? g.places[ev.placeId]?.name ?? null : null);
+  const events: SharedHistory['events'] = [];
+  for (const evId of idx.eventsOf.get(a) ?? []) {
+    const mine = idx.atEvent.get(evId)!.get(a)!;
+    const theirs = idx.atEvent.get(evId)!.get(b);
+    const ev = g.events[evId];
+    if (!theirs || !ev) continue;
+    let hours: number | null = null;
+    if (ev.startsAt && ev.endsAt) {
+      const h = (Date.parse(ev.endsAt) - Date.parse(ev.startsAt)) / 3_600_000;
+      if (Number.isFinite(h) && h >= 0) hours = Math.round(h * 10) / 10;
+    }
+    events.push({ eventId: evId, name: ev.name, startsAt: ev.startsAt, hours, placeName: placeName(ev), sourceUrl: mine.sourceUrl || ev.url });
+  }
+  events.sort((x, y) => (y.startsAt ? Date.parse(y.startsAt) : -Infinity) - (x.startsAt ? Date.parse(x.startsAt) : -Infinity));
+  const projects: SharedHistory['projects'] = [];
+  const seen = new Set<string>();
+  for (const e of idx.teammates.get(a) ?? []) {
+    if (!(e.src.id === b || e.dst.id === b) || seen.has(e.sourceUrl)) continue;
+    seen.add(e.sourceUrl);
+    projects.push({ title: e.evidence.match(/"([^"]+)"/)?.[1] ?? e.evidence, sourceUrl: e.sourceUrl });
+  }
+  const dated = events.find((e) => e.startsAt);
+  const na = idx.neighbours(a);
+  const nb = idx.neighbours(b);
+  return {
+    events,
+    projects,
+    lastSeen: dated ? { eventId: dated.eventId, name: dated.name, startsAt: dated.startsAt!, placeName: dated.placeName } : null,
+    totalHours: Math.round(events.reduce((s, e) => s + (e.hours ?? 0), 0) * 10) / 10,
+    mutual: [...na].filter((x) => nb.has(x) && x !== a && x !== b).sort(),
+  };
+}
