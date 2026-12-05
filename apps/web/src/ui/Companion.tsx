@@ -32,28 +32,33 @@ export function DoorMark({ size = 16 }: { size?: number }) {
 }
 
 /** The server's briefing for this session, or one built here from the graph (the server gets 2.5 s). */
+/** how long the companion waits for the server's briefing before building one from the graph */
+export const BRIEFING_WAIT_MS = 4500;
+
+/**
+ * The server's briefing for this session, or (after BRIEFING_WAIT_MS, or on any failure) one built
+ * here from the graph. Decided once per session: whichever arrives first is kept, so the doors never
+ * swap under the reader. Null while it is still being found.
+ */
 function useBriefing(): Briefing | null {
   const phase = useRooms((s) => s.phase);
   const sessionId = useRooms((s) => s.sessionId);
   const graph = useRooms((s) => s.graph);
-  const [server, setServer] = useState<{ sid: string | null; b: Briefing | null } | null>(null);
-  const graphRef = useRef(graph);
-  graphRef.current = graph;
+  const [got, setGot] = useState<{ sid: string | null; b: Briefing } | null>(null);
   const ready = phase === 'ready' && !!graph;
   useEffect(() => {
     if (!ready) return;
-    let live = true;
     const sid = isFixture() ? null : sessionId;
-    const t = setTimeout(() => live && setServer((s) => (s?.sid === sid ? s : { sid, b: null })), 2500);
-    loadBriefing(sid, graphRef.current!)
-      .then((b) => { if (live) setServer({ sid, b: b.source === 'server' ? b : null }); })
-      .finally(() => clearTimeout(t));
+    if (got && got.sid === sid) return;
+    let live = true;
+    const settle = (b: Briefing) => { if (live) { live = false; setGot({ sid, b }); } };
+    const local = () => { const g = useRooms.getState().graph; if (g) settle(buildBriefing(g)); };
+    const t = setTimeout(local, BRIEFING_WAIT_MS);
+    loadBriefing(sid, useRooms.getState().graph!).then(settle).catch(local).finally(() => clearTimeout(t));
     return () => { live = false; clearTimeout(t); };
-  }, [ready, sessionId]);
-  // the local one follows the graph as it fills in
-  const local = useMemo(() => (graph ? buildBriefing(graph) : null), [graph]);
-  if (!ready || !server) return null;
-  return server.b ?? local;
+  }, [ready, sessionId]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!ready || !got) return null;
+  return got.b;
 }
 
 function DoorTile({ d, n, active, onOpen }: { d: BriefDoor; n: number; active: boolean; onOpen: (d: BriefDoor) => void }) {
@@ -235,6 +240,8 @@ export function Companion() {
   const toggleView = useRooms((s) => s.toggleView);
   const brief = useBriefing();
   const swarm = useSwarm();
+  // the city calendar data feeds the agenda, and its flag keeps the map's framing clear of this panel
+  useEffect(() => { if (phase === 'ready') useCity.getState().setCalendar(true); }, [phase]);
   const skip = useRooms((s) => s.skip);
   // when the build settles the swarm folds into the door, then the briefing takes the panel
   const [folding, setFolding] = useState(false);
@@ -310,7 +317,12 @@ export function Companion() {
         {phase === 'ready' && !folding && answering && <AnswerPanel />}
         {phase === 'ready' && !folding && !answering && (
           <div className="cp-brief" key={brief?.lead ?? 'wait'}>
-            {brief ? <div className="cp-say"><p className="cp-lead">{brief.lead}</p>{brief.stats && <p className="cp-stats">{brief.stats}</p>}</div> : <p className="cp-lead cp-wait"><span className="skel" /><span className="skel" /></p>}
+            {brief ? <div className="cp-say"><p className="cp-lead">{brief.lead}</p>{brief.stats && <p className="cp-stats">{brief.stats}</p>}</div> : (
+              <div className="cp-finding" role="status">
+                <p className="cp-lead">Finding your doors<span className="cp-ell" aria-hidden /></p>
+                {swarm && swarm.agents.length > 0 && <SwarmView swarm={swarm} height={150} />}
+              </div>
+            )}
             {brief && brief.doors.length > 0 && (
               <div className="door-list">
                 {brief.doors.map((d, i) => <DoorTile key={d.id} d={d} n={i} active={active === d.id} onOpen={openDoor} />)}
@@ -326,9 +338,13 @@ export function Companion() {
                 <span>Last answer</span><b>{answers[0].query}</b>
               </button>
             )}
-            <Agenda />
-            {swarm && swarm.agents.length > 0 && <AgentsPill swarm={swarm} />}
-            <StreetPassRow />
+            {brief && (
+              <>
+                <Agenda />
+                {swarm && swarm.agents.length > 0 && <AgentsPill swarm={swarm} />}
+                <StreetPassRow />
+              </>
+            )}
           </div>
         )}
       </div>

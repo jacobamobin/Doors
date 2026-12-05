@@ -26,6 +26,7 @@ import { NetworkLayout } from './network';
 import { CityLayer } from './city';
 import { GtaMap } from './gta';
 import { inLayer, urlKey, useCity, type CityEvent } from '@/state/city';
+import { companionReserve } from '@/ui/layout';
 
 const EXTENT = 1600;
 /** a point inside 100 Queens Quay E (Stan HQ): its building is tinted */
@@ -785,7 +786,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     const ph = rooms().phase;
     const building = ph === 'building';
     const cs = useCity.getState();
-    const left = building ? 330 : cs.calendar ? (cs.open ? 750 : 410) : rooms().selected || cs.open ? 360 : 32;
+    const left = building ? 330 : cs.calendar ? (cs.open ? 750 : companionReserve()) : rooms().selected || cs.open ? 360 : 32;
     return { l: left, t: 150, r: Math.max(building ? 350 : 32, right), b: 200 };
   }
 
