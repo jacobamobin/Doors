@@ -89,8 +89,13 @@ const live: RoomsApi = {
     let es: EventSource | null = null;
     let closed = false;
     let retry = 500;
+    let rotate: ReturnType<typeof setTimeout> | null = null;
     const open = () => {
       if (closed) return;
+      // the host cuts a response at its 300 s limit, which the browser reports as a protocol error;
+      // hand over to a fresh connection (resuming from the last seq) well before that
+      if (rotate) clearTimeout(rotate);
+      rotate = setTimeout(() => { es?.close(); open(); }, 240_000);
       es = new EventSource(`/api/sessions/${id}/stream?after=${lastAgent}&afterItems=${lastItem}`);
       es.addEventListener('agent', (m) => {
         const e = JSON.parse((m as MessageEvent).data) as AgentEvent;
@@ -111,12 +116,14 @@ const live: RoomsApi = {
       es.addEventListener('status', (m) => h.status?.(JSON.parse((m as MessageEvent).data) as BuildStatus));
       es.onerror = () => {
         es?.close();
+        if (rotate) clearTimeout(rotate);
         if (!closed) setTimeout(open, (retry = Math.min(retry * 2, 8000)));
       };
     };
     open();
     return () => {
       closed = true;
+      if (rotate) clearTimeout(rotate);
       es?.close();
     };
   },
