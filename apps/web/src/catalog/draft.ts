@@ -35,31 +35,32 @@ export function draftLocal(a: { g: Graph; to: string; about: string | null; targ
   const me = g.people[g.meId], to = g.people[a.to];
   const about = a.about ? g.people[a.about] : null;
   const h = sharedHistory(g, g.meId, a.to);
-  const moment = h.projects[0]
-    ? `building ${h.projects[0].title} together${h.lastSeen ? ` at ${h.lastSeen.name}` : ''}`
+  // facts only: a shared project or event, never a feeling
+  const opener = h.projects[0]
+    ? `We built ${h.projects[0].title} together.`
     : h.lastSeen
-      ? `${h.lastSeen.name}${h.lastSeen.placeName ? ` at ${h.lastSeen.placeName}` : ''} in ${month(h.lastSeen.startsAt)}`
-      : null;
-  const opener = moment ? `Still thinking about ${moment}.` : about ? `We both know ${first(about.name)}.` : `Hope you're well.`;
-  const goal = a.mode === 'hired' ? `I'm looking at engineering roles at ${a.targetName}` : `I'd love to get into ${a.targetName}`;
+      ? `We were both at ${h.lastSeen.name}${h.lastSeen.startsAt ? ` in ${month(h.lastSeen.startsAt)}` : ''}.`
+      : '';
   const ask = a.mode === 'hi'
-    ? `Are you around this weekend? Would love to catch up and hear what you're building.`
+    ? `Want to catch up?`
     : about
-    ? `${goal} and saw you know ${first(about.name)}. Would you be up for introducing us?`
-    : `${goal}. Would you be open to a quick chat or pointing me to the right person?`;
+    ? `Could you introduce me to ${about.name}${about.name !== a.targetName ? ` for ${a.targetName}` : ''}?`
+    : a.mode === 'hired'
+    ? `I'm interested in roles at ${a.targetName}. Could you tell me how the team hires?`
+    : `Could you tell me about ${a.targetName}, or help me get in?`;
   const shared = h.events.length ? ` We've shared ${h.events.length} event${h.events.length === 1 ? '' : 's'}${h.totalLabel ? `, ${h.totalLabel}` : ''}.` : '';
   const together = h.events.length ? ` We've shared ${h.events.length} event${h.events.length === 1 ? '' : 's'}${h.lastSeen ? `, most recently ${h.lastSeen.name}` : ''}.` : '';
-  const blurb = `${me.name} is a builder in Toronto.${together} ${first(me.name)} would love ${about ? `an intro to ${first(about.name)} about ${a.targetName}` : `to talk about ${a.targetName}`}. OK if I connect you two?`;
+  const blurb = `${me.name} is a builder in Toronto.${together} ${first(me.name)} ${about ? `wants to meet ${first(about.name)}` : `wants to hear about ${a.targetName}`}.`;
   if (a.channel === 'gmail') {
     return {
       channel: 'gmail',
       subject: a.mode === 'hi' ? 'Catching up' : about ? `Intro to ${first(about.name)}?` : a.mode === 'hired' ? `Roles at ${a.targetName}` : `Quick question about ${a.targetName}`,
-      body: `Hi ${first(to.name)},\n\n${opener}${shared}\n\n${ask}\n\nHappy to send a short blurb you can forward.\n\nThanks,\n${first(me.name)}`,
+      body: `Hi ${first(to.name)},\n\n${ask}${opener ? ` ${opener}` : ''}${shared}${about ? '\n\nI put a two-line blurb below you can forward.' : ''}\n\nThanks,\n${first(me.name)}`,
       blurb,
     };
   }
-  let body = `Hey ${first(to.name)}! ${opener} ${ask}`;
-  if (body.length > 280) body = `Hey ${first(to.name)}! ${opener} ${about ? `Could you intro me to ${first(about.name)}?` : `Got a minute about ${a.targetName}?`}`;
+  let body = `Hey ${first(to.name)}, it's ${first(me.name)}. ${ask} ${opener}`.trim();
+  if (body.length > 280) body = `Hey ${first(to.name)}, it's ${first(me.name)}. ${ask}`;
   return { channel: a.channel, subject: null, body: body.slice(0, 280), blurb };
 }
 
