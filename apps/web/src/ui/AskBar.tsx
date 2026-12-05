@@ -43,19 +43,19 @@ function demoQuestions(g: Graph | null): string[] {
   const ix = indexGraph(g);
   const known = knows(g, ix);
   // someone a teammate built with whom you have not met (else anyone you have not met): the intro question
-  // (a real built-together edge from someone you know, so the answer always has a route to show)
+  // (a teammate of one of your own teammates: two real built-together links, so there is always a route)
+  const mateOf = (id: string) => g.edges.filter((e) => e.kind === 'teammate' && (e.src.id === id || e.dst.id === id)).map((e) => (e.src.id === id ? e.dst.id : e.src.id));
+  const myMates = new Set(mateOf(g.meId));
   let far: string | null = null;
-  for (const e of g.edges) {
-    if (far || e.kind !== 'teammate') continue;
-    const [a, b] = known.has(e.src.id) ? [e.src.id, e.dst.id] : known.has(e.dst.id) ? [e.dst.id, e.src.id] : [null, null];
-    if (a && b && b !== g.meId && !known.has(b) && g.people[b]) far = g.people[b].name;
-  }
+  for (const m of myMates) for (const b of mateOf(m)) if (!far && b !== g.meId && !myMates.has(b) && g.people[b]) far = g.people[b].name;
   if (!far) far = Object.values(g.people).find((p) => p.id !== g.meId && !known.has(p.id))?.name ?? null;
   // the venue of your latest room, and the place with the most public ties
   const mine = [...(ix.attended.get(g.meId) ?? [])].map((id) => g.events[id]).filter(Boolean).sort((a, b) => (b.startsAt ?? '').localeCompare(a.startsAt ?? ''));
   const venue = mine.map((e) => (e.placeId ? g.places[e.placeId] : null)).find((p) => p && p.name.length <= 40) ?? null;
   const company = Object.values(g.places).find((p) => /company|office|startup|employer/i.test(p.kind));
-  const door = base.find((q) => /hired at|get me into/.test(q)) ?? (company ? `Who can get me hired at ${company.name}?` : venue ? `Who can get me into ${venue.name}?` : 'Who do I know near here?');
+  // the rehearsed door: Hack the Valley X shows all three tiers (known, one hop, judges)
+  const htv = Object.values(g.events).find((e) => /hack the valley x\b/i.test(e.name));
+  const door = (htv ? `Who can get me into ${htv.name}?` : null) ?? base.find((q) => /hired at|get me into/.test(q)) ?? (company ? `Who can get me hired at ${company.name}?` : venue ? `Who can get me into ${venue.name}?` : 'Who do I know near here?');
   const two = [...known].filter((id) => g.people[id]).slice(0, 2);
   // key 1 is always the team-up question for where you are right now (the full name, never shortened)
   const here = hereNowEvent(g);
