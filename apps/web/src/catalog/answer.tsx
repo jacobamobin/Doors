@@ -105,9 +105,9 @@ export function AnswerView({ answer }: { answer: Answer }) {
       const hl = useRooms.getState().highlight;
       const g = useRooms.getState().graph;
       const elsewhere = framed?.type === 'path' && !!framed.fromId && framed.fromId !== g?.meId && !!g?.people[framed.fromId];
-      if (framed && hl) world()?.frame(hl.nodes, 432, !elsewhere);
+      if (framed && hl) world()?.frame(hl.nodes, 432, elsewhere ? 'chain' : 'me');
       else if (framed?.type === 'door') world()?.frame([framed.door.target], 432);
-      else if (mine) world()?.frame(mine.nodes, 432);
+      else if (mine) world()?.frame(mine.nodes, 432, 'people');
       else if (fly?.type === 'flyTo') world()?.frame([fly.ref], 432);
     }, 80);
     return () => {

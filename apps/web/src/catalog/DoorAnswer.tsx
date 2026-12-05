@@ -34,8 +34,9 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
     const once = (r: DoorResponseRow) => ok(r) && !seen.has(r.personId) && !!seen.add(r.personId);
     return { known: door.known.filter(once), oneHop: door.oneHop.filter(once), outside: door.outside.filter(once) };
   }, [door, g]);
-  // measured at 1440x900 with 1 known + 3 one hop: five judges push the list past the card, three fit
-  const CAP: Record<Tier, number> = { known: 3, oneHop: 3, outside: 3 };
+  // measured on the production build at 1440x900 after key 1 then key 2 (1 known + 3 one hop, the
+  // team-up answer folded below): with one-line rows, two judges and "+N more" fit with no inner scroll
+  const CAP: Record<Tier, number> = { known: 3, oneHop: 3, outside: 2 };
   const shown = useMemo(() => ({
     known: rows.known.slice(0, more === 'known' ? 40 : CAP.known),
     oneHop: rows.oneHop.slice(0, more === 'oneHop' ? 40 : CAP.oneHop),

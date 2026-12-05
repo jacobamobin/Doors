@@ -783,6 +783,33 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     fit(pts, insets(rightPx), { heading: HOME_HEADING, tilt: 0.84, k, minD: 1500, maxD: 4600 }); // never closer than a few blocks
   }
 
+  /**
+   * Frame the people an answer names: their own bounding box in the free area, never closer than a
+   * street view. When they are spread over most of the map, hold the whole map and let the highlight
+   * show them instead of diving into one corner of it.
+   */
+  function framePeople(nodes: NodeRef[], rightPx: number) {
+    if (layoutDirty) relayout();
+    const pts: THREE.Vector3[] = [];
+    for (const n of nodes) {
+      const sp = n.kind === 'person' ? sprites.get(n.id) : null;
+      const p = sp ? new THREE.Vector3(sp.tx, PERSON_Y, sp.tz) : posOf(n);
+      if (p) pts.push(p.clone().setY(n.kind === 'event' ? Math.max(LABEL_Y + 1, p.y) : PERSON_Y));
+    }
+    if (pts.length < 2) return frameNodes(nodes, rightPx, 4);
+    const span = (ps: THREE.Vector3[]) => {
+      let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+      for (const p of ps) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z); }
+      return Math.hypot(x1 - x0, z1 - z0);
+    };
+    // rooms they stand in: faces within a room's reach of each other count once
+    const groups: THREE.Vector3[] = [];
+    for (const p of pts) if (!groups.some((q) => Math.hypot(q.x - p.x, q.z - p.z) < 420)) groups.push(p);
+    const all = span(homePoints(0.2));
+    if (groups.length >= 3 || (all > 0 && span(pts) > all * 0.45)) return flyHome(true, rightPx);
+    fit(pts, insets(rightPx), { heading: HOME_HEADING, tilt: 0.84, k: 4, minD: 2600, maxD: 4600 });
+  }
+
   function flyHome(dimmedToo = false, right = 0) {
     if (layoutDirty) relayout(); // a just-cleared highlight must not leave everything dimmed out of the frame
     // with an answer still open, home is the whole world (dimmed rooms included) beside its column
@@ -1168,12 +1195,13 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         if (at) particles.emit(new THREE.Vector3(0, PERSON_Y + 6, 0), new THREE.Vector3(at.x, 0, at.z), clock.now, 1.1);
       }
     },
-    frame(nodes, rightPx = 0, fromMe = true) {
-      frameNodes(nodes, rightPx, 4, fromMe);
+    frame(nodes, rightPx = 0, mode = 'me') {
+      const go = () => (mode === 'people' ? framePeople(nodes, rightPx) : frameNodes(nodes, rightPx, 4, mode !== 'chain'));
+      go();
       // the answer's faces step out of their rooms as the highlight lands: frame again once they
       // have moved, unless the user has taken the camera meanwhile
       const at = performance.now();
-      clock.after(1.2, () => { if (rig.touchedAt < at && rooms().answers.length) frameNodes(nodes, rightPx, 4, fromMe); });
+      clock.after(1.2, () => { if (rig.touchedAt < at && rooms().answers.length) go(); });
     },
     pick,
     screenOf(n) {

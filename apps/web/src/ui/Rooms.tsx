@@ -1,4 +1,5 @@
 'use client';
+import { turnLocationOn } from './location';
 import { useEffect, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
 import { isDemo, isFixture } from '@/state/api';
@@ -94,13 +95,7 @@ function LocationToggle() {
     setBusy(true);
     try {
       if (located) await setLocated(false);
-      else {
-        const loc = await new Promise<{ lat: number; lng: number } | null>((res) => {
-          if (!navigator.geolocation) return res(null);
-          navigator.geolocation.getCurrentPosition((p) => res({ lat: p.coords.latitude, lng: p.coords.longitude }), () => res(null), { timeout: 6000 });
-        });
-        if (loc) await setLocated(true, loc);
-      }
+      else await turnLocationOn();
     } finally { setBusy(false); }
   };
   return (
