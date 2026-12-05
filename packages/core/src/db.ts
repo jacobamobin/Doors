@@ -5,8 +5,15 @@ import type { Edge, Event, Graph, Person, Place } from './types';
 
 type R = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
+/** Headlines are plain prose or null: no emoji lists, brackets or bare symbols. */
+export function cleanHeadline(h: string | null | undefined): string | null {
+  if (!h) return null;
+  const t = h.trim();
+  if (/^[\[{(]/.test(t) || !/\p{L}{3,}/u.test(t)) return null;
+  return t;
+}
 export const personOf = (r: R): Person => ({
-  id: r.id, name: r.name, photoUrl: r.photo_url, headline: r.headline, devpost: r.devpost, github: r.github,
+  id: r.id, name: r.name, photoUrl: r.photo_url, headline: cleanHeadline(r.headline), devpost: r.devpost, github: r.github,
   lumaId: r.luma_id, x: r.x, instagram: r.instagram, email: r.email, site: r.site, publicRole: r.public_role,
   confidence: r.confidence, hidden: r.hidden,
 });
@@ -42,6 +49,7 @@ async function findOnPage(name: string, sourceUrl: string): Promise<Person | nul
 
 /** Finds by strong key and merges, or creates. A bare name always creates a new, low-confidence person. */
 export async function upsertPerson(incoming: Partial<Person> & { name: string }, sourceUrl: string): Promise<Person> {
+  incoming = { ...incoming, headline: incoming.headline === undefined ? undefined : cleanHeadline(incoming.headline) };
   const db = sql();
   const keyed = strongKeys(incoming).length > 0;
   for (let attempt = 0; attempt < 2; attempt++) {
