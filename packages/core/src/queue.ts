@@ -190,9 +190,13 @@ export async function runJob(store: JobStore, handlers: Partial<Record<JobKind, 
   const handler = handlers[job.kind];
   try {
     if (!handler) throw new Error(`no handler for ${job.kind}`);
+    // Progress lines are posted under the job's own kind, the same name its done or failed line uses, so a
+    // client that pairs them by agent sees every agent end (a "resolve" line once stayed "running" forever).
+    let spoke = false;
     const ctx = {
-      emit: async (agent: string, message: string, url?: string) => {
-        for (const s of await store.sessionsOf(job.id)) await store.addEvent(s.sessionId, { agent, status: 'running', message: singularCounts(message), url: url ?? null });
+      emit: async (_agent: string, message: string, url?: string) => {
+        spoke = true;
+        for (const s of await store.sessionsOf(job.id)) await store.addEvent(s.sessionId, { agent: job.kind, status: 'running', message: singularCounts(message), url: url ?? null });
       },
     };
     let timer: NodeJS.Timeout | undefined;
@@ -201,6 +205,8 @@ export async function runJob(store: JobStore, handlers: Partial<Record<JobKind, 
       new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error(`timed out after ${timeoutMs} ms`)), timeoutMs); }),
     ]).finally(() => clearTimeout(timer));
     await complete(store, job.id, result);
+    // A job that said it was working but reports nothing (empty summary) still ends.
+    if (spoke && result.summary === '') for (const s of await store.sessionsOf(job.id)) await store.addEvent(s.sessionId, { agent: job.kind, status: 'done', message: `${job.kind.replace(/_/g, ' ')} finished` });
   } catch (e) {
     await fail(store, job.id, e instanceof Error ? e.message : String(e));
   }

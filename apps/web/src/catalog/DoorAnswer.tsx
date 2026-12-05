@@ -10,6 +10,7 @@ import { grabbable } from '@/ui/drag';
 import { MessagePreview } from './MessagePreview';
 import { metaLine } from '@/ui/PersonMeta';
 import { More } from './cards';
+import { sameFact } from '@rooms/core/src/facts';
 
 const P = (id: string): NodeRef => ({ kind: 'person', id });
 type Tier = 'known' | 'oneHop' | 'outside';
@@ -85,24 +86,27 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
     const via = r.via ? g.people[r.via] : null;
     const isOpen = open === r.personId;
     const ev = r.evidence[0];
+    // one line per fact: a role line that repeats the evidence with another prefix ("Judge: X" / "Headline: X") is shown once
+    const roleLine = p.publicRole ?? p.role ?? p.headline?.split(' · ')[0] ?? p.school ?? null;
+    const small = roleLine && ev && sameFact(roleLine, ev.text) ? null : roleLine;
     const to = via ? via.name.split(' ')[0] : p.name.split(' ')[0];
     return (
       <div key={r.personId} className={`drow ${focus === r.personId ? 'hl' : ''} ${isOpen ? 'open' : ''}`} onPointerEnter={() => setFocus(r.personId)} onPointerLeave={() => setFocus(null)}>
         <div className="dline">
           <Avatar name={p.name} photoUrl={p.photoUrl} size={34} refNode={onMap ? P(r.personId) : undefined} kind={t === 'known' ? 'known' : t === 'outside' ? 'outside' : undefined} onClick={onMap ? () => world()?.flyTo(P(r.personId)) : undefined} />
           <div className="bd">
-            <div className="nm2"><span className="nmx" title={p.name}>{p.name}</span><small title={metaLine(p)}>{p.publicRole ?? p.role ?? p.headline?.split(' · ')[0] ?? p.school ?? null}</small></div>
+            <div className="nm2"><span className="nmx" title={p.name}>{p.name}</span><small title={metaLine(p)}>{small}</small></div>
             <div className="evd">
               {via && <span className="route">{t === 'outside' ? 'best route' : 'via'} {via.name.split(' ')[0]}{introYes.includes(via.id) ? <span className="yes">Intro confirmed</span> : null}</span>}
               <span className="evt" title={ev?.text}>{ev?.text}</span>
               {ev?.sourceUrl && <a className="srci" href={ev.sourceUrl} target="_blank" rel="noreferrer" title={`Open ${hostOf(ev.sourceUrl)}`} onPointerDown={(e) => e.stopPropagation()}>↗</a>}
             </div>
           </div>
-          {onMap && <button className={`btn xs ${isOpen ? '' : 'ghost'}`} onClick={() => setOpen(isOpen ? null : r.personId)} aria-label={`Draft a message to ${to}`} title={`Draft a message to ${to}`}>
+          {(onMap || target.kind === 'company' || target.kind === 'niche') && <button className={`btn xs ${isOpen ? '' : 'ghost'}`} onClick={() => setOpen(isOpen ? null : r.personId)} aria-label={`Draft a message to ${to}`} title={`Draft a message to ${to}`}>
             {isOpen ? 'Close' : <>Draft<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M1.5 6h8M6.5 2.5 10 6l-3.5 3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg></>}
           </button>}
         </div>
-        {isOpen && <MessagePreview toId={via ? via.id : r.personId} aboutId={via ? r.personId : null} target={target} mode={mode} />}
+        {isOpen && <MessagePreview toId={via ? via.id : r.personId} aboutId={via ? r.personId : null} target={target} mode={mode} person={via ? undefined : p} />}
       </div>
     );
   };

@@ -101,8 +101,9 @@ export class PgJobStore implements JobStore {
       returning id, kind, dedupe_key, payload, status, attempts, finished_at, result, error`;
     return rows[0] ? toJob(rows[0]) : null;
   }
+  /** locked_at is kept on a finished job (it is when the run started), so the swarm can show how long each agent took. */
   async finish(jobId: string, result: JobResult) {
-    await this.db`update jobs set status = 'done', result = ${this.db.json(result as never)}, finished_at = now(), error = null, locked_at = null where id = ${jobId}`;
+    await this.db`update jobs set status = 'done', result = ${this.db.json(result as never)}, finished_at = now(), error = null where id = ${jobId}`;
   }
   async failJob(jobId: string, error: string, max: number) {
     const [r] = await this.db<{ status: string }[]>`
