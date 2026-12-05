@@ -1,5 +1,6 @@
 import { MIN_CONFIDENCE, type Edge, type Event, type Graph, type NodeRef } from './types';
 import { isPostPresence } from './social';
+import { passEvidence, passIsTie } from './passrule';
 
 /** Drops hidden and low-confidence people (the owner of the graph is kept unless hidden) and every edge that touches them. */
 export function visible(g: Graph): Graph {
@@ -27,6 +28,8 @@ class Index {
   /** person id -> event ids / place ids */
   eventsOf = new Map<string, Set<string>>();
   placesOf = new Map<string, Set<string>>();
+  /** StreetPass ties (talked or longer) between the owner and someone: person id -> evidence. */
+  met = new Map<string, { other: string; ev: Ev }[]>();
 
   constructor(readonly g: Graph) {
     const add = <T>(m: Map<string, T[]>, k: string, v: T) => m.set(k, [...(m.get(k) ?? []), v]);
@@ -49,6 +52,12 @@ class Index {
         set(this.placesOf, e.src.id, e.dst.id);
       }
     }
+    for (const p of g.streetpass ?? []) {
+      if (!passIsTie(p) || p.personId === g.meId) continue;
+      const ev: Ev = { text: passEvidence(p), sourceUrl: '', w: 1 };
+      add(this.met, g.meId, { other: p.personId, ev });
+      add(this.met, p.personId, { other: g.meId, ev });
+    }
   }
 
   neighbours(id: string): Set<string> {
@@ -56,6 +65,7 @@ class Index {
     for (const e of this.teammates.get(id) ?? []) out.add(e.src.id === id ? e.dst.id : e.src.id);
     for (const ev of this.eventsOf.get(id) ?? []) for (const o of this.atEvent.get(ev)!.keys()) out.add(o);
     for (const pl of this.placesOf.get(id) ?? []) for (const o of this.atPlace.get(pl)!.keys()) out.add(o);
+    for (const m of this.met.get(id) ?? []) out.add(m.other);
     out.delete(id);
     for (const o of [...out]) if (!(o in this.g.people)) out.delete(o);
     return out;
@@ -82,6 +92,7 @@ class Index {
       const name = this.g.places[pl]?.name ?? 'a place';
       out.push({ text: `Both work at ${name}`, sourceUrl: theirs.sourceUrl, w: weight(theirs) });
     }
+    for (const m of this.met.get(a) ?? []) if (m.other === b) out.push({ ...m.ev });
     return out;
   }
 }
@@ -135,14 +146,15 @@ export function knowsWhy(input: Graph): Map<string, string> {
     }
   }
   for (const [pid, names] of shared) if (names.length >= 2) put(pid, `Both at ${names.slice(0, 2).join(' and ')}`);
+  // StreetPass: a pass long enough to have talked (3 minutes or more) is knowing someone; a brief one is not (see crossedPaths).
+  for (const p of [...(g.streetpass ?? [])].sort((x, y) => y.minutes - x.minutes)) if (passIsTie(p)) put(p.personId, passEvidence(p));
   return new Map([...out].filter(([id]) => id in g.people));
 }
 
 export function knows(input: Graph): Set<string> { return new Set(knowsWhy(input).keys()); }
 
-/** People who were at two or more of the same BIG events (hackathons) as the owner: a weak signal that ranks, never a tie. */
-export function crossedPaths(input: Graph): Map<string, number> {
-  const g = visible(input);
+/** Per person, how many of the same BIG events (hackathons) they were at with the owner. */
+function hackathonCrossings(g: Graph): Map<string, number> {
   const idx = new Index(g);
   const counts = attendeeCounts(g);
   const n = new Map<string, number>();
@@ -153,7 +165,26 @@ export function crossedPaths(input: Graph): Map<string, number> {
       n.set(pid, (n.get(pid) ?? 0) + 1);
     }
   }
-  return new Map([...n].filter(([id, c]) => c >= 2 && id in g.people));
+  return n;
+}
+
+/** Brief StreetPass passes (under 3 minutes) per person: they rank people, they never make someone known. */
+function briefPasses(g: Graph): Map<string, NonNullable<Graph['streetpass']>[number]> {
+  const out = new Map<string, NonNullable<Graph['streetpass']>[number]>();
+  for (const p of g.streetpass ?? []) if (!passIsTie(p) && p.personId !== g.meId && !out.has(p.personId)) out.set(p.personId, p);
+  return out;
+}
+
+/**
+ * People who were at two or more of the same BIG events (hackathons) as the owner, or brushed past them on StreetPass:
+ * a weak signal that ranks, never a tie. A brief pass adds one.
+ */
+export function crossedPaths(input: Graph): Map<string, number> {
+  const g = visible(input);
+  const n = hackathonCrossings(g);
+  const brief = briefPasses(g);
+  for (const pid of brief.keys()) n.set(pid, (n.get(pid) ?? 0) + 1);
+  return new Map([...n].filter(([id, c]) => (c >= 2 || brief.has(id)) && id in g.people));
 }
 
 /** Evidence of a close link between two people: teammates, or both at a small event (not a big room). */
@@ -265,8 +296,12 @@ export function computeDoor(input: Graph, target: NodeRef): DoorAnswer {
   const idx = new Index(g);
   const why = knowsWhy(g);
   const known = new Set(why.keys());
-  const crossed = crossedPaths(g);
-  const cross = (id: string): Ev[] => { const c = crossed.get(id); return c ? [{ text: `Crossed paths at ${c} hackathons`, sourceUrl: '', w: 0.3 * c }] : []; };
+  const crossed = new Map([...hackathonCrossings(g)].filter(([, c]) => c >= 2));
+  const brief = briefPasses(g);
+  const cross = (id: string): Ev[] => {
+    const c = crossed.get(id), b = brief.get(id);
+    return [...(c ? [{ text: `Crossed paths at ${c} hackathons`, sourceUrl: '', w: 0.3 * c }] : []), ...(b ? [{ text: passEvidence(b), sourceUrl: '', w: 0.3 }] : [])];
+  };
   const counts = attendeeCounts(g);
   const tied = ties(idx, target);
   tied.delete(g.meId);

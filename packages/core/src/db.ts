@@ -101,7 +101,8 @@ export async function upsertPerson(incoming: Partial<Person> & { name: string },
     const existing = keyed ? await findByKeys(incoming) : await findOnPage(incoming.name, sourceUrl);
     if (existing) {
       const m = mergePerson(existing, incoming);
-      const write = async (mm: Person) => db`update people set name = ${mm.name}, photo_url = ${mm.photoUrl}, headline = ${mm.headline},
+      // A photo the person chose (photo_pinned) is never replaced by what a page shows.
+      const write = async (mm: Person) => db`update people set name = ${mm.name}, photo_url = case when photo_pinned then photo_url else ${mm.photoUrl} end, headline = ${mm.headline},
         devpost = ${mm.devpost}, github = ${mm.github}, luma_id = ${mm.lumaId}, x = ${mm.x}, instagram = ${mm.instagram},
         email = ${mm.email}, site = ${mm.site}, public_role = ${mm.publicRole}, confidence = ${mm.confidence}, hidden = ${mm.hidden}
         where id = ${existing.id}`;
@@ -251,7 +252,7 @@ export function loadGraph(sessionId: string, opts: { fresh?: boolean } = {}): Pr
 async function loadGraphNow(sessionId: string): Promise<Graph> {
   const db = sql();
   // Round trip 1: the session, its items, the merge maps and who is "here now" (all independent).
-  const [sRows, items, m, here] = await Promise.all([
+  const [sRows, items, m, here, passRows] = await Promise.all([
     db`select person_id from sessions where id = ${sessionId}`,
     db`select kind, node_id from session_items where session_id = ${sessionId}`,
     mergeMaps(),
@@ -262,13 +263,19 @@ async function loadGraphNow(sessionId: string): Promise<Graph> {
           and (p.devpost is not null or p.github is not null or p.id = (select person_id from sessions where id = ${sessionId}))
           and (e.dst_id in (select node_id from session_items where session_id = ${sessionId} and kind = 'event')
             or e.dst_id in (select id from events where merged_into in (select node_id from session_items where session_id = ${sessionId} and kind = 'event')))`,
+    // Real StreetPass encounters of the owner (never sample ones: those only appear inside StreetPass answers).
+    db`select case when x.a_person = s.person_id then x.b_person else x.a_person end as other, x.event_id, x.first_at, x.last_at, x.seconds, x.count,
+          ev.name as event_name, pl.name as place_name
+        from sessions s join streetpass_encounters x on (x.a_person = s.person_id or x.b_person = s.person_id) and not x.demo
+        left join events ev on ev.id = x.event_id left join places pl on pl.id = coalesce(x.place_id, ev.place_id)
+        where s.id = ${sessionId} order by x.last_at desc limit 200`.catch(() => [] as R[]),
   ]);
   const s = sRows[0];
   if (!s) throw new Error('unknown session');
   const ids = (k: string) => items.filter((i) => i.kind === k).map((i) => i.node_id as string);
   const eventIds = [...new Set(ids('event').map(m.event))];
   const evWithLosers = [...new Set([...eventIds, ...[...m.ev.keys()].filter((k) => eventIds.includes(m.event(k)))])];
-  const personIds = [...new Set([...ids('person'), ...here.map((r) => r.src_id as string), ...(s.person_id ? [s.person_id as string] : [])])];
+  const personIds = [...new Set([...ids('person'), ...here.map((r) => r.src_id as string), ...passRows.map((r) => r.other as string), ...(s.person_id ? [s.person_id as string] : [])])];
   const placeItems = [...new Set(ids('place').map(m.place))];
   const none = ['00000000-0000-0000-0000-000000000000'];
   const A = [...personIds, ...evWithLosers];
@@ -300,6 +307,10 @@ async function loadGraphNow(sessionId: string): Promise<Graph> {
     events: Object.fromEntries(events.map((r) => [r.id, { ...eventOf(r), placeId: r.place_id && shown.has(m.place(r.place_id)) ? m.place(r.place_id) : null }])),
     places: Object.fromEntries(places.map((r) => [r.id, placeOf(r)])),
     edges: [...seen.values()],
+    ...(passRows.length ? { streetpass: passRows.map((r) => ({
+      personId: r.other as string, eventId: (r.event_id as string | null) ?? null, eventName: (r.event_name as string | null) ?? null, placeName: (r.place_name as string | null) ?? null,
+      firstAt: new Date(r.first_at).toISOString(), lastAt: new Date(r.last_at).toISOString(), minutes: Math.round((Number(r.seconds) / 60) * 10) / 10, count: Number(r.count), demo: false,
+    })) } : {}),
   };
   g.edges = g.edges.map((e) => liveEvidence(e, g.events[e.dst.id], g.meId));
   return visible(g);

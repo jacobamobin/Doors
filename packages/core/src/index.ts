@@ -33,3 +33,6 @@ export * from './profiles';
 export * from './companies';
 export * from './companydb';
 export * from './poidb';
+export * from './passrule';
+export * from './streetpass';
+export * from './chatstreetpass';
