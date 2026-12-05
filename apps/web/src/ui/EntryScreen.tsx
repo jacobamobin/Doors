@@ -37,8 +37,9 @@ export function EntryScreen() {
   return (
     <div className={`veil ${phase === 'enter' ? '' : 'gone'}`}>
       <form className="entry glass glass-strong" onSubmit={(e) => { e.preventDefault(); go(); }}>
-        <h1><i />Rooms</h1>
-        <p>Every room you have been in, and who was there.</p>
+        <div className="brandline"><i />Rooms</div>
+        <h1>Pick any door. Rooms finds who&rsquo;s holding it.</h1>
+        <p>Type your name. Agents read the public web and rebuild every room you&rsquo;ve been in, and who was there.</p>
         <input ref={input} className="field" placeholder="Your full name" value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" spellCheck={false} aria-label="Your name" />
         <label className="opt" onClick={(e) => { e.preventDefault(); setUseLoc(!useLoc); }}>
           <span className="grow">Use my location<br /><small>{useLoc ? 'The city builds around where you are' : 'Starts in downtown Toronto'}</small></span>

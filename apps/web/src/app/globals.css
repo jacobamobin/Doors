@@ -504,3 +504,18 @@ html.demo nextjs-portal, html.demo [data-dev-only] { display: none !important; }
 .cand.chosen { translate: 0 -6px; box-shadow: var(--glass-edge), 0 0 0 2px var(--accent), var(--lift-shadow); }
 .cand .csrc { color: inherit; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .cand b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* entry: the first frame of the film */
+.entry { width: 460px; padding: 30px 32px 24px; gap: 12px; position: relative; }
+.entry::before { content: ""; position: absolute; inset: -40px -60px; z-index: -1; border-radius: 50%; background: radial-gradient(closest-side, rgba(var(--acc), 0.16), rgba(var(--acc), 0) 70%); filter: blur(10px); animation: entryglow 6s ease-in-out infinite; pointer-events: none; }
+@keyframes entryglow { 50% { opacity: 0.55; scale: 1.06; } }
+.entry .brandline { display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); }
+.entry .brandline i { position: relative; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+.entry .brandline i::after { content: ""; position: absolute; inset: -6px; border-radius: 50%; border: 1.5px solid rgba(var(--acc), 0.5); animation: halo 2.6s var(--spring-soft) infinite; }
+@keyframes halo { from { scale: 0.4; opacity: 1; } to { scale: 1.6; opacity: 0; } }
+.entry h1 { display: block; margin: 10px 0 0; font-size: 30px; line-height: 1.12; font-weight: 600; letter-spacing: -0.035em; text-wrap: balance; }
+.entry h1 i { display: none; }
+.entry p { margin: 0 0 10px; font-size: 14px; line-height: 1.5; color: var(--muted); text-wrap: pretty; }
+.btn.primary:disabled { background: rgba(20,20,30,0.08); color: var(--faint); box-shadow: inset 0 0 0 1px rgba(20,20,30,0.06); cursor: default; }
+.btn.primary:not(:disabled) { animation: goready var(--spring-pop-ms) var(--spring-pop); }
+@keyframes goready { from { scale: 0.97; } }
