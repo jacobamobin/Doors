@@ -1,4 +1,5 @@
 import { MIN_CONFIDENCE, type Edge, type Event, type Graph, type NodeRef } from './types';
+import { isPostPresence } from './social';
 
 /** Drops hidden and low-confidence people (the owner of the graph is kept unless hidden) and every edge that touches them. */
 export function visible(g: Graph): Graph {
@@ -31,7 +32,9 @@ class Index {
     const add = <T>(m: Map<string, T[]>, k: string, v: T) => m.set(k, [...(m.get(k) ?? []), v]);
     const nest = (m: Map<string, Map<string, Edge>>, a: string, b: string, e: Edge) => {
       if (!m.has(a)) m.set(a, new Map());
-      if (!m.get(a)!.has(b)) m.get(a)!.set(b, e);
+      // A stronger tie replaces presence that only comes from a public post.
+      const prev = m.get(a)!.get(b);
+      if (!prev || (isPostPresence(prev) && !isPostPresence(e))) m.get(a)!.set(b, e);
     };
     const set = (m: Map<string, Set<string>>, k: string, v: string) => m.set(k, (m.get(k) ?? new Set()).add(v));
     for (const e of g.edges) {
@@ -112,6 +115,8 @@ export function knows(input: Graph): Set<string> {
   for (const ev of idx.eventsOf.get(g.meId) ?? []) {
     for (const [pid, e] of idx.atEvent.get(ev)!) {
       if (pid === g.meId) continue;
+      // Presence seen only in a public post is a big room: it never counts towards knowing someone.
+      if (isPostPresence(e) || isPostPresence(idx.atEvent.get(ev)!.get(g.meId)!)) continue;
       shared.set(pid, (shared.get(pid) ?? 0) + 1);
       if (e.kind === 'hosted' && (counts.get(ev) ?? 0) < SMALL_EVENT_MAX) out.add(pid);
     }
@@ -132,7 +137,7 @@ export function knows(input: Graph): Set<string> {
 /** Evidence of a close link between two people: teammates, or both at a small event (not a big room). */
 function closeEvidence(idx: Index, counts: Map<string, number>, a: string, b: string): Ev[] {
   return idx.evidence(a, b).filter((ev) => !ev.text.startsWith('Both at ') || (() => {
-    for (const evId of idx.eventsOf.get(a) ?? []) if (idx.atEvent.get(evId)?.has(b) && `Both at ${idx.g.events[evId]?.name ?? 'an event'}` === ev.text && (counts.get(evId) ?? 0) < SMALL_EVENT_MAX) return true;
+    for (const evId of idx.eventsOf.get(a) ?? []) if (idx.atEvent.get(evId)?.has(b) && !isPostPresence(idx.atEvent.get(evId)!.get(b)!) && !isPostPresence(idx.atEvent.get(evId)!.get(a)!) && `Both at ${idx.g.events[evId]?.name ?? 'an event'}` === ev.text && (counts.get(evId) ?? 0) < SMALL_EVENT_MAX) return true;
     return false;
   })());
 }

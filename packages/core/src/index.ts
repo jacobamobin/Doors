@@ -26,3 +26,5 @@ export * from './cityq';
 export * from './postclean';
 export * from './hackdeep';
 export * from './hackq';
+export * from './social';
+export * from './socialdb';
