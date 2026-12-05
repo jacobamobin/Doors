@@ -4,6 +4,7 @@ import { useRooms } from '@/state/store';
 import { STAN_HQ } from '@/world/projection';
 import { Avatar, hostOf } from './Avatar';
 import { plain } from './format';
+import { DoorMark } from './Companion';
 
 function locate(): Promise<{ lat: number; lng: number }> {
   return new Promise((resolve) => {
@@ -44,9 +45,9 @@ export function EntryScreen() {
   return (
     <div className={`veil ${phase === 'enter' ? '' : 'gone'}`}>
       <form className="entry glass glass-strong" onSubmit={(e) => { e.preventDefault(); go(); }} onKeyDown={(e) => { if (e.key === 'Enter' && !(e.target instanceof HTMLInputElement)) { e.preventDefault(); go(); } }}>
-        <div className="brandline"><i />Rooms</div>
-        <h1>Pick any door. Rooms finds who&rsquo;s holding it.</h1>
-        <p>Type your name. Agents read the public web and rebuild every room you&rsquo;ve been in, and who was there.</p>
+        <div className="brandline"><DoorMark size={18} />Doors</div>
+        <h1>This is your companion. It opens doors.</h1>
+        <p>Type your name. Agents read the public web, then show who you already know who can get you into any event, company or room, and draft the ask.</p>
         <input ref={input} className="field" placeholder="Your full name" value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" spellCheck={false} aria-label="Your name" />
         <label className="opt" onClick={(e) => { e.preventDefault(); setUseLoc(!useLoc); }}>
           <span className="grow">Use my location<br /><small>{useLoc ? 'The city builds around where you are' : 'Starts in downtown Toronto'}</small></span>
@@ -56,7 +57,7 @@ export function EntryScreen() {
           <span className={`check ${terms ? 'on' : ''}`} role="checkbox" aria-checked={terms} aria-label="I agree to public-web research about me" tabIndex={0} onKeyDown={(e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); setTerms(!terms); } }}>
             <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2.5 6.2 5 8.6l4.6-5.2" stroke="#fff" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" /></svg>
           </span>
-          <span className="terms-text"><b>I agree to public-web research about me.</b> Rooms reads public pages only, shows the source of every fact, and anyone can remove themselves.</span>
+          <span className="terms-text"><b>I agree to public-web research about me.</b> Doors reads public pages only, shows the source of every fact, and anyone can remove themselves.</span>
         </label>
         <button className={`btn primary go-btn ${ok ? '' : 'idle'}`} type="submit" aria-disabled={!ok} title={why ?? undefined}>{busy ? 'Finding you…' : 'Build my world'}</button>
         <div className="why" aria-live="polite">{!busy && why && name.trim().length >= 2 ? why : '\u00a0'}</div>
@@ -90,7 +91,7 @@ export function Candidates() {
       <div className={`who ${show ? '' : 'gone'}`}>
         <div>
           <h2>Nothing public turned up for “{nm}”</h2>
-          <p>Rooms looked on Devpost and GitHub and found no profile with that name. You can still start from your name and paste an event link after.</p>
+          <p>Doors looked on Devpost and GitHub and found no profile with that name. You can still start from your name and paste an event link after.</p>
           <div style={{ display: 'flex', justifyContent: 'center', marginTop: 22 }}>
             <button className="btn primary go-btn" style={{ width: 'auto', padding: '0 26px' }} disabled={!!picked} onClick={() => { setPicked(empty.id); pick(empty.id); }}>{picked ? 'Starting…' : 'Start with just my name'}</button>
           </div>
@@ -102,7 +103,7 @@ export function Candidates() {
     <div className={`who ${show ? '' : 'gone'}`}>
       <div>
         <h2>Which one is you?</h2>
-        <p>{list ? `We found ${list.length - 1} public profile${list.length === 2 ? '' : 's'} for “${nm}”. Pick yours so we only show your rooms.` : nm ? `Looking for “${nm}” in public profiles…` : 'Looking in public profiles…'}</p>
+        <p>{list ? `We found ${list.length - 1} public profile${list.length === 2 ? '' : 's'} for “${nm}”. Pick yours so we only show your world.` : nm ? `Looking for “${nm}” in public profiles…` : 'Looking in public profiles…'}</p>
         <div className="probe">
           {SITES.map((site, i) => {
             const n = list ? list.filter((c) => !c.empty && c.sources.some((u) => hostOf(u).endsWith(site.host))).length : null;

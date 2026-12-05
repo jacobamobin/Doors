@@ -1,6 +1,8 @@
-# Rooms
+# Doors
 
-Pick any door; Rooms finds who's holding it.
+This is your companion. It opens doors: who you already know who can get you in, and the message to send.
+
+(The code and packages still use the working name `rooms`.)
 
 Type your name. Agents read the public web (Devpost and Luma first), rebuild the events you've been to and the people you shared them with on a 3D map, and show who can get you to a company, an event or a person, with a drafted message.
 

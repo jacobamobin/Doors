@@ -296,7 +296,7 @@ export function AskBar() {
             else if (e.key === 'Escape') setClosed(true);
             else if (hits.length && (e.key === 'Tab' || (e.key === 'Enter' && sel > 0))) { e.preventDefault(); choose(hits[sel]); }
           }}
-          onBlur={() => setClosed(true)} onFocus={() => setClosed(false)} placeholder={waiting ? 'Loading your map…' : view === 'network' && !chips.length ? 'Type to filter everyone you know' : linkHint && !chips.length ? 'Paste a Luma or Devpost link for the event you are at' : placeholder} aria-label="Ask Rooms" />
+          onBlur={() => setClosed(true)} onFocus={() => setClosed(false)} placeholder={waiting ? 'Loading your map…' : view === 'network' && !chips.length ? 'Type to filter everyone you know' : linkHint && !chips.length ? 'Paste a Luma or Devpost link for the event you are at' : placeholder} aria-label="Ask Doors" />
         <button className="go" type="submit" aria-label="Ask">
           <svg width="17" height="17" viewBox="0 0 16 16" fill="none"><path d="M3 8h9M8.5 4.5 12 8l-3.5 3.5" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </button>

@@ -163,11 +163,13 @@ export function buildBriefing(g: Graph, now = Date.now()): Briefing {
 
   const name = person(me)?.name ? first(person(me).name) : 'Hi';
   const opened = doors.filter((d) => d.tier !== 'outside').length;
-  const lead = on
-    ? `${name}, ${on.name} is on now. I found ${opened || doors.length} door${(opened || doors.length) === 1 ? '' : 's'} you can open through people you already know.`
-    : doors.length
-      ? `${name}, I found ${doors.length} door${doors.length === 1 ? '' : 's'} you can open through people you already know.`
-      : `${name}, your map is still filling in. Paste an event link or ask me who you know.`;
+  const count = Math.min(5, opened || doors.length);
+  const found = `I found ${count} door${count === 1 ? '' : 's'} you can open through people you already know.`;
+  // a thin world gets an honest line and the way to add more
+  const more = doors.length < 3 ? ' To find more, paste a Luma or Devpost link for an event you went to.' : '';
+  const lead = doors.length
+    ? `${name}, ${on ? `${on.name} is on now. ` : ''}${found}${more}`
+    : `${name}, I could not find a door yet. Paste a Luma or Devpost link for an event you went to, and I will look at who was there.`;
   return {
     lead,
     doors: doors.slice(0, 5),

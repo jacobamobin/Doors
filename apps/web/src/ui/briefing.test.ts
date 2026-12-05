@@ -55,7 +55,7 @@ test('fallback briefing: an empty world still speaks', () => {
   const g: Graph = { meId: 'me', people: { me: person('me', 'Ana Li') }, events: {}, places: {}, edges: [] };
   const b = buildBriefing(g, NOW);
   assert.equal(b.doors.length, 0);
-  assert.match(b.lead, /^Ana, your map is still filling in/);
+  assert.match(b.lead, /^Ana, I could not find a door yet\. Paste a Luma or Devpost link/);
 });
 
 test('server briefing: bad fields are dropped, missing ones defaulted', () => {
