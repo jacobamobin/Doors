@@ -1,0 +1,120 @@
+'use client';
+import { useEffect, useMemo, useRef } from 'react';
+import type { Edge, Graph, NodeRef } from '@rooms/core';
+import { useRooms } from '@/state/store';
+import { connectionsOf, eventTime, knows, nodeName, otherEnd, sharedEvents } from '@/state/graph';
+import { world } from '@/world/instance';
+import { Avatar, SourceLink } from './Avatar';
+import { grabbable } from './drag';
+
+const KIND_LABEL: Record<string, string> = { teammate: 'Built together', attended: 'Was there', works_at: 'Works here', role_at: 'Public role', hosted: 'Hosted' };
+
+function fmt(iso: string | null) {
+  return iso ? new Date(iso).toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+}
+
+function Row({ g, n, e, onPick }: { g: Graph; n: NodeRef; e: Edge; onPick: (n: NodeRef) => void }) {
+  const p = n.kind === 'person' ? g.people[n.id] : null;
+  return (
+    <div className="crow" onPointerDown={grabbable(n, () => onPick(n))}>
+      {p ? <Avatar name={p.name} photoUrl={p.photoUrl} size={30} /> : <i className={n.kind === 'event' ? 'mk-ev' : 'mk-pl'} style={{ margin: '0 10px' }} />}
+      <div className="bd">
+        <div className="nm">{nodeName(g, n)}</div>
+        <div className="ev">{e.evidence}</div>
+      </div>
+      <SourceLink url={e.sourceUrl} />
+    </div>
+  );
+}
+
+export function ConnectionCard() {
+  const sel = useRooms((s) => s.selected);
+  const g = useRooms((s) => s.graph);
+  const ix = useRooms((s) => s.index);
+  const phase = useRooms((s) => s.phase);
+  const select = useRooms((s) => s.select);
+  const last = useRef<NodeRef | null>(null);
+  if (sel) last.current = sel;
+  const n = sel ?? last.current; // hold the previous card while it animates out
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => e.key === 'Escape' && select(null);
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, [select]);
+
+  const data = useMemo(() => {
+    if (!g || !ix || !n) return null;
+    const conns = connectionsOf(g, n);
+    const groups = new Map<string, { n: NodeRef; e: Edge }[]>();
+    const seen = new Set<string>();
+    for (const e of conns) {
+      const o = otherEnd(e, n);
+      const key = o.kind + o.id + e.kind;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const label = o.kind === 'event' ? 'Events' : o.kind === 'place' ? 'Places' : KIND_LABEL[e.kind] ?? 'People';
+      (groups.get(label) ?? groups.set(label, []).get(label)!).push({ n: o, e });
+    }
+    for (const list of groups.values())
+      list.sort((a, b) => (b.n.kind === 'event' ? eventTime(g, b.n.id) || 0 : 0) - (a.n.kind === 'event' ? eventTime(g, a.n.id) || 0 : 0));
+    const known = knows(g, ix);
+    return { groups, known };
+  }, [g, ix, n]);
+
+  if (!g || !n || !data) return <div className="conn-card glass off" />;
+  const pick = (r: NodeRef) => { select(r); if (r.kind !== 'person') world()?.flyTo(r); };
+  const sub = (() => {
+    if (n.kind === 'person') {
+      const p = g.people[n.id];
+      if (!p) return null;
+      const shared = ix ? sharedEvents(g, ix, g.meId, n.id) : [];
+      return (
+        <div className="who-hd" style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+          <Avatar name={p.name} photoUrl={p.photoUrl} size={52} refNode={n} kind={n.id === g.meId ? 'me' : data.known.has(n.id) ? 'known' : undefined} />
+          <div style={{ minWidth: 0 }}>
+            <div className="kicker">{n.id === g.meId ? 'You' : data.known.has(n.id) ? 'In your rooms' : p.publicRole ? p.publicRole : 'Via your network'}</div>
+            <div className="title">{p.name}</div>
+            <div className="sub">{p.headline}</div>
+            {n.id !== g.meId && shared.length > 0 && (
+              <div className="sub" style={{ color: 'var(--accent-ink)', marginTop: 2 }}>{shared.length} room{shared.length === 1 ? '' : 's'} together · last at {g.events[shared[0]]?.name}</div>
+            )}
+          </div>
+        </div>
+      );
+    }
+    if (n.kind === 'event') {
+      const e = g.events[n.id];
+      return (
+        <div>
+          <div className="kicker">{e.kind === 'hackathon' ? 'Hackathon' : e.kind === 'meetup' ? 'Meetup' : 'Event'} · {fmt(e.startsAt)}</div>
+          <div className="title">{e.name}</div>
+          <div className="sub">{e.placeId && g.places[e.placeId] ? g.places[e.placeId].name : ''}</div>
+          <div style={{ marginTop: 8 }}><SourceLink url={e.url} /></div>
+        </div>
+      );
+    }
+    const p = g.places[n.id];
+    return (
+      <div>
+        <div className="kicker" style={{ textTransform: 'capitalize' }}>{p.kind}</div>
+        <div className="title">{p.name}</div>
+        <div className="sub">{p.address}</div>
+      </div>
+    );
+  })();
+  return (
+    <div className={`conn-card glass glass-strong card ${sel ? '' : 'off'} ${phase === 'ready' ? 'below' : 'below'}`} key={n.kind + n.id}>
+      <button className="x" aria-label="Close" onClick={() => select(null)}>
+        <svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+      </button>
+      {sub}
+      {[...data.groups.entries()].map(([label, list]) => (
+        <div key={label}>
+          <div className="sect">{label} · {list.length}</div>
+          {list.slice(0, 30).map(({ n: o, e }) => <Row key={o.kind + o.id + e.id} g={g} n={o} e={e} onPick={pick} />)}
+        </div>
+      ))}
+      {data.groups.size === 0 && <div className="sub" style={{ marginTop: 12 }}>No connections found yet.</div>}
+    </div>
+  );
+}
