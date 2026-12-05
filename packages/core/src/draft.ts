@@ -14,7 +14,11 @@ export function pickChannel(p: Person, mode: 'in' | 'hired'): Channel {
   return 'imessage';
 }
 
-export interface Draft { channel: Channel; subject: string | null; body: string; blurb: string }
+export interface Draft {
+  channel: Channel; subject: string | null; body: string; blurb: string;
+  /** How the text was made: 'code' (fully determined by the facts), 'model' (fast model, guarded), 'template' (model text broke a rule or was too slow). */
+  source?: 'code' | 'model' | 'template';
+}
 
 export interface DraftArgs {
   me: Person; to: Person; about: Person | null; target: NodeRef; targetName: string;
@@ -64,15 +68,23 @@ function senderFacts(g: Graph, meId: string): SenderFacts {
 export function draftFacts(g: Graph, meId: string, toId: string, aboutId: string | null): DraftFacts {
   return { meTo: pair(g, meId, toId), toAbout: aboutId ? pair(g, toId, aboutId) : EMPTY, meAbout: aboutId ? pair(g, meId, aboutId) : EMPTY, me: senderFacts(g, meId) };
 }
-export type ModelCall = (system: string, user: string) => Promise<string>;
+/** A model call. `onDelta` receives text as it streams (optional: test fakes return the whole text). */
+export type ModelCall = (system: string, user: string, onDelta?: (text: string) => void) => Promise<string>;
 
-const defaultModel: ModelCall = async (system, user) => {
-  const r = (await frontier().chat.completions.create({
-    model: process.env.OPENROUTER_MODEL ?? 'anthropic/claude-sonnet-5.5', temperature: 0.4, max_tokens: 1500, reasoning: { effort: 'low' },
-    response_format: { type: 'json_object' },
+/** The fast draft model, through the same OpenRouter key: no reasoning, a short answer, fastest provider first. */
+export const DRAFT_MODEL = () => process.env.OPENROUTER_DRAFT_MODEL ?? 'anthropic/claude-haiku-5.5';
+const defaultModel: ModelCall = async (system, user, onDelta) => {
+  const stream = (await frontier().chat.completions.create({
+    model: DRAFT_MODEL(), temperature: 0.4, max_tokens: 350, stream: true,
+    reasoning: { effort: 'none' }, provider: { sort: 'throughput' },
     messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-  } as never)) as { choices: { message?: { content?: string | null } }[] };
-  return r.choices[0]?.message?.content ?? '';
+  } as never)) as unknown as AsyncIterable<{ choices?: { delta?: { content?: string | null } }[] }>;
+  let out = '';
+  for await (const c of stream) {
+    const d = c.choices?.[0]?.delta?.content;
+    if (d) { out += d; onDelta?.(d); }
+  }
+  return out;
 };
 
 /** Real moments (events, projects) shared between two people, newest first, as short sentences. */
@@ -142,8 +154,20 @@ function askLine(r: Roles, forBlurb: boolean): string {
   return 'want to catch up?';
 }
 
-function whyLine(r: Roles): string {
+const ROLE_VERB: Record<string, string> = { judge: 'judging', mentor: 'mentoring at', organizer: 'organizing', organiser: 'organizing', speaker: 'speaking at', host: 'hosting', sponsor: 'sponsoring', volunteer: 'volunteering at' };
+/** "Judge at Hack the Valley X: Senior Consultant / CGI" -> "I saw you're judging Hack the Valley X as a Senior Consultant at CGI." (short: without the headline). */
+export function roleWhy(why: string, short = false): string | null {
+  const m = why.match(/^(judge|mentor|organi[sz]er|speaker|host|sponsor|volunteer)s? (?:at|of|for) (.+?)(?::\s*(.+))?$/i);
+  if (!m) return null;
+  const head = (m[3] ?? '').split(/,|;|\(| - | \| /)[0].replace(/\s+(?:\/|@)\s+/g, ' at ').trim();
+  const role = head && head.length <= 48 && !short ? ` as ${/^[aeiou]/i.test(head) ? 'an' : 'a'} ${head}` : '';
+  return `I saw you're ${ROLE_VERB[m[1].toLowerCase()]} ${m[2].trim()}${role}.`;
+}
+
+function whyLine(r: Roles, short = false): string {
   if (!r.why) return '';
+  const role = roleWhy(r.why, short)?.replace(r.door ? ` ${r.door} ` : '\u0000', ' it ').replace(r.door ? ` ${r.door}.` : '\u0000', ' it.');
+  if (role) return role;
   return /^(submitted|judged|hosted|organi[sz]ed|mentored|won|built|attended|spoke|ran|led)\b/i.test(r.why) ? `I saw that you ${lowerFirst(r.why)}.` : `${r.why}.`;
 }
 
@@ -178,7 +202,11 @@ function template(a: DraftArgs, r: Roles): { subject: string | null; body: strin
   if (about) {
     const b2 = (c: string) => (c ? `You and ${af} ${c}.` : '');
     const b3 = (c: string) => (c ? `You and I ${c}.` : '');
-    if (ch === 'imessage') body = fit(cap, `Hey ${rf}, it's ${sf}. ${cap1(ask)} ${b2(howShort)} ${b3(mineShort)}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf}. ${cap1(ask)} ${b2(howShort)}`.trim(), `Hey ${rf}, it's ${sf}. ${cap1(ask)}`);
+    // compact: "You built Red String with David, and we built Bin Buddy." keeps both histories in fewer characters
+    const tp = facts.toAbout.projects[0], mp = facts.meTo.projects[0];
+    const both = tp && mp ? `You built ${tp} with ${af}, and we built ${mp}.` : '';
+    const askShort = cap1(ask).replace(/^Could you introduce me to/, 'Could you intro me to');
+    if (ch === 'imessage') body = fit(cap, `Hey ${rf}, it's ${sf}. ${cap1(ask)} ${b2(howShort)} ${b3(mineShort)}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf}. ${cap1(ask)} ${both}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf}. ${askShort} ${both}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf}. ${cap1(ask)} ${b2(howShort)}`.trim(), `Hey ${rf}, it's ${sf}. ${cap1(ask)}`);
     else if (ch === 'x') body = fit(cap, `${rf}, ${sf} here. ${cap1(ask)} ${b2(howShort)}`.trim(), `${rf}, ${sf} here. ${cap1(ask)}`);
     else if (ch === 'instagram') body = fit(cap, `Hey ${rf}, it's ${sf} 🙂 ${cap1(ask)} ${howShort ? `You and ${af} ${howShort}, and ` : ''}${mineShort ? `you and I ${mineShort}, so you're the right person to ask.` : howShort ? "so you're the right person to ask." : ''}`.replace(/,? and (?=you and I)/, ', and ').trim(), `Hey ${rf}, it's ${sf} 🙂 ${cap1(ask)} ${howShort ? `You and ${af} ${howShort}, so you're the right person to ask.` : ''}`.trim(), `Hey ${rf}, it's ${sf} 🙂 ${cap1(ask)}`);
     else {
@@ -189,11 +217,12 @@ function template(a: DraftArgs, r: Roles): { subject: string | null; body: strin
     const why = whyLine(r);
     const tail = a.company?.tier === 'outside' ? '' : mineShort ? `We ${mineShort}.` : door && (r.doorKind === 'company' || r.doorKind === 'niche') && facts.meTo.events.length ? `We were both at ${facts.meTo.events.join(' and ')}.` : '';
     const last = facts.meTo.latest;
-    const hello = last ? `We were both at ${last.name}${when(last.date) ? ` (${when(last.date)})` : ''}, ${a.channel === 'x' ? 'how are you?' : 'would be good to catch up.'}` : 'Would be good to catch up.';
+    const hello = last ? (a.channel === 'x' ? `We were both at ${last.name}${when(last.date) ? ` (${when(last.date)})` : ''}, how are you?` : `Want to catch up? We were both at ${last.name}${when(last.date) ? ` (${when(last.date)})` : ''}.`) : 'Want to catch up?';
     const core = door ? cap1(ask) : hello;
-    if (ch === 'imessage') body = fit(cap, `Hey ${rf}, it's ${sf}. ${core} ${door ? why : ''} ${tail}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf}. ${core} ${door ? why : ''}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf}. ${core}`);
-    else if (ch === 'x') body = fit(cap, `${rf}, ${sf} here. ${core}`, `${rf}, ${sf} here. ${door ? cap1(ask) : 'How are you?'}`);
-    else if (ch === 'instagram') body = fit(cap, `Hey ${rf}, it's ${sf} 🙂 ${core} ${door ? why : ''}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf} 🙂 ${core}`);
+    const whyShort = whyLine(r, true);
+    if (ch === 'imessage') body = fit(cap, `Hey ${rf}, it's ${sf}. ${core} ${door ? why : ''} ${tail}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf}. ${core} ${door ? why : ''}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf}. ${core} ${door ? whyShort : ''} ${tail}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf}. ${core} ${door ? whyShort : ''}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf}. ${core}`);
+    else if (ch === 'x') body = fit(cap, `${rf}, ${sf} here. ${core} ${tail}`.replace(/\s+/g, ' ').trim(), `${rf}, ${sf} here. ${core}`, `${rf}, ${sf} here. ${door ? cap1(ask) : 'How are you?'}`);
+    else if (ch === 'instagram') body = fit(cap, `Hey ${rf}, it's ${sf} 🙂 ${core} ${door ? why : ''} ${tail}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf} 🙂 ${core} ${door ? why : ''}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf} 🙂 ${core} ${tail}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf} 🙂 ${core}`);
     else {
       subject = door ? `${door}: a quick question` : 'Catching up';
       body = [`Hi ${rf},`, '', `${core}`, door && why ? why : '', tail, '', 'Thanks,', sf].filter((x, i, arr) => x !== '' || (arr[i - 1] !== '' && i > 0)).join('\n');
@@ -296,63 +325,58 @@ function acquaintanceCompanyDraft(a: DraftArgs, r: Roles): Draft {
   return { channel: ch, subject, body, blurb: [`${a.me.name} is interested in working at ${door}.`, ev ? (now ? `${sf} is at ${ev} now.` : `${sf} and ${rf} were both at ${ev}.`) : ''].filter(Boolean).join(' ') };
 }
 
-export async function draftMessage(a: DraftArgs, model: ModelCall = defaultModel): Promise<Draft> {
-  const chat = a.channel !== 'gmail';
+/** Hard limit on the model for one draft; past it the code template is used. */
+const MODEL_BUDGET_MS = 3000;
+
+/**
+ * Writes a draft. Chat channels (iMessage, Instagram, X) are short enough that their wording is fully
+ * determined by the facts, so they are built in code, instantly. Email keeps the fast model for its
+ * middle (the ask, why this person, the shared history): the greeting, subject, sign-off and blurb
+ * are code. `onPartial` receives the growing email while the model streams; the returned draft is
+ * final and has passed the role guards (else it is the code template).
+ */
+export async function draftMessage(a: DraftArgs, model: ModelCall = defaultModel, onPartial?: (d: Draft) => void): Promise<Draft> {
   const r = roles(a);
-  if (a.company?.tier === 'acquaintance' && a.target.kind === 'company' && r.door && !r.about) return acquaintanceCompanyDraft(a, r);
+  if (a.company?.tier === 'acquaintance' && a.target.kind === 'company' && r.door && !r.about) return { ...acquaintanceCompanyDraft(a, r), source: 'code' };
+  const t = template(a, r);
+  if (a.channel !== 'gmail') return { channel: a.channel, subject: null, body: t.body, blurb: t.blurb, source: 'code' };
   const { facts, sf, rf, about, af, door } = r;
-  const voice: Record<string, string> = {
-    imessage: 'Channel is iMessage: at most 160 characters including the greeting. Casual and short, like a text to a friend: "Hey Aathithya, it\'s Jacob." Relaxed punctuation is fine but names of people, events, projects and places keep capital letters. No emoji.',
-    instagram: 'Channel is an Instagram DM: at most 200 characters including the greeting. Friendly and warm, a little longer than a text, at most one emoji.',
-    x: 'Channel is an X DM: at most 140 characters including the greeting. The shortest and most direct of all: first name, one tight ask, one fact. No emoji, no hashtags.',
-    gmail: 'Channel is email: a short subject, "Hi <recipient first name>,", full sentences, 4-6 short lines, and a sign-off with the sender first name. For an introduction, say near the end that a short blurb is below that they can forward.',
-  };
+  const subject = t.subject || (about ? `Intro to ${about.name}?` : 'Catching up');
+  const head = `Hi ${rf},\n\n`;
+  const tail = `${about ? '\n\nI put a two-line blurb below you can forward.' : ''}\n\nThanks,\n${sf}`;
+  const blurb = t.blurb;
+  const tier = a.company?.tier;
+  // Whatever the model writes, keep only the middle: drop a greeting or sign-off it added anyway.
+  const middleOf = (raw: string) => raw.replace(/^\s*(?:subject:.*\n+)?(?:body:\s*)?/i, '').replace(/^\s*(?:hi|hey|hello|dear)\b[^\n]*\n+/i, '').replace(/\n+\s*(?:thanks|thank you|best|cheers)\b[\s\S]*$/i, '').replace(/\n*(?:i put a two-line blurb|blurb:)[\s\S]*$/i, '').trim();
+  // The model polishes the code-built middle: same names, facts and question, nothing added.
+  const cap1 = (x: string) => x.charAt(0).toUpperCase() + x.slice(1);
+  const how = about ? clause(facts.toAbout) : '', mine = clause(facts.meTo);
+  const base = about
+    ? [`${cap1(askLine(r, false))}`, how ? `You and ${af} ${how}, so you are the person I am asking.` : '', mine ? `You and I ${mine}.` : ''].filter(Boolean).join(' ')
+    : middleOf(t.body).replace(/\n+/g, ' ');
   const system = [
-    'You write as the sender, in first person. Natural, specific, never corporate. No "I hope this message finds you well", no empty filler. A clause like "so I figured you were the one to ask" is fine only when it follows a real fact.',
-    'Roles are fixed. "body" is the message sent TO the recipient (first name in the JSON). It starts with a greeting using the recipient\'s first name, never anyone else\'s. Every message has three beats: (1) the ask; (2) why the recipient is the right person; (3) one line of real shared history between the sender and the recipient, using names. With introduceTo set, (1) asks the recipient to introduce the sender to that person: full name, and the door when given; (2) is how the recipient knows that person (recipientAndTarget). With introduceTo null and a door, (1) asks the recipient about the door (or to help get in), (2) is whyThisPerson when given (rephrase it as what you saw they did), and there is no introduction. With neither door nor introduceTo, it is a plain hello that mentions the latestSharedEvent by name and date.',
-    'The blurb is ABOUT the sender, third person, two or three sentences, for introduceTo to read after the recipient forwards it (when introduceTo is null, it is a short note about the sender for the recipient). It must tell the reader who the sender is and why to say yes: use senderProfile sentences (what the sender built, how many events, where they are now), then senderAndTarget when present, then, when introduceTo is null, senderAndRecipient by name, then the ask in one line (the "blurbAsk" given). Do not invent anything; no feelings. When senderProfile already names a project built with the recipient, do not repeat it in another sentence.',
-    'Facts are labelled by the pair of people they are about. In the body you may use senderAndRecipient and recipientAndTarget. In the blurb you may use senderProfile, senderAndTarget (or senderAndRecipient when introduceTo is null) and blurbAsk only. Never move a fact to a different pair; name the two people ("Jacob and Isabella built X together"), never "them", "the recipient", "the sender" or "the person making this intro". Never write "they" or "them" for a named person.',
-    'Being at the same event is not building something together; never claim shared work, plans or feelings not in the facts (no "been thinking about", "how fun", "would love"). No small talk about what they are up to.',
-    voice[a.channel],
-    chat ? 'No subject line.' : '',
-    'Never use he, she, him, her, his or hers for anyone: use the first name ("with Isabella", never "with her"). Never assert anything about the recipient or target that is not a labelled fact: no "you know X well", "you\'re great at", "I\'ve heard", "I love", "big fan". Write only in first person from the sender ("I", "we"); never narrate "Jacob and Ricky were both at..." about the sender and recipient, and never explain how you know their name. Never say anyone has agreed or is passing the intro along; this is a request.',
-    'When jobTier is set the sender wants a job at the door company (when doorKind is topic, the sender is getting into that topic and wants to talk to people in it; there is no job ask). teammate: they built something together, so ask directly for a referral and what the team is like. acquaintance: they only shared an event, so keep it lighter: ask what the company is like and who to talk to. oneHop: ask the recipient to introduce the sender to introduceTo, saying how the recipient knows them. outside: a short cold note with no claimed relationship at all (no "we", no shared history); cite only whyThisPerson as the one public fact.',
-    'Reply as JSON: {"subject": string|null, "body": string, "blurb": string}. This is a draft; never claim it was sent.',
+    `You polish the middle of a short email from ${sf} to ${rf}, written as ${sf} in first person. You get a correct but stiff draft of it; rewrite it as two to four plain, natural sentences.`,
+    'Keep every name, project, event, company and the question exactly as given, and keep each fact with the same people ("you and David built X" stays about you and David; "you and I" stays about you and I). Add nothing: no new reasons, plans, places, praise or feelings.',
+    'No greeting, no sign-off, no subject, no blurb, no quotes. Banned: "hope", "love", "would love", "thinking about", "fun", "great", "excited", "big fan", "know your work", "well", "I\'ve heard", "figured", "reaching out", "coffee", "the recipient", "the sender", "with you", "to you", "for you", "seem". Never write he, she, him, her, his, hers, they or them for a person (write "David\'s view", never "his view"), and never name the sender or the recipient in the third person: use "I", "you", "we" and first names of others.',
+    tier === 'outside' ? 'This is a cold note: no "we", "our", "you and I", "met" or shared history.' : '',
   ].filter(Boolean).join(' ');
-  const user = JSON.stringify({
-    sender: { first: sf, full: a.me.name },
-    recipient: { first: rf },
-    introduceTo: about ? { first: af, full: about.name } : null,
-    door, doorKind: door ? (a.target.kind === 'niche' ? 'topic' : a.target.kind === 'place' || a.target.kind === 'company' ? 'company' : 'event') : null,
-    jobTier: a.company?.tier ?? null,
-    goal: askLine(r, false),
-    senderAndRecipient: sentence(sf, rf, facts.meTo) || null,
-    recipientAndTarget: about ? sentence(rf, af!, facts.toAbout) || null : null,
-    senderAndTarget: about ? sentence(sf, af!, facts.meAbout) || null : null,
-    senderProfile: profileSentences(a, r),
-    blurbAsk: askLine(r, true),
-    whyThisPerson: about ? null : r.why,
-    latestSharedEvent: !about && !door && facts.meTo.latest ? { name: facts.meTo.latest.name, date: when(facts.meTo.latest.date) || null } : null,
-    evidence: a.evidence.slice(0, 5), channel: a.channel,
-  });
-  const cap = a.channel === 'imessage' ? 160 : a.channel === 'x' ? 140 : 200;
-  let body = '', blurb = '', subject: string | null = null, ok = false;
-  // One retry when the model returns nothing usable or breaks a rule, then the code template.
-  const started = Date.now();
-  const BUDGET_MS = [6000, 4000];
-  for (let attempt = 0; attempt < 2 && !ok; attempt++) {
-    const left = 10_000 - (Date.now() - started);
-    if (left < 1500) break;
-    let j: { subject?: string | null; body?: string; blurb?: string } = {};
-    try {
-      const rawOut = await Promise.race([model(system, user), new Promise<string>((_, rej) => setTimeout(() => rej(new Error('draft model timeout')), Math.min(BUDGET_MS[attempt], left)))]);
-      try { const m = rawOut.match(/\{[\s\S]*\}/); j = JSON.parse(m ? m[0] : rawOut); } catch { /* not JSON */ }
-    } catch { /* model unavailable */ }
-    body = (j.body ?? '').trim(); blurb = (j.blurb ?? '').trim(); subject = j.subject?.trim() || null;
-    const why = body && blurb ? (chat && body.length > cap ? 'too long' : roleProblem(a, body, blurb)) : 'empty';
-    if (process.env.DRAFT_DEBUG && why) console.error('draft rejected:', why, JSON.stringify({ body, blurb }));
-    ok = !why;
-  }
-  if (!ok || !body.trim() || !blurb.trim()) { const t = template(a, r); body = t.body; blurb = t.blurb; subject = t.subject; }
-  return { channel: a.channel, subject: chat ? null : (subject || (about ? `Intro to ${about.name}?` : 'Catching up')), body, blurb };
+  const user = JSON.stringify({ draft: base, recipient: rf, introduceTo: about ? about.name : null, door });
+  const draft = (middle: string): Draft => ({ channel: 'gmail', subject, body: `${head}${middle}${tail}`, blurb });
+  let raw = '';
+  let shown = 0;
+  const onDelta = onPartial ? (d: string) => { raw += d; const m = middleOf(raw); if (m.length > shown) { shown = m.length; onPartial(draft(m)); } } : undefined;
+  onPartial?.(draft(''));
+  let out = '';
+  try {
+    out = await Promise.race([model(system, user, onDelta), new Promise<string>((_, rej) => setTimeout(() => rej(new Error('draft model timeout')), MODEL_BUDGET_MS))]);
+  } catch { /* slow or unavailable: the template below */ }
+  const middle = middleOf(out);
+  const d = draft(middle);
+  const why = middle ? roleProblem(a, d.body, blurb) : 'empty';
+  if (process.env.DRAFT_DEBUG && why) console.error('draft rejected:', why, JSON.stringify({ body: d.body }));
+  if (!why) return { ...d, source: 'model' };
+  // The plain code wording the model was polishing, when it passes the same guards; else the full template.
+  const plain = draft(base);
+  if (base && !roleProblem(a, plain.body, blurb)) return { ...plain, source: 'template' };
+  return { channel: 'gmail', subject: t.subject || subject, body: t.body, blurb: t.blurb, source: 'template' };
 }
