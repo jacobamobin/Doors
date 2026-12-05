@@ -166,7 +166,7 @@ function closeEvidence(idx: Index, counts: Map<string, number>, a: string, b: st
 
 export interface PathStep { personId: string; evidence: string; sourceUrl: string }
 
-function pathIn(idx: Index, from: string, to: string, maxHops: number): PathStep[] | null {
+function pathIn(idx: Index, from: string, to: string, maxHops: number, edgeOk?: (a: string, b: string) => boolean): PathStep[] | null {
   if (!(from in idx.g.people) || !(to in idx.g.people) || from === to) return null;
   const prev = new Map<string, string>();
   let frontier = [from];
@@ -175,14 +175,14 @@ function pathIn(idx: Index, from: string, to: string, maxHops: number): PathStep
     const next: string[] = [];
     for (const id of frontier) {
       for (const nb of [...idx.neighbours(id)].sort()) {
-        if (seen.has(nb)) continue;
+        if (seen.has(nb) || (edgeOk && !edgeOk(id, nb))) continue;
         seen.add(nb);
         prev.set(nb, id);
         if (nb === to) {
           const ids: string[] = [];
           for (let c: string | undefined = to; c && c !== from; c = prev.get(c)) ids.unshift(c);
           return ids.map((pid, i) => {
-            const best = idx.evidence(i === 0 ? from : ids[i - 1], pid).sort((a, b) => b.w - a.w)[0];
+            const best = idx.evidence(i === 0 ? from : ids[i - 1], pid).sort((a, b) => b.w - a.w || Number(a.text.startsWith('Both ')) - Number(b.text.startsWith('Both ')))[0];
             return { personId: pid, evidence: best.text, sourceUrl: best.sourceUrl };
           });
         }
@@ -192,6 +192,25 @@ function pathIn(idx: Index, from: string, to: string, maxHops: number): PathStep
     frontier = next;
   }
   return null;
+}
+
+export type PathStrength = 'teammates' | 'close' | 'crowd';
+/**
+ * The route to prefer for an introduction: teammate links first (shortest such chain), then teammate or small-event or confirmed ties,
+ * and only when neither exists any co-attendance of a big event, flagged as 'crowd'.
+ */
+export function strongPathBetween(input: Graph, from: string, to: string, maxHops = 3): { steps: PathStep[]; strength: PathStrength } | null {
+  const g = visible(input);
+  const idx = new Index(g);
+  const counts = attendeeCounts(g);
+  const team = (a: string, b: string) => (idx.teammates.get(a) ?? []).some((e) => e.src.id === b || e.dst.id === b);
+  const closeOk = (a: string, b: string) => team(a, b) || closeEvidence(idx, counts, a, b).length > 0;
+  const steps1 = pathIn(idx, from, to, maxHops, team);
+  if (steps1) return { steps: steps1, strength: 'teammates' };
+  const steps2 = pathIn(idx, from, to, maxHops, closeOk);
+  if (steps2) return { steps: steps2, strength: 'close' };
+  const steps3 = pathIn(idx, from, to, maxHops);
+  return steps3 ? { steps: steps3, strength: 'crowd' } : null;
 }
 
 export function pathBetween(g: Graph, from: string, to: string, maxHops = 3): PathStep[] | null {
