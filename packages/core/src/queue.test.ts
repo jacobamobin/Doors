@@ -95,4 +95,15 @@ describe('queue', () => {
     await runOne(s, { devpost_hackathon: async (_p, ctx) => { await ctx.emit('devpost', 'Reading page', 'https://x.test'); return { nodes: [], next: [] }; } });
     expect(s.eventsFor('B')[0]).toMatchObject({ status: 'running', url: 'https://x.test' });
   });
+  test('every agent that says it is running also ends, under the same name (S7: the name lookup)', async () => {
+    const rs = { kind: 'resolve_candidates' as const, key: 'zqxv', payload: { name: 'Zqxv' } };
+    await enqueue(s, 'A', rs, 0);
+    await runOne(s, { resolve_candidates: async (_p, ctx) => { await ctx.emit('resolve', 'Searching the web for "Zqxv"'); return { nodes: [], next: [], summary: 'Found 0 possible matches for Zqxv' }; } });
+    const ev = s.eventsFor('A');
+    expect(ev.map((e) => [e.agent, e.status])).toEqual([['resolve_candidates', 'running'], ['resolve_candidates', 'done']]);
+    // a job with an empty summary still ends
+    await enqueue(s, 'A', { ...rs, key: 'quiet' }, 0);
+    await runOne(s, { resolve_candidates: async (_p, ctx) => { await ctx.emit('resolve', 'Searching'); return { nodes: [], next: [], summary: '' }; } });
+    expect(s.eventsFor('A').slice(2).map((e) => e.status)).toEqual(['running', 'done']);
+  });
 });

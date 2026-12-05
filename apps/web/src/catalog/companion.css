@@ -14,6 +14,7 @@
 .cp-tier { display: inline-flex; align-items: center; gap: 5px; }
 .cp-tier i { width: 14px; height: 0; border-top: 3px solid var(--accent); border-radius: var(--r-hair); }
 .cp-tier.t-oneHop i { border-top-width: 2px; opacity: 0.75; }
+.cp-tier.t-met i { border-top: 2px dotted var(--accent); }
 .cp-tier.t-outside i { border-top: 2px dashed var(--accent); }
 .cp-via { color: var(--accent-ink); }
 .cp-go { align-self: center; max-width: 132px; overflow: hidden; text-overflow: ellipsis; }

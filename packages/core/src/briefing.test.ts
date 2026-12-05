@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'vitest';
-import { briefingLead, briefingOf, MAX_DOORS, passDoor, rankDoors, SLOT_ORDER, type Door, type Slot } from './briefing';
+import { briefingFor, briefingLead, briefingOf, MAX_DOORS, passDoor, rankDoors, SLOT_ORDER, type BriefingDeps, type Door, type Slot } from './briefing';
+import type { Swarm } from './swarm';
+import type { Edge, Event, Graph, Person } from './types';
 import { swarmLine, swarmOf } from './swarm';
 import type { PassOut } from './streetpass';
 
@@ -53,6 +55,7 @@ describe('StreetPass door', () => {
     const d = passDoor(emptyGraph, [pass('old', 'hung out', '2026-10-01T18:00:00Z', 90), pass('new', 'talked', '2026-12-05T18:00:00Z', 10)], now)!;
     expect(d.ref.id).toBe('new');
     expect(d.sample).toBe(true);
+    expect(d.tier).toBe('met');
     expect(d.why).toContain('(sample pass)');
     expect(d.when).toBe('Today');
   });
@@ -85,5 +88,70 @@ describe('agent swarm', () => {
     expect(swarmLine(s.totals)).toBe('1 agent read 1 source and found 2 people and 1 event, all from pages already read and stored.');
     expect(swarmOf([]).settled).toBe(false);
     expect(swarmLine(swarmOf([]).totals)).toBeNull();
+  });
+});
+
+describe('briefing on a fresh session', () => {
+  const NOW = Date.parse('2026-12-05T20:00:00Z');
+  const iso = (h: number) => new Date(NOW + h * 3600_000).toISOString();
+  const person = (id: string, name: string, headline: string | null = null): Person => ({ id, name, photoUrl: null, headline, devpost: null, github: null, lumaId: null, x: null, instagram: null, email: null, site: null, publicRole: null, confidence: 1, hidden: false });
+  const event = (id: string, name: string, kind: Event['kind'], startH: number, endH: number): Event => ({ id, name, kind, url: `https://x/${id}`, startsAt: iso(startH), endsAt: iso(endH), lat: null, lng: null, placeId: null });
+  let n = 0;
+  const edge = (src: string, dst: string, kind: Edge['kind'], evidence: string, dstKind: 'person' | 'event' = 'event'): Edge => ({ id: `e${n++}`, src: { kind: 'person', id: src }, dst: { kind: dstKind, id: dst }, kind, evidence, sourceUrl: '', confidence: 1, confirmed: false });
+  // ids are uuids in real graphs; any string works here
+  const fixture: Graph = {
+    meId: 'me',
+    people: { me: person('me', 'Jacob Mobin'), a: person('a', 'Aathithya Ananth'), d: person('d', 'David Vu', 'SWE Intern @ IBM') },
+    events: {
+      now: event('now', 'HackAI Toronto', 'hackathon', -3, 20),
+      htv: event('htv', 'Hack the Valley X', 'hackathon', -24 * 60, -24 * 58),
+      meet: event('meet', 'MakersLounge Meetup', 'meetup', 24 * 10, 24 * 10 + 3),
+    },
+    places: {},
+    edges: [
+      edge('me', 'now', 'attended', "You're here now"),
+      edge('me', 'a', 'teammate', 'Built "Bin Buddy" together', 'person'),
+      edge('a', 'd', 'teammate', 'Built "JustAStartUp" together', 'person'),
+      edge('a', 'htv', 'attended', 'Submitted "Bin Buddy" to Hack the Valley X'),
+      edge('me', 'meet', 'attended', 'Registered on Luma'),
+    ],
+  };
+  const totals = (agents: number) => ({ agents, running: 0, queued: 0, done: agents, cached: 0, failed: 0, people: agents * 2, events: agents, projects: 0, sources: 3 });
+  const swarm = (ready: boolean, settled: boolean, agents: number): Swarm => ({ agents: [], totals: totals(agents), ready, settled });
+  test('not ready at first, then six doors with stats from the same swarm, recomputed as it settles', async () => {
+    let state = swarm(false, false, 1);
+    let graphReads = 0;
+    const deps: BriefingDeps = {
+      ready: async () => state.ready,
+      swarm: async () => state,
+      graph: async () => { graphReads++; return fixture; },
+      passes: async () => [{ personId: 'o', name: 'Omid Torabi', eventName: 'HackAI Toronto', placeName: null, firstAt: iso(-1), lastAt: iso(-0.5), minutes: 35, count: 4, strength: 'hung out', demo: true } as PassOut],
+      companies: async (ids) => (ids.includes('d') ? [{ id: 'ibm', name: 'IBM', person_id: 'd', title: 'Software Developer Intern' }] : []),
+      now: () => NOW,
+    };
+    const sid = 'fresh-session';
+    expect(await briefingFor(sid, deps)).toEqual({ ready: false, settled: false });
+    expect(graphReads).toBe(0);
+
+    state = swarm(true, false, 40);
+    const b = await briefingFor(sid, deps);
+    if (!b.ready) throw new Error('expected a briefing');
+    expect(b.doors.map((d) => d.slot)).toEqual(['now', 'intro', 'hackathon', 'pass', 'company', 'upcoming']);
+    expect(b.lead).toBe('I found 6 doors you can open right now.');
+    expect(b.doors.find((d) => d.slot === 'pass')).toMatchObject({ tier: 'met', sample: true });
+    expect(b.doors.find((d) => d.slot === 'company')).toMatchObject({ title: 'IBM', via: { personId: 'a' } });
+    expect(b.stats).toBe(swarmLine(state.totals));
+    expect(b.settled).toBe(false);
+
+    // same swarm state: served from the cache
+    await briefingFor(sid, deps);
+    expect(graphReads).toBe(1);
+    // the swarm moved on and settled: recomputed, and the stats follow it
+    state = swarm(true, true, 135);
+    const c = await briefingFor(sid, deps);
+    expect(graphReads).toBe(2);
+    if (!c.ready) throw new Error('expected a briefing');
+    expect(c.settled).toBe(true);
+    expect(c.stats).toBe('135 agents read 3 sources and found 270 people and 135 events.');
   });
 });
