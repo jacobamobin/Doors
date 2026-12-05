@@ -9,13 +9,13 @@
  * shape is derived from the session's own stream (one agent per page read, found counts from the
  * graph edges that cite that page). Nothing is ever invented: a missing number is left out.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { AgentEvent, Graph } from '@rooms/core';
 import { useRooms } from '@/state/store';
 import { isFixture } from '@/state/api';
 import { cleanMsg } from '../format';
 
-export type SwarmStatus = 'queued' | 'running' | 'done' | 'failed' | 'cached';
+export type SwarmStatus = 'queued' | 'running' | 'extracting' | 'done' | 'failed' | 'cached';
 export interface SwarmAgent {
   id: string;
   kind: string;
@@ -23,18 +23,40 @@ export interface SwarmAgent {
   source: string;
   status: SwarmStatus;
   ms: number | null;
-  found: { people: number; events: number } | null;
+  found: { people: number; events: number; projects?: number; links?: number } | null;
+  /** the page it read, its title and host, when known (from /swarm, else matched from the session's stream) */
+  url?: string | null;
+  title?: string | null;
+  host?: string | null;
+  depth?: number;
+  parentId?: string | null;
+  startedAt?: number | null;
+  finishedAt?: number | null;
+  /** the live run's lane this agent holds, its role and model, tokens spent (when the run reports them) */
+  slot?: number | null;
+  role?: string | null;
+  model?: string | null;
+  tokens?: number | null;
+  /** what the job read (a url, slug or handle), to match a server row to the stream's row for the same page */
+  key?: string;
 }
 export interface Swarm {
   agents: SwarmAgent[];
-  totals: { agents: number; running: number; done: number; failed: number; people: number | null; events: number | null; sources: number };
+  totals: { agents: number; running: number; done: number; failed: number; people: number | null; events: number | null; projects?: number | null; cached?: number; sources: number };
   settled: boolean;
   from: 'server' | 'stream';
+  /** bumps when verified ties change what the briefing can say */
+  revision?: number | null;
+  /** the live run: how many lanes it has now, tokens spent, when it ends */
+  run?: { width: number | null; tokens: number | null; endsAt: number | null; startedAt: number | null } | null;
 }
 
 /** the queue's own words for a result it already had */
 const CACHED = /\((?:cached|already researched)[^)]*\)/i;
-const STATUSES: SwarmStatus[] = ['queued', 'running', 'done', 'failed', 'cached'];
+const STATUSES: SwarmStatus[] = ['queued', 'running', 'extracting', 'done', 'failed', 'cached'];
+const sstr = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
+const tms = (v: unknown): number | null => { const t = typeof v === 'string' ? Date.parse(v) : NaN; return Number.isFinite(t) ? t : null; };
+const hostname = (u: string | null) => { try { return u ? new URL(u).hostname.replace(/^www\./, '') : null; } catch { return null; } };
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 /** A source's short name, for clustering: devpost, luma, github, or the site's host. */
@@ -50,6 +72,53 @@ export function sourceOf(url: string | null, agent = ''): string {
   return host ? host.split('.').slice(-2, -1)[0].replace(/^\w/, (c) => c.toUpperCase()) : 'Web';
 }
 
+/** "Reading Luma: lu.ma/abc" -> "lu.ma/abc"; "Reading project: my-app" -> "my-app" */
+const keyOf = (label: string) => label.replace(/^[^:]*:\s*/, '').trim().toLowerCase().replace(/^https?:\/\/(www\.)?/, '');
+
+/**
+ * The stream says nothing about whether a page was read now or recalled from an earlier session; the
+ * server's job table does. Its recalled rows mark the stream's rows for the same page.
+ */
+export function markRecalled(stream: Swarm, server: Swarm): Swarm {
+  const keys = server.agents.filter((a) => a.status === 'cached' && a.key && a.key.length >= 3).map((a) => a.key!);
+  if (!keys.length) return stream;
+  const agents = stream.agents.map((a) => {
+    if (a.status !== 'done') return a;
+    const id = a.id.toLowerCase().replace(/^https?:\/\/(www\.)?/, '');
+    // the key must be a whole host label or path segment ("jacob" must not mark "jacobamobin")
+    const at = (k: string) => { const i = id.indexOf(k); return i >= 0 && (i === 0 || /[/.@]/.test(id[i - 1])) && (i + k.length === id.length || /[/.?#]/.test(id[i + k.length])); };
+    return keys.some(at) ? { ...a, status: 'cached' as const, ms: null } : a;
+  });
+  return { ...stream, agents };
+}
+
+/** Server rows without a page get the stream's page for the same job (matched as in markRecalled). */
+export function joinPages(server: Swarm, stream: Swarm | null): Swarm {
+  if (!stream || server.agents.every((a) => a.url)) return server;
+  const pages = stream.agents.filter((a) => a.url).map((a) => ({ id: a.url!.toLowerCase().replace(/^https?:\/\/(www\.)?/, ''), a }));
+  const used = new Set<string>();
+  const agents = server.agents.map((a) => {
+    if (a.url || !a.key || a.key.length < 3) return a;
+    const k = a.key;
+    const hit = pages.find((p) => { if (used.has(p.id)) return false; const i = p.id.indexOf(k); return i >= 0 && (i === 0 || /[/.@]/.test(p.id[i - 1])) && (i + k.length === p.id.length || /[/.?#]/.test(p.id[i + k.length])); });
+    if (!hit) return a;
+    used.add(hit.id);
+    return { ...a, url: hit.a.url, host: a.host ?? hit.a.host, found: a.found ?? hit.a.found };
+  });
+  return { ...server, agents };
+}
+
+/** The live run's shape, from whatever the server sends (lanes, tokens, deadline); null when it sends none. */
+function runOf(r: Record<string, unknown>, t: Record<string, unknown>, agents: SwarmAgent[]): Swarm['run'] {
+  const o = (r.run && typeof r.run === 'object' ? r.run : {}) as Record<string, unknown>;
+  const slots = agents.map((a) => a.slot).filter((x): x is number => x != null);
+  const width = num(o.width) ?? num(o.slots) ?? num(r.width) ?? num(t.width) ?? num(t.slots) ?? (slots.length ? Math.max(...slots) + 1 : null);
+  const tok = num(o.tokens) ?? num(t.tokens) ?? (agents.some((a) => a.tokens != null) ? agents.reduce((s, a) => s + (a.tokens ?? 0), 0) : null);
+  const endsAt = tms(o.endsAt) ?? tms(r.endsAt) ?? tms(o.deadline);
+  const startedAt = tms(o.startedAt) ?? tms(r.startedAt);
+  return width == null && tok == null && endsAt == null ? null : { width, tokens: tok, endsAt, startedAt };
+}
+
 function normalize(raw: unknown): Swarm | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
@@ -58,15 +127,31 @@ function normalize(raw: unknown): Swarm | null {
     if (!a || typeof a !== 'object') return [];
     const o = a as Record<string, unknown>;
     const f = o.found && typeof o.found === 'object' ? (o.found as Record<string, unknown>) : null;
-    const status = STATUSES.includes(o.status as SwarmStatus) ? (o.status as SwarmStatus) : 'queued';
+    // a row the server says was recalled from store (any of the names it may use) reads as recalled
+    const recalled = o.recalled === true || o.readNow === false || o.fromStore === true;
+    const status = recalled && (o.status === 'done' || o.status === 'cached') ? 'cached' : STATUSES.includes(o.status as SwarmStatus) ? (o.status as SwarmStatus) : 'queued';
+    const url = sstr(o.url) ?? sstr(o.sourceUrl) ?? (typeof o.source === 'string' && /^https?:/.test(o.source) ? o.source : null);
     return [{
       id: String(o.id ?? i),
       kind: typeof o.kind === 'string' ? o.kind : '',
       label: typeof o.label === 'string' ? o.label : typeof o.kind === 'string' ? o.kind : 'Agent',
-      source: typeof o.source === 'string' && o.source ? sourceOf(/^https?:/.test(o.source) ? o.source : null, o.source) : 'Web',
+      source: url ? sourceOf(url) : typeof o.source === 'string' && o.source ? sourceOf(/^https?:/.test(o.source) ? o.source : null, o.source) : 'Web',
       status,
-      ms: num(o.ms),
-      found: f ? { people: num(f.people) ?? 0, events: num(f.events) ?? 0 } : null,
+      // a recalled result has no duration of its own in this session
+      ms: status === 'cached' ? null : num(o.ms),
+      ...(typeof o.label === 'string' ? { key: keyOf(o.label) } : {}),
+      found: f ? { people: num(f.people) ?? 0, events: num(f.events) ?? 0, projects: num(f.projects) ?? 0, links: num(f.links) ?? 0 } : null,
+      url,
+      title: sstr(o.title),
+      host: sstr(o.domain) ?? hostname(url) ?? (typeof o.source === 'string' && !/^https?:/.test(o.source) ? o.source : null),
+      depth: num(o.depth) ?? undefined,
+      parentId: sstr(o.parentId),
+      startedAt: tms(o.startedAt),
+      finishedAt: tms(o.finishedAt),
+      slot: num(o.slot),
+      role: sstr(o.role),
+      model: sstr(o.model),
+      tokens: num(o.tokens),
     }];
   });
   const t = (r.totals && typeof r.totals === 'object' ? r.totals : {}) as Record<string, unknown>;
@@ -80,10 +165,14 @@ function normalize(raw: unknown): Swarm | null {
       failed: num(t.failed) ?? count('failed'),
       people: num(t.people),
       events: num(t.events),
+      projects: num(t.projects),
+      cached: num(t.cached) ?? count('cached'),
       sources: num(t.sources) ?? new Set(agents.map((a) => a.source)).size,
     },
     settled: r.settled === true,
     from: 'server',
+    revision: num(r.revision),
+    run: runOf(r, t, agents),
   };
 }
 
@@ -113,6 +202,10 @@ export function fromStream(evs: AgentEvent[], g: Graph | null, settled: boolean)
       // a recalled result has no duration of its own
       ms: !CACHED.test(last.message) && Number.isFinite(ms) && ms >= 0 ? ms : null,
       found: f ? { people: f.people.size, events: f.events.size } : null,
+      url: first.url ?? null,
+      host: hostname(first.url ?? null),
+      startedAt: tms(first.at),
+      finishedAt: last !== first ? tms(last.at) : null,
     };
   });
   const totals = useRooms.getState().totals;
@@ -130,6 +223,15 @@ export function fromStream(evs: AgentEvent[], g: Graph | null, settled: boolean)
     settled,
     from: 'stream',
   };
+}
+
+// the companion's swarm, shared so other cards (a person's sources) read it without polling again
+let shared: Swarm | null = null;
+const subs = new Set<() => void>();
+const share = (s: Swarm | null) => { if (s !== shared) { shared = s; for (const f of subs) f(); } };
+/** The swarm the companion last showed (null when none). */
+export function useLatestSwarm(): Swarm | null {
+  return useSyncExternalStore((f) => { subs.add(f); return () => { subs.delete(f); }; }, () => shared, () => null);
 }
 
 /** The live swarm for this session (null before a session exists). */
@@ -162,9 +264,14 @@ export function useSwarm(): Swarm | null {
     return () => { stop = true; if (t) clearTimeout(t); };
   }, [sessionId, live, missing]);
   const derived = useMemo(() => (live ? fromStream(evs, graph, phase === 'ready') : null), [evs, graph, phase, live]);
-  if (!live) return null;
-  // both are real; the server's job table can lag the session's own stream (a recalled name re-runs
-  // few jobs), so the fuller of the two is shown
-  if (server && derived && derived.agents.length > server.agents.length) return derived;
-  return server ?? derived;
+  // both are real. The server's job table is the truth (it knows what was recalled from an earlier
+  // session); the stream also carries notes that are not jobs, and the job table can lag it early on,
+  // so the stream is shown only while the table is clearly behind, with the table's recalled rows marked.
+  const out = useMemo(() => {
+    if (!live) return null;
+    if (server && derived && server.agents.length < derived.agents.length * 0.8) return markRecalled(derived, server);
+    return server ? joinPages(server, derived) : derived;
+  }, [live, server, derived]);
+  useEffect(() => { share(out); }, [out]);
+  return out;
 }
