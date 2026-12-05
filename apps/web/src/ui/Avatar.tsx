@@ -1,5 +1,6 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { loadImage } from './images';
 import type { NodeRef } from '@rooms/core';
 import { initials, portraitSrc, tint } from '@/world/atlas';
 import { grabbable } from './drag';
@@ -12,9 +13,15 @@ export function Avatar({ name, photoUrl, size = 32, refNode, kind, onClick }: {
   kind?: 'known' | 'me' | 'outside';
   onClick?: () => void;
 }) {
-  const [bad, setBad] = useState(false);
   const [a, b] = tint(name);
-  const src = bad ? null : portraitSrc(photoUrl, size * 2 > 96 ? 192 : 128);
+  const want = portraitSrc(photoUrl, size >= 60 ? 192 : 128);
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    setSrc(null);
+    if (want) loadImage(want, true).then((img) => live && setSrc(img ? want : null));
+    return () => { live = false; };
+  }, [want]);
   return (
     <div
       className={`av ${kind ?? ''} ${refNode ? 'grab' : ''}`}
@@ -24,7 +31,7 @@ export function Avatar({ name, photoUrl, size = 32, refNode, kind, onClick }: {
       title={name}
     >
       {initials(name)}
-      {src && <img src={src} alt="" draggable={false} onError={() => setBad(true)} onLoad={(e) => { if (e.currentTarget.naturalWidth <= 1) setBad(true); }} />}
+      {src && <img src={src} alt="" draggable={false} />}
     </div>
   );
 }

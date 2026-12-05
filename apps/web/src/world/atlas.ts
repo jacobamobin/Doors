@@ -1,3 +1,4 @@
+import { loadImage } from '@/ui/images';
 /**
  * Portrait atlas: one canvas of 64 px tiles (photo, or initials on a soft tint) uploaded as a single
  * texture, so every person on the map is one instanced draw.
@@ -76,15 +77,12 @@ export class Atlas {
     this.markDirty();
     const src = portraitSrc(photoUrl, TILE * 2);
     if (src) {
-      const img = new Image();
-      img.decoding = 'async';
-      img.onload = () => {
-        if (this.slots.get(id) !== i || img.naturalWidth <= 1) return;
+      loadImage(src).then((img) => {
+        if (!img || this.slots.get(id) !== i) return;
         const s = Math.min(img.naturalWidth, img.naturalHeight);
         this.ctx.drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 3, s, s, x, y, TILE, TILE);
         this.markDirty();
-      };
-      img.src = src;
+      });
     }
     return i;
   }
