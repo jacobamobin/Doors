@@ -7,11 +7,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
 import { inLayer, timeOf, useCity, type CityEvent } from '@/state/city';
 import { isToday, useStreetPass } from '@/state/streetpass';
-import { isFixture } from '@/state/api';
+import { isDemo, isFixture } from '@/state/api';
 import { world } from '@/world/instance';
 import { AnswerPanel } from './AnswerPanel';
 import { AskBar } from './AskBar';
 import { BuildProgress, Elapsed } from './Panels';
+import { useSwarm } from './swarm/data';
+import { AgentsPill, COLLAPSE_MS, SwarmView } from './swarm/Swarm';
 import { StreetPassPanel } from './StreetPass';
 import { turnLocationOn } from './location';
 import { buildBriefing, loadBriefing, type BriefDoor, type Briefing } from './briefing';
@@ -232,6 +234,19 @@ export function Companion() {
   const ask = useRooms((s) => s.ask);
   const toggleView = useRooms((s) => s.toggleView);
   const brief = useBriefing();
+  const swarm = useSwarm();
+  const skip = useRooms((s) => s.skip);
+  // when the build settles the swarm folds into the door, then the briefing takes the panel
+  const [folding, setFolding] = useState(false);
+  const wasBuilding = useRef(false);
+  useEffect(() => {
+    if (phase === 'building') { wasBuilding.current = true; return; }
+    if (phase !== 'ready' || !wasBuilding.current) return;
+    wasBuilding.current = false;
+    setFolding(true);
+    const t = setTimeout(() => setFolding(false), COLLAPSE_MS + 50);
+    return () => clearTimeout(t);
+  }, [phase]);
   const [showAnswer, setShowAnswer] = useState(false);
   const [active, setActive] = useState<string | null>(null);
   const newest = answers[0]?.id ?? null;
@@ -285,14 +300,15 @@ export function Companion() {
       </header>
 
       <div className="cp-body">
-        {phase === 'building' && (
+        {(phase === 'building' || folding) && (
           <div className="cp-brief">
             <p className="cp-lead">Reading the public web for {first}. Every room you have been in, and who was there.</p>
-            <BuildProgress />
+            {swarm && swarm.agents.length > 0 ? <SwarmView swarm={swarm} collapsing={folding} /> : <BuildProgress />}
+            {phase === 'building' && !isDemo() && swarm && swarm.agents.length > 0 && <button className="btn sm cp-skip" onClick={skip}>Skip ahead</button>}
           </div>
         )}
-        {phase === 'ready' && answering && <AnswerPanel />}
-        {phase === 'ready' && !answering && (
+        {phase === 'ready' && !folding && answering && <AnswerPanel />}
+        {phase === 'ready' && !folding && !answering && (
           <div className="cp-brief" key={brief?.lead ?? 'wait'}>
             {brief ? <div className="cp-say"><p className="cp-lead">{brief.lead}</p>{brief.stats && <p className="cp-stats">{brief.stats}</p>}</div> : <p className="cp-lead cp-wait"><span className="skel" /><span className="skel" /></p>}
             {brief && brief.doors.length > 0 && (
@@ -311,6 +327,7 @@ export function Companion() {
               </button>
             )}
             <Agenda />
+            {swarm && swarm.agents.length > 0 && <AgentsPill swarm={swarm} />}
             <StreetPassRow />
           </div>
         )}

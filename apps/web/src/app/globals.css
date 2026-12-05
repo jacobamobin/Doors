@@ -1353,6 +1353,28 @@ a.att-row:hover, button.att-row:hover { background: rgba(255,255,255,0.8); }
 .door-tile { padding: 10px 12px; }
 .door-list { gap: var(--s-1); }
 
+/* ---------- agent swarm ---------- */
+.swarm { display: flex; flex-direction: column; gap: var(--s-3); }
+.sw-cv { position: relative; margin: 0 -4px; border-radius: var(--r-md); background: rgba(20,20,30,0.03); box-shadow: inset 0 0 0 1px rgba(20,20,30,0.05); overflow: hidden; }
+.sw-cv canvas { position: absolute; inset: 0; }
+.sw-read { display: flex; flex-direction: column; gap: 4px; }
+.sw-tot { font-size: var(--t-sm); font-weight: 600; color: var(--ink); }
+.sw-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.sw-row { display: grid; grid-template-columns: 8px 1fr auto; align-items: baseline; gap: var(--s-3); padding: 5px 0; font-size: var(--t-sm); border-top: 1px solid rgba(20,20,30,0.05); animation: rowin 0.35s var(--ease-out) both; }
+.sw-lb { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.sw-lb b { color: var(--ink); font-weight: 500; }
+.sw-meta { font-size: var(--t-xs); color: var(--muted); white-space: nowrap; }
+.sw-mem { font-style: normal; font-weight: 600; font-size: 10px; letter-spacing: 0.04em; padding: 1px 6px; border-radius: var(--r-pill); color: #7a5a2c; background: rgba(246,200,143,0.35); }
+.sw-dot { width: 7px; height: 7px; border-radius: 50%; align-self: center; background: #b9b4ad; }
+.s-running .sw-dot { background: var(--accent); animation: breathe 1.3s ease-in-out infinite; }
+.s-done .sw-dot { background: transparent; box-shadow: inset 0 0 0 1.5px #c9a26a; }
+.s-cached .sw-dot { background: #f6c88f; }
+.s-failed .sw-dot { background: #d9d5cf; }
+.s-failed .sw-lb { opacity: 0.6; }
+.sw-pdot { width: 8px; height: 8px; border-radius: 50%; background: #c9a26a; flex: none; }
+.sw-pdot.live { background: var(--accent); animation: breathe 1.3s ease-in-out infinite; }
+.sw-pill.open .chev { rotate: 90deg; }
+.sw-pill .swarm { padding: 6px 0 4px; }
 /* contract additions: when, sample, action, stats; answer cards get the full column */
 .cp-say { display: flex; flex-direction: column; gap: 6px; }
 .cp-stats { margin: 0; font-size: var(--t-sm); line-height: 1.45; color: var(--muted); text-wrap: pretty; }
