@@ -26,6 +26,16 @@ export const lumaEvent: Handler = async (payload, ctx) => {
     }
   };
   await link(e.hosts, 'hosted', 'Hosted');
+  // A host whose public bio says "<role> @ <Org>" where Org is named in the event title holds that role at the venue.
+  if (placeId) {
+    const title = e.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+    for (const h of e.hosts) {
+      const org = h.headline?.match(/@\s*([A-Za-z0-9][A-Za-z0-9 .&-]*)\s*$/)?.[1]?.trim();
+      if (!org || !title.includes(org.toLowerCase().replace(/[^a-z0-9]/g, ''))) continue;
+      const p = await upsertPerson({ name: h.name, lumaId: h.lumaId, publicRole: h.headline, confidence: 0.9 }, e.url);
+      await addEdge({ src: { kind: 'person', id: p.id }, dst: { kind: 'place', id: placeId }, kind: 'role_at', evidence: `${h.headline} (host of ${e.name}, stated on their Luma profile)`, sourceUrl: e.url, confidence: 0.9 });
+    }
+  }
   await link(e.guests, 'attended', 'Attended');
   return { nodes, next: [], summary: `${e.name}: ${e.hosts.length} hosts, ${e.guests.length} guests${e.lat != null ? ', located' : ''}`, url: e.url };
 };

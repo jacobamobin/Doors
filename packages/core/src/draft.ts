@@ -1,0 +1,67 @@
+import { sharedHistory } from './graph';
+import { frontier } from './llm';
+import type { Graph, NodeRef, Person } from './types';
+
+export type Channel = 'imessage' | 'instagram' | 'x' | 'gmail';
+
+export function pickChannel(p: Person, mode: 'in' | 'hired'): Channel {
+  if (mode === 'hired' && p.email) return 'gmail';
+  if (p.x) return 'x';
+  if (p.instagram) return 'instagram';
+  if (p.email) return 'gmail';
+  return 'imessage';
+}
+
+export interface Draft { channel: Channel; subject: string | null; body: string; blurb: string }
+
+export interface DraftArgs {
+  me: Person; to: Person; about: Person | null; target: NodeRef; targetName: string;
+  evidence: string[]; channel: Channel;
+  /** Real shared moments between me and the recipient, from sharedHistory. */
+  moments?: string[];
+}
+export type ModelCall = (system: string, user: string) => Promise<string>;
+
+const defaultModel: ModelCall = async (system, user) => {
+  const r = await frontier().chat.completions.create({
+    model: process.env.OPENROUTER_MODEL ?? 'anthropic/claude-sonnet-5.5', temperature: 0.4, max_tokens: 500,
+    response_format: { type: 'json_object' },
+    messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+  });
+  return r.choices[0]?.message?.content ?? '';
+};
+
+/** Real moments (events, projects) shared between two people, newest first, as short sentences. */
+export function momentsBetween(g: Graph, a: string, b: string): string[] {
+  const h = sharedHistory(g, a, b);
+  return [
+    ...h.events.map((e) => `we were both at ${e.name}${e.startsAt ? ` (${e.startsAt.slice(0, 10)})` : ''}`),
+    ...h.projects.map((p) => `we built "${p.title}" together`),
+  ];
+}
+
+export async function draftMessage(a: DraftArgs, model: ModelCall = defaultModel): Promise<Draft> {
+  const chat = a.channel !== 'gmail';
+  const system = [
+    'You write a short, warm, specific message for someone asking a mutual contact for an introduction.',
+    'Open with ONE concrete shared moment from the list given. Never invent a moment. If the list is empty, open by mentioning the mutual person instead.',
+    chat ? 'Maximum 280 characters. No subject line.' : 'Include a short subject line and a sign-off with the sender first name.',
+    'Also write "blurb": two sentences the recipient can forward to the person being introduced.',
+    'Reply as JSON: {"subject": string|null, "body": string, "blurb": string}. This is a draft; never claim it was sent.',
+  ].join(' ');
+  const user = JSON.stringify({
+    sender: a.me.name, recipient: a.to.name, introduceTo: a.about?.name ?? null, goal: `reach ${a.targetName}`,
+    sharedMoments: a.moments ?? [], evidence: a.evidence.slice(0, 5), channel: a.channel,
+  });
+  let j: { subject?: string | null; body?: string; blurb?: string } = {};
+  try { j = JSON.parse((await model(system, user)).replace(/^```(?:json)?|```$/g, '').trim()); } catch { /* fall back below */ }
+  let body = (j.body ?? '').trim();
+  if (!body) body = `Hi ${a.to.name.split(' ')[0]}, ${a.moments?.[0] ?? 'hope you are well'}. Could you introduce me to ${a.targetName}?`;
+  if (chat && body.length > 280) body = body.slice(0, 277).trimEnd() + '...';
+  return {
+    channel: a.channel,
+    subject: chat ? null : (j.subject?.trim() || `Intro to ${a.targetName}?`),
+    body,
+    blurb: (j.blurb ?? '').trim() || `${a.me.name} would love to be introduced to ${a.targetName}.`,
+  };
+}

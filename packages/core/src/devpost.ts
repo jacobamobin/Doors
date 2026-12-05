@@ -16,7 +16,7 @@ export interface DevpostHackathon {
 }
 
 const RESERVED = new Set(['www', 'info', 'secure', 'help', 'support', 'blog', 'assets', 'cdn']);
-const clean = (s: string) => s.replace(/\s+/g, ' ').trim();
+const clean = (s: string) => s.replace(/[\u200b-\u200f\u2060\ufeff\u2800]/g, '').replace(/\s+/g, ' ').trim();
 const abs = (u: string | undefined) => (u ? (u.startsWith('//') ? `https:${u}` : u) : null);
 const isDefaultAvatar = (u: string | null) => !u || /no-avatar|defaults\//.test(u);
 
