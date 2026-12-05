@@ -2,6 +2,7 @@ import type OpenAI from 'openai';
 import { z } from 'zod';
 import { isJunkTitle } from './city';
 import { twoSentences, scrubRedacted } from './text';
+import { eventFromTeamUp, teamUpBlocks, ensureLead } from './teamup';
 import { buildDoorResponse, bestSource, inGraph, type Answer, type Block, type Step } from './blocks';
 import { sql } from './sql';
 import { loadGraph, projectsOf, HERE_NOW } from './db';
@@ -99,12 +100,19 @@ function systemPrompt(g: Graph, chips: NodeRef[]): string {
 
 export const CHAT_DEADLINE_MS = 25_000;
 
+/** Guard: an answer always opens with a sentence. */
+const leaded = (d: unknown, g?: Graph): unknown => {
+  const a = d as { blocks?: Block[] } | null;
+  return a && Array.isArray(a.blocks) && a.blocks.length ? { ...a, blocks: ensureLead(a.blocks, g) } : d;
+};
 export async function runChat(a: { sessionId: string; text: string; chips: NodeRef[]; signal?: AbortSignal }, emitRaw: Emit): Promise<void> {
   // Redacted placeholder titles never reach the user, whatever code or model wrote the text.
-  const emit: Emit = (ev, d) => emitRaw(ev, ev === 'answer' ? scrubRedacted(d) : d);
+  let leadGraph: Graph | undefined;
+  const emit: Emit = (ev, d) => emitRaw(ev, ev === 'answer' ? leaded(scrubRedacted(d), leadGraph) : d);
   const step = (s: Step) => emit('step', s);
   step({ tool: 'graph', label: 'Reading your graph', nodes: [] });
   const g = await loadGraph(a.sessionId);
+  leadGraph = g;
   const text = a.text.trim();
 
   // A pasted link skips the model.
@@ -236,6 +244,15 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
         ? { blocks: [{ type: 'text', text: `${posts.length} public post${posts.length === 1 ? '' : 's'} about ${ev.name}.` }, { type: 'posts', eventId: ev.id, eventName: ev.name, posts }], followUps: [`Who is at ${ev.name}?`, "What's on in Toronto this week?", 'Who should I meet next?'] }
         : { blocks: [{ type: 'text', text: `I haven't found public posts about ${ev.name} yet.` }], followUps: [`Who is at ${ev.name}?`, "What's on in Toronto this week?"] };
       emit('answer', answer); emit('done', {}); return;
+    }
+  }
+
+  // "Who should I team with at X?": fixed structure built in code from the graph (no model) when X is in the graph.
+  if (TEAM_RE.test(text) && !BUILT_MOST_RE.test(text)) {
+    const tev = eventFromTeamUp(g, text);
+    if (tev) {
+      step({ tool: 'people_at', label: `Looking at who is at ${tev.name}`, nodes: [{ kind: 'event', id: tev.id }] });
+      emit('answer', { blocks: teamUpBlocks(g, tev), followUps: [`Who can get me into ${tev.name}?`, "What's coming up?", 'Who have I built the most with?'] } satisfies Answer); emit('done', {}); return;
     }
   }
 

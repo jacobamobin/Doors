@@ -1,0 +1,76 @@
+import { knowsWhy, sharedHistory } from './graph';
+import { torontoDateTime } from './cityq';
+import type { Block } from './blocks';
+import type { Graph, Event, Person } from './types';
+
+const STOP = new Set(['the', 'a', 'an', 'at', 'for', 'in', 'of', 'my', 'next']);
+
+/** The event named at the end of "Who should I team with at X?", from the graph, or null when it is not there. */
+export function eventFromTeamUp(g: Graph, text: string): Event | null {
+  const m = /(?:\bat|\bfor|\bin)\s+(.+?)\s*[?.!]*$/i.exec(text.trim());
+  if (!m) return null;
+  const words = m[1].toLowerCase().split(/[^a-z0-9]+/).filter((w) => w && !STOP.has(w));
+  if (!words.length) return null;
+  const hits = Object.values(g.events).filter((e) => words.every((w) => e.name.toLowerCase().includes(w)));
+  return hits.sort((x, y) => x.name.length - y.name.length)[0] ?? null;
+}
+
+const first = (n: string) => n.split(' ')[0];
+const titlesOf = (g: Graph, id: string): string[] => {
+  const out = new Set<string>();
+  for (const e of g.edges) if (e.kind === 'attended' && e.src.id === id) { const t = /^Submitted "([^"]+)"/.exec(e.evidence)?.[1]; if (t) out.add(t); }
+  return [...out].slice(0, 2);
+};
+
+/** A fixed-structure team-up answer built in code: one lead sentence, then "Hosts", "At <event>" and "From your past hackathons". */
+export function teamUpBlocks(g: Graph, ev: Event, now = Date.now()): Block[] {
+  const why = knowsWhy(g);
+  const hosts = new Map<string, string>(), attendees = new Map<string, string>();
+  const url = (id: string) => g.edges.find((e) => e.dst.id === ev.id && e.src.id === id)?.sourceUrl ?? ev.url;
+  for (const e of g.edges) {
+    if (e.dst.kind !== 'event' || e.dst.id !== ev.id || e.src.kind !== 'person' || e.src.id === g.meId || !(e.src.id in g.people)) continue;
+    if (e.kind === 'hosted') hosts.set(e.src.id, e.evidence);
+    else if (e.kind === 'attended') attendees.set(e.src.id, e.evidence);
+  }
+  for (const id of hosts.keys()) attendees.delete(id);
+  const shared = (id: string) => sharedHistory(g, g.meId, id);
+  const line = (id: string, role: string | null) => {
+    const p: Person = g.people[id];
+    const h = shared(id);
+    const bits = [role, why.get(id) ?? null, h.events.length ? `you share ${h.events.length} event${h.events.length === 1 ? '' : 's'}` : null, titlesOf(g, id).length && !why.has(id) ? `built ${titlesOf(g, id).join(' and ')}` : null].filter(Boolean);
+    return { personId: id, reason: (bits.join('; ') || 'Named at this event') + '.', sourceUrl: url(id) };
+  };
+  const rank = (ids: string[]) => ids.sort((x, y) => Number(why.has(y)) - Number(why.has(x)) || shared(y).events.length - shared(x).events.length || g.people[x].name.localeCompare(g.people[y].name));
+  const hostIds = rank([...hosts.keys()]);
+  const attIds = rank([...attendees.keys()]).slice(0, 8);
+  const past = rank([...why.keys()].filter((id) => !hosts.has(id) && !attendees.has(id) && id in g.people)).slice(0, 5);
+
+  const start = ev.startsAt ? Date.parse(ev.startsAt) : NaN;
+  const end = ev.endsAt ? Date.parse(ev.endsAt) : start + (ev.kind === 'hackathon' ? 48 : 4) * 3600_000;
+  const when = ev.startsAt ? torontoDateTime(ev.startsAt, ev.endsAt) : null;
+  const status = !Number.isFinite(start) ? `${ev.name} has no date yet.` : now >= start && now <= end ? `${ev.name} is on now.` : now < start ? `${ev.name} is on ${when}.` : `${ev.name} was on ${when}, so it has already happened.`;
+  const reg = ev.attendeeCount && ev.attendeeCount > 0 ? ev.attendeeCount : null;
+  const detail = attendees.size
+    ? `${attendees.size} ${attendees.size === 1 ? 'person is' : 'people are'} named there; the ones closest to you come first.`
+    : `${reg ? `${reg} are registered but only` : 'Only'} ${hosts.size === 1 ? 'the host is' : `the ${hosts.size === 2 ? 'two' : hosts.size} hosts are`} named publicly${past.length ? ', so start with people from your past hackathons.' : '.'}`;
+  const blocks: Block[] = [{ type: 'text', text: `${status} ${detail}` }];
+  if (hostIds.length) blocks.push({ type: 'people', title: 'Hosts', people: hostIds.map((id) => line(id, 'Host')) });
+  if (attIds.length) blocks.push({ type: 'people', title: `At ${ev.name}`, people: attIds.map((id) => line(id, null)) });
+  if (past.length) blocks.push({ type: 'people', title: 'From your past hackathons', people: past.map((id) => line(id, null)) });
+  return blocks;
+}
+
+/** Every answer starts with a text block: when the first block is not text, a one-sentence lead is built from the blocks themselves. */
+export function ensureLead(blocks: Block[], g?: Graph): Block[] {
+  if (!blocks.length || blocks[0].type === 'text') return blocks;
+  const b = blocks[0];
+  const names = (ids: string[]) => ids.slice(0, 3).map((id) => first(g?.people[id]?.name ?? 'someone')).join(', ');
+  const text =
+    b.type === 'people' ? `${b.people.length} ${b.people.length === 1 ? 'person' : 'people'} to look at, starting with ${names(b.people.map((p) => p.personId))}.`
+    : b.type === 'door' ? 'Here is who can open that door.'
+    : b.type === 'schedule' || b.type === 'cityEvents' ? 'Here is what is on.'
+    : b.type === 'list' ? `${b.title}.`
+    : b.type === 'draft' ? 'Here is a draft you can review before sending.'
+    : 'Here is what I found.';
+  return [{ type: 'text', text }, ...blocks];
+}
