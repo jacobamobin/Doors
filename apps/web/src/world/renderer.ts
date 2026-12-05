@@ -30,6 +30,8 @@ const PORTRAIT_PX = 30;
 const HOME_HEADING = 0.22;
 const UP = Math.atan2(-Math.cos(HOME_HEADING), -Math.sin(HOME_HEADING));
 const MASK = 2048;
+/** fit(): points above this height are label anchors */
+const LABEL_Y = 30;
 
 interface Marker {
   id: string;
@@ -574,7 +576,9 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       for (const p of pts) {
         pv.copy(p).project(scratch);
         const x = ((pv.x + 1) / 2) * W, y = ((1 - pv.y) / 2) * H;
-        x0 = Math.min(x0, x - PAD); x1 = Math.max(x1, x + PAD); y0 = Math.min(y0, y - PAD); y1 = Math.max(y1, y + PAD);
+        // raised points are pillar caps: their label is ~180 px wide and sits above them
+        const px = p.y > LABEL_Y ? 95 : PAD, pyTop = p.y > LABEL_Y ? 56 : PAD;
+        x0 = Math.min(x0, x - px); x1 = Math.max(x1, x + px); y0 = Math.min(y0, y - pyTop); y1 = Math.max(y1, y + PAD);
       }
       const sc = Math.max((x1 - x0) / safeW, (y1 - y0) / safeH, 0.2);
       const pxPerM = H / (2 * d * Math.tan((scratch.fov * Math.PI) / 360));
@@ -595,12 +599,13 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       if (m.ta < 0.5 || m.tr <= 0) continue;
       pts.push(new THREE.Vector3(m.spot.x, 0, m.spot.z));
       // the cap, and the label above it
-      pts.push(new THREE.Vector3(m.spot.x, (m.kind === 'event' ? m.height : 34) + 30, m.spot.z));
+      pts.push(new THREE.Vector3(m.spot.x, Math.max(LABEL_Y + 1, m.kind === 'event' ? m.height : 34), m.spot.z));
     }
     for (const p of sprites.values()) if (p.ta > 0.5) pts.push(new THREE.Vector3(p.tx, PERSON_Y, p.tz));
     return pts;
   }
   function flyHome() {
+    if (layoutDirty) relayout(); // a just-cleared highlight must not leave everything dimmed out of the frame
     fit(homePoints(), insets(), { heading: HOME_HEADING, tilt: 0.86, k: 3.2, minD: 700 });
   }
 
@@ -851,14 +856,18 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       // events sit above their cap (see .wl-event), places beside their diamond (.wl-place); when the
       // natural spot is taken, try a step higher, then either side
       const opts: [number, number][] = c.m.kind === 'event'
-        ? [[0, 0], [0, -(h + 6)], [w / 2 + 16, h / 2 + 12], [-(w / 2 + 16), h / 2 + 12]]
+        ? [[0, 0], [0, -(h + 6)], [w / 2 + 16, h / 2 + 12], [-(w / 2 + 16), h / 2 + 12], [w / 2 + 16, -(h / 2)], [-(w / 2 + 16), -(h / 2)], [0, -2 * (h + 6)]]
         : [[0, 0], [-(w + 20), 0]];
       let done = false;
-      for (const [dx, dy] of opts) {
+      let placedTries = 0;
+      // a room of mine always gets its name: if every spot is near a face, take the first free of labels
+      const mustShow = c.m.kind === 'event' && c.m.ta >= 0.5;
+      for (const [dx, dy] of mustShow ? [...opts, ...opts] : opts) {
         let x = c.x + dx, y = c.y + dy;
         const r: [number, number, number, number] = c.m.kind === 'event' ? [x - w / 2, y - h - 12, w, h] : [x + 10, y - h / 2, w, h];
         if (r[1] < TOP) { y += TOP - r[1]; r[1] = TOP; }
-        if (clash(r, placed, 4) || (c.pri < 1e4 && clash(r, faces, 0))) continue;
+        const second = mustShow && opts.length && placedTries++ >= opts.length;
+        if (clash(r, placed, 4) || (c.pri < 1e4 && !second && clash(r, faces, 0))) continue;
         placed.push(r);
         c.m.label.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
         c.m.label.style.opacity = String(Math.min(1, c.m.alpha));

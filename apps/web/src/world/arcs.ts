@@ -84,7 +84,7 @@ export class Arcs {
   }
 
   private moveTip(e: PointerEvent) {
-    this.tip.style.transform = `translate(${e.clientX + 14}px, ${e.clientY - 34}px)`;
+    this.tip.style.transform = `translate(${Math.min(e.clientX + 14, window.innerWidth - 300)}px, ${Math.max(92, e.clientY - 34)}px)`;
   }
 
   update(now: number, project: (v: Vector3) => { x: number; y: number; ok: boolean }) {
