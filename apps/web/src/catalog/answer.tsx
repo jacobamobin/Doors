@@ -1,5 +1,5 @@
 'use client';
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useRooms, type Answer } from '@/state/store';
 import { world } from '@/world/instance';
 import { cleanMsg } from '@/ui/format';
@@ -38,12 +38,12 @@ function tidy(blocks: Block[]): Block[] {
 }
 
 /** The catalogue: every block type an answer may use. Unknown types render nothing. */
-function BlockView({ block, query }: { block: Block; query: string }) {
+function BlockView({ block, query, cap }: { block: Block; query: string; cap: number }) {
   const g = useRooms((s) => s.graph);
   if (!g) return null;
   switch (block.type) {
     case 'text': return <Lead text={block.text} />;
-    case 'people': return <PeopleRow title={block.title || undefined} people={block.people.map((p) => ({ personId: p.personId, reason: p.reason, sourceUrl: p.sourceUrl ?? undefined }))} />;
+    case 'people': return <PeopleRow title={block.title || undefined} cap={cap} people={block.people.map((p) => ({ personId: p.personId, reason: p.reason, sourceUrl: p.sourceUrl ?? undefined }))} />;
     case 'intro': return <IntroCard personId={block.personId} why={block.why} history={block.history} path={block.path} />;
     case 'path': return <PathView from={block.fromId && g.people[block.fromId] ? block.fromId : g.meId} to={block.toId} given={block.steps} />;
     case 'event': return <><EventCard eventId={block.eventId} /><Note text={block.note} /></>;
@@ -118,12 +118,24 @@ export function AnswerView({ answer }: { answer: Answer }) {
       if (mine && useRooms.getState().highlight === mine) useRooms.getState().setHighlight(null);
     };
   }, [answer.blocks]);
+  // the card fits the screen whatever the agent wrote: when it would scroll inside itself, the
+  // finished trail folds away first, then each people list shows fewer rows (the rest behind "more")
+  const box = useRef<HTMLDivElement>(null);
+  const [fit, setFit] = useState(0);
+  useEffect(() => { setFit(0); }, [answer.blocks, answer.followUps]);
+  useLayoutEffect(() => {
+    if (answer.status === 'thinking') return;
+    const card = box.current?.closest('.card');
+    if (!card || fit >= 3) return;
+    if (card.scrollHeight > card.clientHeight + 1) setFit(fit + 1);
+  });
+  const cap = fit >= 3 ? 2 : fit >= 2 ? 3 : 4;
   return (
-    <div>
+    <div ref={box} className={fit >= 1 ? 'fit-trail' : ''}>
       <Trail answer={answer} />
       {answer.blocks && tidy(answer.blocks).map((b, i) => (
         <div key={i} className="blk" style={{ animationDelay: `${i * 70}ms` }}>
-          <BlockView block={b} query={answer.query} />
+          <BlockView block={b} query={answer.query} cap={cap} />
         </div>
       ))}
       {answer.status === 'error' && <Lead text="The agent stopped before answering. Try asking again." />}

@@ -900,7 +900,7 @@ a.att-row:hover, button.att-row:hover { background: rgba(255,255,255,0.8); }
 
 /* the route answer (key 4: a path and an intro) fits its card like the door card: the finished steps
    fold away and the follow-ups take one line that scrolls sideways */
-.card:has(.c-path):has(.c-intro) .trail.done { display: none; }
-.card:has(.c-path):has(.c-intro) .fups, .card:has(.c-door) .fups { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-left: -16px; margin-right: -16px; padding: 0 16px; mask-image: linear-gradient(90deg, transparent, #000 16px, #000 calc(100% - 24px), transparent); }
-.card:has(.c-path):has(.c-intro) .fups::-webkit-scrollbar, .card:has(.c-door) .fups::-webkit-scrollbar { display: none; }
-.card:has(.c-path):has(.c-intro) .fup, .card:has(.c-door) .fup { flex: none; max-width: none; }
+.card:has(.c-path):has(.c-intro) .trail.done, .fit-trail > .trail.done { display: none; }
+.card .fups { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-left: -16px; margin-right: -16px; padding: 0 16px; mask-image: linear-gradient(90deg, transparent, #000 16px, #000 calc(100% - 24px), transparent); }
+.card .fups::-webkit-scrollbar { display: none; }
+.card .fup { flex: none; max-width: none; }
