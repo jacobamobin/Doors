@@ -13,24 +13,31 @@ import { AnswerPanel } from './AnswerPanel';
 
 function WorldCanvas() {
   const host = useRef<HTMLDivElement>(null);
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const labels = useRef<HTMLDivElement>(null);
-  const svg = useRef<SVGSVGElement>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
+    // each mount gets its own canvas and overlays: a WebGPU context must never be shared between
+    // two renderers (StrictMode mounts twice, and the first world may finish loading last)
+    const h = host.current!;
+    const canvas = document.createElement('canvas');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'world-arcs');
+    const labels = document.createElement('div');
+    labels.className = 'world-labels';
+    h.prepend(canvas, svg, labels);
     let disposed = false;
     let api: { dispose(): void } | null = null;
     import('@/world/renderer')
-      .then(({ createWorld }) => createWorld({ host: host.current!, canvas: canvas.current!, labels: labels.current!, svg: svg.current! }))
-      .then((w) => { if (disposed) w.dispose(); else api = w; })
-      .catch((e) => { console.error('world failed to start', e); setFailed(true); });
-    return () => { disposed = true; api?.dispose(); };
+      .then(({ createWorld }) => createWorld({ host: h, canvas, labels, svg }))
+      .then((w) => { if (disposed) w.dispose(); else { api = w; w.activate(); } })
+      .catch((e) => { if (!disposed) { console.error('world failed to start', e); setFailed(true); } });
+    return () => {
+      disposed = true;
+      api?.dispose();
+      canvas.remove(); svg.remove(); labels.remove();
+    };
   }, []);
   return (
     <div className="world" ref={host}>
-      <canvas ref={canvas} />
-      <svg className="world-arcs" ref={svg} />
-      <div className="world-labels" ref={labels} />
       {failed && <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', color: 'var(--muted)' }}>This browser cannot draw the map.</div>}
     </div>
   );

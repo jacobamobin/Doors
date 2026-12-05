@@ -12,6 +12,10 @@ let last = 0;
 export function setRenderer(r: Renderer | null) {
   render = r;
 }
+/** Clear the renderer only if it is still this one (a late dispose must not stop a newer world). */
+export function clearRenderer(r: Renderer) {
+  if (render === r) render = null;
+}
 
 export function startLoop() {
   if (started || typeof window === 'undefined') return;

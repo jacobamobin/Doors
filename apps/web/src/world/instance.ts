@@ -2,6 +2,8 @@
 import type { NodeRef } from '@rooms/core';
 
 export interface WorldApi {
+  /** Make this the live world: it draws, and UI calls reach it. */
+  activate(): void;
   flyTo(n: NodeRef): void;
   flyHome(): void;
   /** A brief spring pop on each node, with a spark from me to it: "the agent is looking here". */
@@ -21,3 +23,6 @@ export const setWorld = (w: WorldApi | null) => {
   current = w;
 };
 export const world = () => current;
+export const clearWorld = (w: WorldApi) => {
+  if (current === w) current = null;
+};

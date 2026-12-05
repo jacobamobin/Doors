@@ -189,8 +189,10 @@ export const useRooms = create<RoomsState>((set, get) => {
       lastAgentAt = clock.now;
       buildDone = null;
       const a = await api();
-      await a.pick(id, candidateId);
-      await refetch();
+      // the stream starts at once; the pick reply can be slow while the server queues the first jobs
+      a.pick(id, candidateId)
+        .then(() => refetch())
+        .catch((e) => console.warn('pick failed', e));
       stopStream?.();
       stopStream = a.stream(id, 0, {
         agent: (e) => {

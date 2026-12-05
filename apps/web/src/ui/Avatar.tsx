@@ -24,7 +24,7 @@ export function Avatar({ name, photoUrl, size = 32, refNode, kind, onClick }: {
       title={name}
     >
       {initials(name)}
-      {src && <img src={src} alt="" draggable={false} onError={() => setBad(true)} />}
+      {src && <img src={src} alt="" draggable={false} onError={() => setBad(true)} onLoad={(e) => { if (e.currentTarget.naturalWidth <= 1) setBad(true); }} />}
     </div>
   );
 }

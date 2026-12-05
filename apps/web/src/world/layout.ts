@@ -3,6 +3,8 @@ import type { Event, Graph } from '@rooms/core';
 import { toLocal, distanceM, type LatLng } from './projection';
 
 export const HORIZON = 1450;
+/** true-to-scale radius round the user */
+const NEAR = 600;
 
 export interface Spot {
   x: number;
@@ -15,9 +17,11 @@ export interface Spot {
 export function placeLatLng(origin: LatLng, p: LatLng): Spot {
   const l = toLocal(origin, p);
   const d = Math.hypot(l.x, l.z);
-  if (d <= HORIZON) return { x: l.x, z: l.z, far: null };
-  const r = HORIZON + 120 * Math.log10(d / HORIZON);
-  return { x: (l.x / d) * r, z: (l.z / d) * r, far: distanceM(origin, p) };
+  if (d <= NEAR) return { x: l.x, z: l.z, far: null };
+  // beyond the near zone distance is compressed (log), so a hackathon in Waterloo or California
+  // still stands in frame at its true bearing; the label carries the real distance
+  const r = NEAR + 110 * Math.log10(d / NEAR);
+  return { x: (l.x / d) * r, z: (l.z / d) * r, far: d > HORIZON ? distanceM(origin, p) : null };
 }
 
 /** Event spots; several events at one venue fan round it so their pillars do not overlap. */

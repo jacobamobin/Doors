@@ -79,7 +79,7 @@ export class Atlas {
       const img = new Image();
       img.decoding = 'async';
       img.onload = () => {
-        if (this.slots.get(id) !== i) return;
+        if (this.slots.get(id) !== i || img.naturalWidth <= 1) return;
         const s = Math.min(img.naturalWidth, img.naturalHeight);
         this.ctx.drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 3, s, s, x, y, TILE, TILE);
         this.markDirty();

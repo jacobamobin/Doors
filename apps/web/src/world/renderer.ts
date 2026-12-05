@@ -19,8 +19,8 @@ import { Arcs, type ArcSpec } from './arcs';
 import { CameraRig } from './camera';
 import { eventSpots, ringSlot, placeLatLng, type Spot } from './layout';
 import { STAN_HQ, toLatLng, distanceM, type LatLng } from './projection';
-import { setRenderer, startLoop } from './loop';
-import { setWorld, type WorldApi } from './instance';
+import { clearRenderer, setRenderer, startLoop } from './loop';
+import { clearWorld, setWorld, type WorldApi } from './instance';
 import { NetworkLayout } from './network';
 
 const EXTENT = 1600;
@@ -54,7 +54,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(host.clientWidth, host.clientHeight, false);
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.NoToneMapping;
   await renderer.init();
   const backend = (renderer.backend as unknown as { isWebGPUBackend?: boolean }).isWebGPUBackend ? 'webgpu' : 'webgl2';
@@ -322,7 +322,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       m.ta = after ? 0.12 : dimming && !focus.has(e.id) ? 0.22 : 1;
     }
     for (const p of Object.values(g.places)) {
-      if (!s.revealed.has(p.id)) continue;
+      if (!s.revealed.has(p.id) || !isVenue(p.kind)) continue;
       let m = markers.get(p.id);
       if (!m) {
         m = makeMarker('place', p.id, placeLatLng(origin, p), false, p.name, p.kind);
@@ -425,7 +425,15 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       for (const e of fresh) sparkFor(e.url ?? e.message);
     }
     if (s.hovered !== prev.hovered) hoverTag(s.hovered);
+    // while the world builds, keep every marker that has risen in frame
+    if (s.phase === 'building' && s.revealVersion !== prev.revealVersion) {
+      let n = 0;
+      for (const m of markers.values()) if (m.tr > 0) n++;
+      if (n !== framedMarkers && !rig.flying && clock.now - lastFrameAt > 2.5) { framedMarkers = n; lastFrameAt = clock.now; flyHome(); }
+    }
   });
+  let framedMarkers = 0;
+  let lastFrameAt = -10;
 
   let rippleStart: number | null = null;
   function onPhase(phase: RoomsState['phase'], prev: RoomsState['phase']) {
@@ -441,7 +449,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   function flyHome() {
     let n = 0, cx = 0, cz = 0;
     const pts: [number, number][] = [[0, 0]];
-    for (const m of markers.values()) if (!m.spot.far) pts.push([m.spot.x, m.spot.z]);
+    for (const m of markers.values()) if (m.tr > 0) pts.push([m.spot.x, m.spot.z]);
     for (const [x, z] of pts) { cx += x; cz += z; n++; }
     cx /= n; cz /= n;
     let r = 350;
@@ -689,10 +697,15 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (netOn) drawHulls();
     renderer.render(scene, camera);
   }
-  setRenderer(draw);
-  startLoop();
 
   const api: WorldApi = {
+    activate() {
+      setRenderer(draw);
+      startLoop();
+      setWorld(api);
+      const w = window as unknown as { __rooms?: Record<string, unknown> };
+      w.__rooms = { ...(w.__rooms ?? {}), world: api, backend, store: useRooms, camera: rig };
+    },
     flyTo(n) {
       const p = posOf(n);
       if (!p) return;
@@ -755,19 +768,20 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       host.removeEventListener('pointerleave', onLeave);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('rooms:path', onPath);
-      setRenderer(null);
+      clearRenderer(draw);
       rig.dispose();
       renderer.dispose();
-      setWorld(null);
+      clearWorld(api);
     },
   };
-  setWorld(api);
-  const w = window as unknown as { __rooms?: Record<string, unknown> };
-  w.__rooms = { ...(w.__rooms ?? {}), world: api, backend, store: useRooms, camera: rig };
   // establishing shot: the city waits, high and still, behind the entry screen
   rig.set({ target: new THREE.Vector3(0, 0, 0), distance: 3100, tilt: 0.62, heading: 0.5 });
   return api;
 }
+
+/** Admin areas and street furniture from the geocoder are not places anyone goes to. */
+const NOT_VENUE = /^(city|town|village|hamlet|suburb|quarter|neighbou?rhood|borough|state|province|country|county|region|municipality|administrative|locality|island|defibrillator|bench|waste_basket|post_box|vending_machine|street_lamp|bus_stop|parking|toilets)$/i;
+const isVenue = (kind: string) => !NOT_VENUE.test(kind.trim());
 
 function convexHull(pts: [number, number][]): [number, number][] {
   const p = [...pts].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
