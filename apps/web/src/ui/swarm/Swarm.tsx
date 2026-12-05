@@ -5,19 +5,19 @@
  * on WebGPU (see gpu.ts), trails and found-particles on a 2D canvas above them; without WebGPU the
  * beads are drawn in 2D too. Beside it, a readout of the agents and the real totals.
  *
- * Swarm reveal animation: results the queue already had (status 'cached') launch in a short staggered
- * cascade, each with a quick out-and-back flight, instead of all on the first frame; live agents
- * animate on their own timing. Reduced motion shows the readout only.
+ * Recalled agents (status 'cached') play the swarm reveal animation; live agents follow their own
+ * status. Reduced motion shows the readout only.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createBeadRenderer, type Bead, type BeadRenderer } from './gpu';
 import type { Swarm, SwarmAgent } from './data';
+import { SwarmStage } from './Stage';
 
-/** gap between cached agents in the reveal cascade */
-export const REVEAL_STAGGER_MS = 90;
-/** the whole cascade fits inside this, however many cached agents there are */
+/** swarm reveal animation */
+export const REVEAL_STEP_MS = 90;
+/** swarm reveal animation */
 export const REVEAL_MAX_MS = 2400;
-/** a cached agent's out-and-back flight */
+/** swarm reveal animation */
 export const CACHED_FLIGHT_MS = 420;
 /** a live agent's flight out to its source */
 const LIVE_FLIGHT_MS = 650;
@@ -31,28 +31,36 @@ const ease = (t: number) => 1 - (1 - t) ** 3;
 const easeIn = (t: number) => t * t * t;
 const clamp = (t: number) => Math.max(0, Math.min(1, t));
 
-interface Track { launch: number; doneAt: number | null; status: SwarmAgent['status']; cached: boolean }
+export interface Track { launch: number; doneAt: number | null; status: SwarmAgent['status']; cached: boolean }
 
-/** When each agent appears: live ones when first seen, cached ones in the reveal cascade. */
-function useLaunches(agents: SwarmAgent[]) {
+const finished = (s: SwarmAgent['status']) => s === 'done' || s === 'failed' || s === 'cached';
+
+/**
+ * When each agent appears: live ones when first seen, recalled ones with the swarm reveal animation.
+ * With `all`, every agent already finished when first seen plays the swarm reveal animation too.
+ */
+export function useLaunches(agents: SwarmAgent[], all = false) {
   const tracks = useRef(new Map<string, Track>());
-  const cascade = useRef<{ start: number; n: number } | null>(null);
+  const reveal = useRef<{ start: number; n: number } | null>(null);
   const now = performance.now();
-  const cachedNew = agents.filter((a) => a.status === 'cached' && !tracks.current.has(a.id));
-  if (cachedNew.length) {
-    const c = cascade.current && now - cascade.current.start < REVEAL_MAX_MS ? cascade.current : (cascade.current = { start: now, n: 0 });
-    const gap = Math.min(REVEAL_STAGGER_MS, REVEAL_MAX_MS / Math.max(1, c.n + cachedNew.length));
-    for (const a of cachedNew) tracks.current.set(a.id, { launch: c.start + c.n++ * gap, doneAt: null, status: 'cached', cached: true });
+  const fresh = agents.filter((a) => (all ? finished(a.status) : a.status === 'cached') && !tracks.current.has(a.id));
+  if (fresh.length) {
+    const c = reveal.current && now - reveal.current.start < REVEAL_MAX_MS ? reveal.current : (reveal.current = { start: now, n: 0 });
+    const gap = Math.min(REVEAL_STEP_MS, REVEAL_MAX_MS / Math.max(1, c.n + fresh.length));
+    for (const a of fresh) {
+      const launch = c.start + c.n++ * gap;
+      tracks.current.set(a.id, { launch, doneAt: a.status === 'cached' ? null : launch + CACHED_FLIGHT_MS, status: a.status, cached: a.status === 'cached' });
+    }
   }
   for (const a of agents) {
     const t = tracks.current.get(a.id);
     if (!t) tracks.current.set(a.id, { launch: now, doneAt: a.status === 'running' || a.status === 'queued' ? null : now, status: a.status, cached: false });
-    else if (!t.cached && t.status !== a.status) { t.status = a.status; if (a.status !== 'running' && a.status !== 'queued') t.doneAt = now; }
+    else if (!t.cached && t.status !== a.status) { t.status = a.status; if (a.status !== 'running' && a.status !== 'queued') t.doneAt = Math.max(now, t.launch); }
   }
   return tracks.current;
 }
 
-const VERB: Record<SwarmAgent['status'], string> = { queued: 'Waiting on', running: 'Reading', done: 'Read', failed: 'Could not read', cached: 'Recalled' };
+const VERB: Record<SwarmAgent['status'], string> = { queued: 'Waiting on', running: 'Reading', extracting: 'Reading', done: 'Read', failed: 'Could not read', cached: 'Recalled' };
 const secs = (ms: number) => (ms < 1000 ? `${(ms / 1000).toFixed(1)} s` : `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} s`);
 const n = (v: number, one: string, many = one + 's') => `${v.toLocaleString('en-CA')} ${v === 1 ? one : many}`;
 
@@ -85,7 +93,7 @@ function Readout({ swarm, visible }: { swarm: Swarm; visible: (a: SwarmAgent) =>
   );
 }
 
-export function SwarmView({ swarm, collapsing = false, height = 188 }: { swarm: Swarm; collapsing?: boolean; height?: number }) {
+export function SwarmView({ swarm, collapsing = false, height = 188, canvas = true }: { swarm: Swarm; collapsing?: boolean; height?: number; canvas?: boolean }) {
   const still = useMemo(reduced, []);
   const tracks = useLaunches(swarm.agents);
   const [, force] = useState(0);
@@ -99,7 +107,7 @@ export function SwarmView({ swarm, collapsing = false, height = 188 }: { swarm: 
   const visible = (a: SwarmAgent) => still || (tracks.get(a.id)?.launch ?? 0) <= performance.now();
   return (
     <div className="swarm">
-      {!still && <SwarmCanvas swarm={swarm} tracks={tracks} collapsing={collapsing} height={height} />}
+      {!still && canvas && <SwarmCanvas swarm={swarm} tracks={tracks} collapsing={collapsing} height={height} />}
       <Readout swarm={swarm} visible={visible} />
     </div>
   );
@@ -223,14 +231,14 @@ export function AgentsPill({ swarm }: { swarm: Swarm }) {
   const [open, setOpen] = useState(false);
   const t = swarm.totals;
   return (
-    <section className={`cp-sec sw-pill ${open ? 'open' : ''}`} aria-label="Agents">
-      <button type="button" className="sp-rowbtn" aria-expanded={open} onClick={() => setOpen(!open)}>
+    <section className="cp-sec sw-pill" aria-label="Agents">
+      <button type="button" className="sp-rowbtn" aria-expanded={open} onClick={() => setOpen(true)}>
         <span className={`sw-pdot ${t.running ? 'live' : ''}`} />
         <b>Agents</b>
         <span className="sp-state tnum">{t.running ? `${t.running} running · ` : ''}{n(t.agents, 'agent')} · {n(t.sources, 'source')}</span>
         <svg className="chev" width="10" height="10" viewBox="0 0 10 10" aria-hidden><path d="M3 2l3 3-3 3" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" /></svg>
       </button>
-      {open && <SwarmView swarm={swarm} height={160} />}
+      {open && <SwarmStage swarm={swarm} replay onClose={() => setOpen(false)} />}
     </section>
   );
 }

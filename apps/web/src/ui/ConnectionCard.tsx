@@ -11,6 +11,9 @@ import { CoverHero, PersonPosts, PostsSection } from './Posts';
 import { AttendeesSection } from './Attendees';
 import { LinkIcons, metaLine } from './PersonMeta';
 import { CardTabs, details, HackathonSection, richEnough, useDetails, type CardTab } from './Hackathon';
+import { useLatestSwarm, type Swarm } from './swarm/data';
+import { EvidenceQuote, type Quoted } from './Evidence';
+import { hueRgb } from './swarm/Stage';
 
 /** rows per group before "+N more"; tighter when several groups share the card */
 const capFor = (groups: number) => (groups > 1 ? 4 : 6);
@@ -30,7 +33,44 @@ function Row({ g, n, e, onPick }: { g: Graph; n: NodeRef; e: Edge; onPick: (n: N
         <div className="nm">{nodeName(g, n)}</div>
         <div className="ev">{e.evidence}</div>
       </div>
+      <EvidenceQuote e={e as unknown as Quoted} />
       <SourceLink url={e.sourceUrl} />
+    </div>
+  );
+}
+
+const hostOfUrl = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
+const pathOf = (u: string) => { try { const x = new URL(u); return decodeURIComponent(x.pathname.replace(/\/$/, '')) || '/'; } catch { return ''; } };
+
+/**
+ * Where a person was found: every public page that established one of their ties, with the agent's
+ * word on it (read in this session, or recalled from store) when the swarm has that page.
+ */
+function FoundOn({ g, n, swarm }: { g: Graph; n: NodeRef; swarm: Swarm | null }) {
+  const pages = useMemo(() => {
+    const by = new Map<string, number>();
+    for (const e of connectionsOf(g, n)) if (e.sourceUrl) by.set(e.sourceUrl, (by.get(e.sourceUrl) ?? 0) + 1);
+    return [...by].sort((a, b) => b[1] - a[1]);
+  }, [g, n]);
+  const [all, setAll] = useState(false);
+  if (!pages.length) return null;
+  const hosts = [...new Set(pages.map(([u]) => hostOfUrl(u)))];
+  const agentFor = (u: string) => swarm?.agents.find((a) => a.url === u) ?? null;
+  const shown = all ? pages : pages.slice(0, 4);
+  return (
+    <div className="found-on">
+      <div className="sect">Found on · {pages.length} page{pages.length === 1 ? '' : 's'}</div>
+      {shown.map(([u, k]) => {
+        const h = hostOfUrl(u), a = agentFor(u);
+        return (
+          <a key={u} className="fo-row" href={u} target="_blank" rel="noreferrer" title={u}>
+            <span className="dchip light"><i style={{ background: hueRgb(hosts.indexOf(h) / Math.max(1, hosts.length)) }}>{h.charAt(0).toUpperCase()}</i><span>{h}</span></span>
+            <span className="fo-p">{pathOf(u)}</span>
+            <span className="fo-m">{a?.status === 'cached' ? <><em className="sw-mem">memory</em> </> : a ? 'read now · ' : ''}{k} tie{k === 1 ? '' : 's'}</span>
+          </a>
+        );
+      })}
+      {pages.length > 4 && <More n={pages.length - 4} open={all} onClick={() => setAll(!all)} />}
     </div>
   );
 }
@@ -42,6 +82,7 @@ export function ConnectionCard() {
   const phase = useRooms((s) => s.phase);
   const select = useRooms((s) => s.select);
   const ask = useRooms((s) => s.ask);
+  const swarm = useLatestSwarm();
   const [open, setOpen] = useState<string | null>(null);
   const last = useRef<NodeRef | null>(null);
   if (sel) last.current = sel;
@@ -157,6 +198,7 @@ export function ConnectionCard() {
       </button>
       {sub}
       {n.kind === 'person' && g.people[n.id] && <PersonPosts personId={n.id} />}
+      {n.kind === 'person' && g.people[n.id] && <FoundOn g={g} n={n} swarm={swarm} />}
       {ev && rich ? (
         <HackathonSection e={{ id: n.id, attendeeCount: evAttendees, postCount: evPosts, coverUrl: ev.coverUrl ?? null }} lead={groupsView} />
       ) : ev ? (

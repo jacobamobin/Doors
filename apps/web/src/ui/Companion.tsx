@@ -14,6 +14,7 @@ import { AskBar } from './AskBar';
 import { BuildProgress, Elapsed } from './Panels';
 import { useSwarm } from './swarm/data';
 import { AgentsPill, COLLAPSE_MS, SwarmView } from './swarm/Swarm';
+import { SwarmDock, SwarmStage } from './swarm/Stage';
 import { StreetPassPanel } from './StreetPass';
 import { turnLocationOn } from './location';
 import { buildBriefing, doorIds, fetchBriefing, type BriefDoor, type Briefing } from './briefing';
@@ -44,14 +45,26 @@ const BRIEFING_MAX_FAILS = 5;
  * Once shown, it is looked at once more when the session settles or its people count changes, and the
  * doors are replaced only if they are different doors. Null while it is still being found.
  */
-function useBriefing(settled: boolean): Briefing | null {
+function useBriefing(settled: boolean, revision: number | null): { brief: Briefing | null; fresh: Set<string> } {
   const phase = useRooms((s) => s.phase);
   const sessionId = useRooms((s) => s.sessionId);
   const graph = useRooms((s) => s.graph);
   const people = graph ? Object.keys(graph.people).length : 0;
-  const [got, setGot] = useState<{ sid: string | null; b: Briefing } | null>(null);
+  const [got, setGot] = useState<{ sid: string | null; b: Briefing; fresh?: Set<string> } | null>(null);
   const ready = phase === 'ready' && !!graph;
   const sid = isFixture() ? null : sessionId;
+  // people a later revision brings fly in on the map; the ones there when the briefing first showed stay put
+  const known = useRef<{ sid: string | null; ids: Set<string> } | null>(null);
+  useEffect(() => {
+    if (!ready || !graph) return;
+    const ids = Object.keys(graph.people);
+    if (!known.current || known.current.sid !== sid) { known.current = { sid, ids: new Set(ids) }; return; }
+    const seen = known.current.ids;
+    const added = ids.filter((id) => !seen.has(id));
+    if (!added.length) return;
+    for (const id of added) seen.add(id);
+    try { world()?.addPeople?.(added); } catch { /* the map may not be up */ }
+  }, [ready, sid, graph, revision]);
   useEffect(() => {
     if (!ready) return;
     if (got && got.sid === sid) return;
@@ -78,17 +91,25 @@ function useBriefing(settled: boolean): Briefing | null {
     let stop = false;
     const t = setTimeout(async () => {
       const r = await fetchBriefing(at.sid!);
-      if (!stop && r && r !== 'pending' && doorIds(r) !== doorIds(at.b)) setGot({ sid: at.sid, b: r });
+      if (stop || !r || r === 'pending' || doorIds(r) === doorIds(at.b)) return;
+      // the doors already on screen keep their places; new ones join at the end and light up on the map
+      const next = new Map(r.doors.map((d) => [d.id, d]));
+      const kept = at.b.doors.filter((d) => next.has(d.id)).map((d) => next.get(d.id)!);
+      const added = r.doors.filter((d) => !at.b.doors.some((o) => o.id === d.id));
+      const refs = added.flatMap((d) => (d.ref ? [d.ref] : []));
+      if (refs.length) try { world()?.pulse(refs); } catch { /* not on the map */ }
+      setGot({ sid: at.sid, b: { ...r, doors: [...kept, ...added] }, fresh: new Set(added.map((d) => d.id)) });
     }, 900);
     return () => { stop = true; clearTimeout(t); };
-  }, [settled, people]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!ready || !got || got.sid !== sid) return null;
-  return got.b;
+  }, [settled, people, revision]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!ready || !got || got.sid !== sid) return { brief: null, fresh: EMPTY };
+  return { brief: got.b, fresh: got.fresh ?? EMPTY };
 }
+const EMPTY = new Set<string>();
 
-function DoorTile({ d, n, active, onOpen }: { d: BriefDoor; n: number; active: boolean; onOpen: (d: BriefDoor) => void }) {
+function DoorTile({ d, n, active, arrived = false, onOpen }: { d: BriefDoor; n: number; active: boolean; arrived?: boolean; onOpen: (d: BriefDoor) => void }) {
   return (
-    <button type="button" className={`door-tile t-${d.tier} ${active ? 'on' : ''}`} style={{ animationDelay: `${120 + n * 70}ms` }} onClick={() => onOpen(d)}>
+    <button type="button" className={`door-tile t-${d.tier} ${active ? 'on' : ''} ${arrived ? 'arrived' : ''}`} style={{ animationDelay: `${120 + n * 70}ms` }} onClick={() => onOpen(d)}>
       <span className="dt-door" aria-hidden><i /></span>
       <span className="dt-bd">
         <span className="dt-no">Door {String(n + 1).padStart(2, '0')}</span>
@@ -273,7 +294,7 @@ export function Companion() {
   const ask = useRooms((s) => s.ask);
   const toggleView = useRooms((s) => s.toggleView);
   const swarm = useSwarm();
-  const brief = useBriefing(!!swarm?.settled);
+  const { brief, fresh } = useBriefing(!!swarm?.settled, swarm?.revision ?? null);
   // the city calendar data feeds the agenda, and its flag keeps the map's framing clear of this panel
   useEffect(() => { if (phase === 'ready') useCity.getState().setCalendar(true); }, [phase]);
   const skip = useRooms((s) => s.skip);
@@ -342,13 +363,15 @@ export function Companion() {
         {(phase === 'building' || folding) && (
           <div className="cp-brief">
             <p className="cp-lead">Reading the public web for {first}. Every room you have been in, and who was there.</p>
-            {swarm && swarm.agents.length > 0 ? <SwarmView swarm={swarm} collapsing={folding} /> : <BuildProgress />}
+            {swarm && swarm.agents.length > 0 ? <SwarmView swarm={swarm} collapsing={folding} canvas={false} /> : <BuildProgress />}
+            {/* the agents themselves get the stage beside the panel while the world builds */}
+            {swarm && swarm.agents.length > 0 && <SwarmStage swarm={swarm} folding={folding} />}
             {phase === 'building' && !isDemo() && swarm && swarm.agents.length > 0 && <button className="btn sm cp-skip" onClick={skip}>Skip ahead</button>}
           </div>
         )}
         {phase === 'ready' && !folding && answering && <AnswerPanel />}
         {phase === 'ready' && !folding && !answering && (
-          <div className="cp-brief" key={brief?.lead ?? 'wait'}>
+          <div className="cp-brief" key={brief ? 'brief' : 'wait'}>
             {brief ? <div className="cp-say"><p className="cp-lead">{brief.lead}</p>{brief.stats && <p className="cp-stats">{brief.stats}</p>}</div> : (
               <div className="cp-finding" role="status">
                 <p className="cp-lead">Finding your doors<span className="cp-ell" aria-hidden /></p>
@@ -357,7 +380,7 @@ export function Companion() {
             )}
             {brief && brief.doors.length > 0 && (
               <div className="door-list">
-                {brief.doors.map((d, i) => <DoorTile key={d.id} d={d} n={i} active={active === d.id} onOpen={openDoor} />)}
+                {brief.doors.map((d, i) => <DoorTile key={d.id} d={d} n={i} active={active === d.id} arrived={fresh.has(d.id)} onOpen={openDoor} />)}
               </div>
             )}
             {brief && brief.chips.length > 0 && (
@@ -382,6 +405,7 @@ export function Companion() {
       </div>
 
       <div className="cp-ask"><AskBar /></div>
+      {phase === 'ready' && !folding && swarm && <SwarmDock swarm={swarm} />}
     </aside>
   );
 }
