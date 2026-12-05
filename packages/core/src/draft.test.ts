@@ -72,7 +72,7 @@ describe('draft: job at a company, by tie strength', () => {
   it('acquaintance: lighter ask, only the shared event, no referral and no project claim', async () => {
     const a = job({ company: { tier: 'acquaintance' }, facts: { meTo: { projects: [], events: ['SolutionHacks'] }, toAbout: E, meAbout: E } });
     const d = await draftMessage(a, bad);
-    expect(d.body).toMatch(/what Shopify is like/);
+    expect(d.body).toMatch(/how the team hires, or who I should talk to/);
     expect(d.body).toContain('SolutionHacks');
     expect(d.body).not.toMatch(/refer me|built/);
   });
@@ -92,5 +92,28 @@ describe('draft: job at a company, by tie strength', () => {
     expect(d.body).toContain('Software Engineer at Shopify');
     expect(d.body).not.toMatch(/\bwe\b|\bour\b|you and I/i);
     expect(roleProblem(a, 'Hi Aathithya,\n\nWe built Bin Buddy together. I am interested in roles at Shopify.\n\nJacob', 'Jacob Mobin is interested in roles at Shopify.')).toBe('cold note claims a relationship');
+  });
+});
+
+describe('draft: acquaintance company wording is pinned', () => {
+  const P = (id: string, name: string) => ({ id, name, confidence: 1 } as Person);
+  const me = P('m', 'Jacob Mobin'), ricky = P('r', 'Ricky Chen');
+  const mk = (hereNow: string | null): DraftArgs => ({ me, to: ricky, about: null, target: { kind: 'company', id: 'c' }, targetName: 'Stan', evidence: ['Hosted HackAI Toronto @ StanHQ'], channel: 'gmail', company: { tier: 'acquaintance' },
+    facts: { meTo: { projects: [], events: ['HackAI Toronto @ StanHQ'] }, toAbout: { projects: [], events: [] }, meAbout: { projects: [], events: [] }, me: { projects: [], eventCount: 3, hereNow } } });
+  const never = async () => { throw new Error('model must not be called'); };
+  it('present tense when the shared event is on now, with no filler chain', async () => {
+    const d = await draftMessage(mk('HackAI Toronto @ StanHQ'), never);
+    expect(d.body).toBe("Hi Ricky,\n\nIt's Jacob. I'm at HackAI Toronto @ StanHQ right now. I'm interested in working at Stan. Could you tell me how the team hires, or who I should talk to?\n\nThanks,\nJacob");
+    expect(d.body).not.toMatch(/came across|figured|I saw that you/);
+    expect(d.subject).toBe('Working at Stan?');
+  });
+  it('past tense when the event is over', async () => {
+    const d = await draftMessage(mk(null), never);
+    expect(d.body).toContain('We were both at HackAI Toronto @ StanHQ.');
+    expect(d.body).not.toMatch(/right now/);
+  });
+  it('chat channel stays short', async () => {
+    const d = await draftMessage({ ...mk('HackAI Toronto @ StanHQ'), channel: 'imessage' }, never);
+    expect(d.body.length).toBeLessThanOrEqual(160); expect(d.body).toMatch(/^Hey Ricky, it's Jacob\./);
   });
 });

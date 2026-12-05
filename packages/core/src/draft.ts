@@ -281,9 +281,25 @@ export function roleProblem(a: DraftArgs, body: string, blurb: string): string |
   return null;
 }
 
+/** Acquaintance tier (shared event only): fixed, facts-only wording. Present tense only when the sender is at that event now. */
+function acquaintanceCompanyDraft(a: DraftArgs, r: Roles): Draft {
+  const { facts, sf, rf, door } = r;
+  const ev = facts.meTo.events[0] ?? facts.meTo.latest?.name ?? null;
+  const now = !!ev && facts.me?.hereNow === ev;
+  const shared = ev ? (now ? `I'm at ${ev} right now.` : `We were both at ${ev}.`) : '';
+  const ask = `I'm interested in working at ${door}. Could you tell me how the team hires, or who I should talk to?`;
+  const ch = a.channel;
+  const cap = ch === 'imessage' ? 160 : ch === 'x' ? 140 : ch === 'instagram' ? 200 : 4000;
+  let body: string, subject: string | null = null;
+  if (ch === 'gmail') { subject = `Working at ${door}?`; body = [`Hi ${rf},`, '', [`It's ${sf}.`, shared, ask].filter(Boolean).join(' '), '', 'Thanks,', sf].join('\n'); }
+  else body = fit(cap, `Hey ${rf}, it's ${sf}. ${shared} ${ask}`.replace(/\s+/g, ' '), `Hey ${rf}, it's ${sf}. ${shared} ${ask}`.replace(/\s+/g, ' '), `Hey ${rf}, it's ${sf}. ${ask}`, `Hey ${rf}, it's ${sf}. Could you tell me how ${door} hires?`);
+  return { channel: ch, subject, body, blurb: [`${a.me.name} is interested in working at ${door}.`, ev ? (now ? `${sf} is at ${ev} now.` : `${sf} and ${rf} were both at ${ev}.`) : ''].filter(Boolean).join(' ') };
+}
+
 export async function draftMessage(a: DraftArgs, model: ModelCall = defaultModel): Promise<Draft> {
   const chat = a.channel !== 'gmail';
   const r = roles(a);
+  if (a.company?.tier === 'acquaintance' && a.target.kind === 'company' && r.door && !r.about) return acquaintanceCompanyDraft(a, r);
   const { facts, sf, rf, about, af, door } = r;
   const voice: Record<string, string> = {
     imessage: 'Channel is iMessage: at most 160 characters including the greeting. Casual and short, like a text to a friend: "Hey Aathithya, it\'s Jacob." Relaxed punctuation is fine but names of people, events, projects and places keep capital letters. No emoji.',
