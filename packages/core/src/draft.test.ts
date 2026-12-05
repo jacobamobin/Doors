@@ -165,3 +165,32 @@ describe('role evidence in words', () => {
     expect(roleWhy('Built "X" together')).toBeNull();
   });
 });
+
+describe('blurb: describes the sender, strongest evidence first', () => {
+  const never = async () => { throw new Error('model must not be called'); };
+  const sender = { projects: [{ title: 'Pocket GPT', partner: 'Ethan' }, { title: 'Bin Buddy', partner: 'Aathithya' }], eventCount: 11, hereNow: null };
+  const known: DraftArgs = { me, to, about: null, target: { kind: 'event', id: 'h' }, targetName: 'Hack the Valley X', evidence: [], channel: 'imessage',
+    facts: { meTo: { projects: ['Bin Buddy'], events: ['SolutionHacks', 'GenAI Genesis 2025'] }, toAbout: { projects: [], events: [] }, meAbout: { projects: [], events: [] }, me: sender } };
+  it('known tier at a hackathon door: the shared project, not co-attendance, and never "reaching out"', async () => {
+    for (const ch of ['imessage', 'gmail'] as const) {
+      const d = await draftMessage({ ...known, channel: ch }, never);
+      expect(d.blurb).toBe('Jacob Mobin has built Bin Buddy with Aathithya and has been at 11 hackathons and events. Jacob wants to hear how taking part in Hack the Valley X works.');
+    }
+  });
+  it('no tier says the sender is reaching out to the recipient', async () => {
+    const E = { projects: [], events: [] };
+    const cases: DraftArgs[] = [
+      known,
+      { ...known, facts: { ...known.facts!, meTo: { projects: [], events: ['SolutionHacks'] } } },
+      { ...known, to: P('p', 'Peter Morgan'), facts: { meTo: E, toAbout: E, meAbout: E, me: sender } },
+      { ...known, target: { kind: 'person', id: 'a' }, targetName: 'Aathithya Ananth' },
+      { ...known, target: { kind: 'company', id: 'c' }, targetName: 'IBM', company: { tier: 'outside', fact: 'I saw that your public headline reads "Recruiter @ IBM"' }, facts: { meTo: E, toAbout: E, meAbout: E, me: sender } },
+      { ...known, about: P('d', 'David Vu'), target: { kind: 'person', id: 'd' }, targetName: 'David Vu', facts: { ...known.facts!, toAbout: { projects: ['JustAStartUp'], events: [] } } },
+    ];
+    for (const a of cases) for (const ch of ['imessage', 'gmail'] as const) {
+      const d = await draftMessage({ ...a, channel: ch }, never);
+      expect(d.blurb).not.toMatch(/reaching out/i);
+      expect(d.blurb).toMatch(/^Jacob/);
+    }
+  });
+});
