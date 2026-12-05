@@ -6,8 +6,8 @@
  */
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useRooms } from '@/state/store';
-import { useCity, type CityEvent } from '@/state/city';
-import { world } from '@/world/instance';
+import { type CityEvent } from '@/state/city';
+import { openPerson } from './openPerson';
 import { AttendeesSection } from './Attendees';
 import { PostsSection } from './Posts';
 
@@ -62,20 +62,6 @@ async function fetchDetails(id: string, offset = 0): Promise<Details> {
 /** Does this city event have a hackathon's details to show? */
 export function hasDetails(e: CityEvent) {
   return (e.projectCount ?? 0) > 0 || (e.judgeCount ?? 0) > 0;
-}
-
-/** A person from a hackathon: on the map if they are in your world, else ask about them. */
-function openPerson(p: { personId: string | null; name: string }) {
-  const s = useRooms.getState();
-  if (p.personId && s.graph?.people[p.personId]) {
-    const r = { kind: 'person' as const, id: p.personId };
-    useCity.getState().openEvent(null);
-    s.select(r);
-    world()?.flyTo(r);
-    return;
-  }
-  useCity.getState().openEvent(null);
-  s.ask(`Which hackathons has ${p.name} been to?`);
 }
 
 function PersonChip({ p, sub }: { p: { personId: string | null; name: string }; sub?: string | null }) {
@@ -203,7 +189,7 @@ export function HackathonSection({ e, lead }: { e: HackathonRef | CityEvent; lea
             {!d.projects.length && <div className="cal-empty">No projects listed yet.</div>}
           </>
         )}
-        {tab === 'posts' && (e.postCount > 0 ? <PostsSection eventId={e.id} count={e.postCount} cover={e.coverUrl ?? null} /> : <div className="cal-empty">No posts found for this hackathon yet.</div>)}
+        {tab === 'posts' && (e.postCount > 0 ? <PostsSection eventId={e.id} count={e.postCount} cover={e.coverUrl ?? null} filter /> : <div className="cal-empty">No posts found for this hackathon yet.</div>)}
       </div>
     </div>
   );

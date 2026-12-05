@@ -769,7 +769,9 @@ html.demo nextjs-portal, html.demo [data-dev-only] { display: none !important; }
 /* a hackathon's card: the head stays, only the panel under the tabs scrolls */
 .conn-card.hk-card { display: flex; flex-direction: column; overflow: hidden; width: 340px; height: calc(100vh - 210px); }
 .cal:not(.off) ~ .city-card.hk-card { height: calc(100vh - 336px); }
-.hk-card > * { flex: none; }
+.conn-card.flex-card { display: flex; flex-direction: column; overflow: hidden; width: 340px; }
+.hk-card > *, .flex-card > * { flex: none; }
+.flex-card .cc-hero { aspect-ratio: 16 / 6; }
 .hk-card .cc-hero { aspect-ratio: 16 / 6; }
 .hk { flex: 1 1 auto !important; min-height: 0; display: flex; flex-direction: column; margin-top: 12px; }
 .hk-tabs { display: flex; gap: 2px; padding: 2px; border-radius: var(--r-sm); background: rgba(20,20,30,0.05); flex: none; }
@@ -826,6 +828,33 @@ html.demo nextjs-portal, html.demo [data-dev-only] { display: none !important; }
 .ptile .pt-by { margin-top: auto; }
 .pt-by { font-size: var(--t-xs); color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .posts.in-answer { margin-top: 8px; }
+/* the tile is a list item; its button covers it, the tag chips sit above that button */
+.ptile { position: relative; overflow: hidden; }
+.pt-open { position: absolute; inset: 0; z-index: 1; border-radius: inherit; }
+.pt-open:focus-visible { outline: 2px solid rgba(var(--acc), 0.6); outline-offset: -2px; }
+.pt-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.ptile.thumb::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, rgba(10,10,16,0.18) 0%, rgba(10,10,16,0) 30%, rgba(10,10,16,0.35) 55%, rgba(10,10,16,0.8) 100%); }
+.ptile > :not(.pt-img):not(.pt-open) { position: relative; z-index: 1; pointer-events: none; }
+.ptile.thumb .pt-hd, .ptile.thumb .pt-cap, .ptile.thumb .pt-by { color: #fff; }
+.ptile.thumb .pt-hd { filter: drop-shadow(0 1px 2px rgba(0,0,0,0.4)); }
+.ptile.thumb .pt-hd em { color: #fff; background: rgba(255,255,255,0.22); }
+.ptile.thumb .pt-cap { margin-top: auto; -webkit-line-clamp: 2; }
+.ptile.thumb .pt-by { margin-top: 0; opacity: 0.85; }
+.pt-tags { display: flex; align-items: center; gap: 4px; min-width: 0; z-index: 2; }
+.pt-tags small { font-size: 10px; color: var(--faint); flex: none; }
+.ptile.thumb .pt-tags small { color: rgba(255,255,255,0.85); }
+.ptile:has(.pt-tags) .pt-cap { -webkit-line-clamp: 1; line-clamp: 1; }
+.ptag { pointer-events: auto; display: inline-block; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; height: 22px; padding: 0 8px; border-radius: var(--r-pill); font-size: var(--t-xs); font-weight: 500; color: #3c3c44; background: rgba(255,255,255,0.8); box-shadow: inset 0 0 0 1px rgba(20,20,30,0.08); transition: background 0.15s, color 0.15s; }
+.ptag.sm { height: 18px; padding: 0 6px; font-size: 10px; line-height: 18px; }
+.ptag:hover { background: #fff; color: var(--ink); }
+.ptag.in { color: var(--accent-ink); box-shadow: inset 0 0 0 1px rgba(var(--acc), 0.3); }
+.ptag.plain { color: var(--muted); background: rgba(20,20,30,0.04); box-shadow: none; line-height: 22px; }
+.ptag.plain.sm { line-height: 18px; }
+.posts-hd { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); }
+.pby { display: inline-flex; gap: 1px; padding: 1px; border-radius: var(--r-sm); background: rgba(20,20,30,0.05); text-transform: none; letter-spacing: 0; }
+.pby button { height: 20px; padding: 0 7px; border-radius: calc(var(--r-sm) - 1px); font-size: 10px; font-weight: 500; color: var(--muted); }
+.pby button:hover { color: var(--ink); }
+.pby button.on { background: #fff; color: var(--ink); box-shadow: var(--shadow-xs); }
 
 /* the post lightbox: the platform's own embed, loaded only when opened */
 .lightbox { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: rgba(22,22,26,0.42); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); opacity: 0; pointer-events: none; transition: opacity 0.25s; }
@@ -858,6 +887,14 @@ html.demo nextjs-portal, html.demo [data-dev-only] { display: none !important; }
 .lb-who { display: inline-flex; align-items: center; gap: var(--s-2); font-size: var(--t-sm); font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lb-n { flex: 1; font-size: var(--t-xs); color: var(--faint); font-variant-numeric: tabular-nums; }
 .lb-bar .btn { text-decoration: none; }
+.lb-likes { flex: none; font-size: var(--t-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
+.lb-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 0 4px 2px; max-width: min(640px, calc(100vw - 160px)); font-size: var(--t-xs); color: var(--muted); }
+.lb-body:has(.lb-meta) .lb-card { max-height: calc(100vh - 230px); }
+.lb-body:has(.lb-meta) .lb-frame.tall { width: min(380px, calc((100vh - 210px) * 9 / 16)); }
+.lb-ev { font-weight: 500; color: #3c3c44; }
+.lb-tags { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.lb-tags small { font-size: var(--t-xs); color: var(--faint); margin-right: 2px; }
+.lb-hash { color: var(--accent-ink); }
 .lb-nav { position: absolute; top: 50%; translate: 0 -50%; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,0.9); box-shadow: var(--shadow-sm); transition: background 0.15s, scale var(--spring-snap-ms) var(--spring-snap); }
 .lb-nav:hover { background: #fff; scale: 1.06; }
 .lb-nav.prev { left: -56px; }
