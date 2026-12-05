@@ -222,7 +222,12 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
     { role: 'system', content: systemPrompt(g, a.chips) },
     { role: 'user', content: text || (a.chips.length === 2 ? 'How do these two connect?' : 'Tell me about this.') },
   ];
-  const model = process.env.OPENROUTER_MODEL ?? 'anthropic/claude-sonnet-5.5';
+  // A fast model answers; Sonnet is the automatic fallback (and the whole chat's model once the fast one returns a bad step).
+  const fallback = process.env.OPENROUTER_MODEL ?? 'anthropic/claude-sonnet-5.5';
+  let model = process.env.OPENROUTER_CHAT_MODEL ?? 'anthropic/claude-haiku-5.5';
+  const sort = process.env.OPENROUTER_CHAT_SORT;
+  const known = new Set(TOOLS.map((t) => (t as { function: { name: string } }).function.name));
+  const badStep = (m: OpenAI.Chat.ChatCompletionMessage | undefined) => !m || (!m.tool_calls?.length && !(m.content ?? '').trim()) || !!m.tool_calls?.some((tc) => tc.type !== 'function' || !known.has(tc.function.name) || (() => { try { JSON.parse(tc.function.arguments || '{}'); return false; } catch { return true; } })());
   let final: unknown = null;
 
   const started = Date.now();
@@ -230,11 +235,13 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
     if (a.signal?.aborted) return;
     // After the deadline the model must answer with what it has.
     const last = i === MAX_STEPS - 1 || Date.now() - started > CHAT_DEADLINE_MS * 0.6;
-    const res = (await frontier().chat.completions.create({
-      model, messages, tools: TOOLS, temperature: 0.2, max_tokens: 2500, reasoning: { effort: 'low' },
+    const call = async (mdl: string) => (await frontier().chat.completions.create({
+      model: mdl, messages, tools: TOOLS, temperature: 0.2, max_tokens: 2500, reasoning: mdl === fallback ? { effort: 'low' } : { effort: process.env.OPENROUTER_CHAT_REASONING ?? 'none' }, ...(sort && mdl !== fallback ? { provider: { sort } } : {}),
       tool_choice: last ? { type: 'function', function: { name: 'answer' } } : 'auto',
     } as never, { signal: AbortSignal.any([...(a.signal ? [a.signal] : []), AbortSignal.timeout(Math.max(3000, CHAT_DEADLINE_MS - (Date.now() - started)))]) })) as OpenAI.Chat.ChatCompletion;
-    const msg = res.choices[0]?.message;
+    let msg: OpenAI.Chat.ChatCompletionMessage | undefined;
+    try { msg = (await call(model)).choices[0]?.message; } catch (e) { if (a.signal?.aborted || model === fallback) throw e; msg = undefined; }
+    if (badStep(msg) && model !== fallback) { model = fallback; msg = (await call(model)).choices[0]?.message; }
     if (!msg) break;
     messages.push(msg);
     if (!msg.tool_calls?.length) { final = { blocks: [{ type: 'text', text: msg.content ?? '' }], followUps: [] }; break; }
