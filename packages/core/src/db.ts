@@ -1,5 +1,5 @@
 import { sql } from './sql';
-import { mergePerson, strongKeys } from './identity';
+import { mergePerson, strongKeys, tidyName } from './identity';
 import { visible } from './graph';
 import type { Edge, Event, Graph, Person, Place } from './types';
 
@@ -57,7 +57,7 @@ async function findOnPage(name: string, sourceUrl: string): Promise<Person | nul
 
 /** Finds by strong key and merges, or creates. A bare name always creates a new, low-confidence person. */
 export async function upsertPerson(incoming: Partial<Person> & { name: string }, sourceUrl: string): Promise<Person> {
-  incoming = { ...incoming, headline: incoming.headline === undefined ? undefined : cleanHeadline(incoming.headline) };
+  incoming = { ...incoming, name: tidyName(incoming.name, incoming.devpost), headline: incoming.headline === undefined ? undefined : cleanHeadline(incoming.headline) };
   const db = sql();
   const keyed = strongKeys(incoming).length > 0;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -294,3 +294,6 @@ export async function findPersonByNameRole(name: string, title: string | null): 
     and (lower(public_role) = lower(${title}) or lower(headline) = lower(${title})) limit 2`;
   return rows.length === 1 ? personOf(rows[0]) : null;
 }
+
+/** Display-name fix for an existing row (used by scripts/fix-names.mts). */
+export async function renamePerson(id: string, name: string) { await sql()`update people set name = ${name} where id = ${id}`; }

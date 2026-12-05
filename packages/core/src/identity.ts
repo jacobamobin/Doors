@@ -24,3 +24,34 @@ export function mergePerson(existing: Person | null, incoming: Partial<Person>):
   out.confidence = Math.max(base.confidence, incoming.confidence ?? 0);
   return out;
 }
+
+const cap = (w: string) => (w ? w[0].toUpperCase() + w.slice(1) : w);
+const PARTICLES = new Set(['de', 'del', 'da', 'di', 'van', 'von', 'bin', 'al', 'la', 'le', 'dos', 'der']);
+/** Title-case only names written entirely in lowercase; mixed-case names are kept (name particles like "de" stay lowercase after the first word). */
+const title = (n: string) => {
+  const lower = n === n.toLowerCase();
+  const parts = n.split(' ');
+  return parts.map((w, i) => {
+    if (PARTICLES.has(w.toLowerCase()) && parts.length > 1) return i > 0 && i < parts.length - 1 ? w.toLowerCase() : i === parts.length - 1 ? cap(w.toLowerCase()) : w;
+    return lower && /\p{L}/u.test(w) ? w.split(/([-'])/).map(cap).join('') : w;
+  }).join(' ');
+};
+
+/**
+ * Display name for a Devpost person. Devpost shows "username Surname" when someone has not set a first name: when the first word is the
+ * username and it ends with (the start of) the surname, the first name is what is left ("isabellazhong Zhong" -> "Isabella Zhong").
+ * All-lowercase names are title-cased. Anything else is left alone.
+ */
+export function tidyName(name: string, username?: string | null): string {
+  const n = name.replace(/\s+/g, ' ').trim();
+  const parts = n.split(' ');
+  const u = (username ?? '').toLowerCase();
+  if (u && parts.length === 2 && parts[0].toLowerCase() === u) {
+    const sur = parts[1].toLowerCase();
+    for (let k = 3; k <= u.length - 3; k++) {
+      const suf = u.slice(k);
+      if (sur.startsWith(suf) || suf.startsWith(sur)) return title(`${u.slice(0, k)} ${sur.length >= suf.length ? sur : suf}`);
+    }
+  }
+  return title(n);
+}

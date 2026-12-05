@@ -258,7 +258,16 @@ export interface SharedHistory {
   projects: { title: string; sourceUrl: string }[];
   lastSeen: { eventId: string; name: string; startsAt: string; placeName: string | null } | null;
   totalHours: number;
+  /** "about 3 days" style label for totalHours: hours under 48, then days. */
+  totalLabel: string | null;
   mutual: string[];
+}
+
+export function durationLabel(hours: number): string | null {
+  if (!(hours > 0)) return null;
+  if (hours < 48) return `about ${Math.max(1, Math.round(hours))} ${Math.round(hours) === 1 ? 'hour' : 'hours'}`;
+  const d = Math.round(hours / 24);
+  return `about ${d} days`;
 }
 
 export function sharedHistory(input: Graph, a: string, b: string): SharedHistory {
@@ -294,6 +303,7 @@ export function sharedHistory(input: Graph, a: string, b: string): SharedHistory
     projects,
     lastSeen: dated ? { eventId: dated.eventId, name: dated.name, startsAt: dated.startsAt!, placeName: dated.placeName } : null,
     totalHours: Math.round(events.reduce((s, e) => s + (e.hours ?? 0), 0) * 10) / 10,
+    totalLabel: durationLabel(events.reduce((s, e) => s + (e.hours ?? 0), 0)),
     mutual: [...na].filter((x) => nb.has(x) && x !== a && x !== b).sort(),
   };
 }
