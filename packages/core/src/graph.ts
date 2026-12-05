@@ -87,10 +87,14 @@ class Index {
 export const SMALL_EVENT_MAX = 60;
 const HERE = "You're here now";
 
-/** Attendee count per event (hosts not counted). */
+/**
+ * Attendee count per event (hosts not counted). Devpost hackathon pages only show a sample of their people in our graph, so any event
+ * whose page is on devpost.com counts as a big room whatever we have loaded.
+ */
 function attendeeCounts(g: Graph): Map<string, number> {
   const c = new Map<string, number>();
   for (const e of g.edges) if (e.kind === 'attended' && e.dst.kind === 'event' && e.src.kind === 'person' && e.src.id in g.people) c.set(e.dst.id, (c.get(e.dst.id) ?? 0) + 1);
+  for (const ev of Object.values(g.events)) if (/devpost\.com/.test(ev.url)) c.set(ev.id, Math.max(c.get(ev.id) ?? 0, SMALL_EVENT_MAX));
   return c;
 }
 
@@ -205,7 +209,7 @@ function ties(idx: Index, target: NodeRef): Map<string, Ev[]> {
   return out;
 }
 
-const strip = (evs: Ev[]) => evs.map(({ text, sourceUrl }) => ({ text, sourceUrl }));
+const strip = (evs: Ev[]) => evs.map(({ text, sourceUrl }) => ({ text, sourceUrl })).filter((e, i, a) => a.findIndex((x) => x.text === e.text && x.sourceUrl === e.sourceUrl) === i);
 const total = (evs: Ev[]) => evs.reduce((s, e) => s + e.w, 0);
 const byScore = (a: DoorRow, b: DoorRow) => b.score - a.score || a.personId.localeCompare(b.personId);
 
