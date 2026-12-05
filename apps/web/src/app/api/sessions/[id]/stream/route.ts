@@ -38,7 +38,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
         } catch (e) {
           console.error('stream poll failed', String(e));
         }
-        if (!closed) timer = setTimeout(tick, 700);
+        if (!closed) timer = setTimeout(tick, 1000);
       };
       await tick();
     },

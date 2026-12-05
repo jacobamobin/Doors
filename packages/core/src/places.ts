@@ -41,6 +41,7 @@ async function searchPhoton(q: string, near: { lat: number; lng: number }): Prom
   const j = JSON.parse(page.html) as { features?: unknown[] };
   const out: Place[] = [];
   for (const f of j.features ?? []) {
+    if (!isStreetLevel(f)) continue; // cities, villages, roads, postcodes and street furniture are not places to go
     try { out.push(await upsertPlace(mapPlace(f))); } catch { /* skip features without a location */ }
   }
   return out;
@@ -62,11 +63,16 @@ export async function nearbyPlaces(b: { south: number; west: number; north: numb
   return out;
 }
 
+/** OSM values that are not somewhere a person goes to (areas, roads, street furniture). */
+export const NON_VENUE_KINDS = new Set(['city', 'town', 'village', 'hamlet', 'suburb', 'neighbourhood', 'district', 'ward', 'political', 'state', 'county', 'country', 'locality', 'postcode', 'borough', 'region', 'administrative',
+  'defibrillator', 'bus_stop', 'bench', 'parking', 'parking_space', 'toilets', 'atm', 'waste_basket', 'vending_machine', 'bicycle_parking', 'post_box', 'recycling', 'drinking_water', 'shelter', 'street_lamp',
+  'secondary', 'primary', 'tertiary', 'residential', 'unclassified', 'service', 'footway', 'cycleway', 'path', 'trunk', 'motorway', 'living_street', 'pedestrian', 'road', 'street']);
 const COARSE = new Set(['city', 'district', 'state', 'county', 'country', 'locality', 'other', 'postcode', 'borough', 'region']);
 /** True when a Photon feature is a specific building, street address or named venue (not a city, district or postcode). */
 export function isStreetLevel(f: unknown): boolean {
   const p = (f as Raw)?.properties ?? {};
-  if (p.housenumber) return true;
+  if (p.housenumber && !NON_VENUE_KINDS.has(String(p.osm_value))) return true;
+  if (NON_VENUE_KINDS.has(String(p.osm_value))) return false;
   if (COARSE.has(String(p.type)) || p.type === 'street') return false;
   return p.type === 'house' || ['amenity', 'building', 'office', 'tourism', 'leisure', 'shop', 'education', 'craft', 'historic'].includes(String(p.osm_key));
 }
@@ -74,7 +80,7 @@ export function isStreetLevel(f: unknown): boolean {
 /** Places we already know (companies, venues) whose name or alias starts with the query. */
 export async function localPlaces(q: string): Promise<Place[]> {
   const like = `${q.trim().replace(/[%_]/g, '')}%`;
-  const rows = await sql()`select * from places where name ilike ${like} or exists (select 1 from unnest(aliases) a where a ilike ${like}) order by (kind = 'company') desc, name limit 5`;
+  const rows = await sql()`select * from places where not hidden and merged_into is null and (name ilike ${like} or exists (select 1 from unnest(aliases) a where a ilike ${like})) order by (kind = 'company') desc, name limit 5`;
   return rows.map(placeOf);
 }
 

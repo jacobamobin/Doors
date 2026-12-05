@@ -44,10 +44,13 @@ export async function pickCandidate(sessionId: string, candidateId: string): Pro
   await db`update sessions set person_id = ${person.id}, status = 'building' where id = ${sessionId}`;
   await db`insert into session_items (session_id, kind, node_id) values (${sessionId}, 'person', ${person.id}) on conflict do nothing`;
   await db`insert into agent_events (session_id, agent, status, message) values (${sessionId}, 'rooms', 'done', ${'Starting from ' + person.name})`;
-  const jobs = store();
-  if (cand.devpost) await enqueue(jobs, sessionId, { kind: 'devpost_profile', key: cand.devpost.toLowerCase(), payload: { username: cand.devpost } }, 0);
-  if (cand.github) await enqueue(jobs, sessionId, { kind: 'github_profile', key: cand.github.toLowerCase(), payload: { login: cand.github } }, 0);
-  await markPresence(sessionId, person.id, s.lat, s.lng).catch(() => undefined);
+  // Respond now; queueing the first jobs and checking presence continue in the background.
+  void (async () => {
+    const jobs = store();
+    if (cand.devpost) await enqueue(jobs, sessionId, { kind: 'devpost_profile', key: cand.devpost.toLowerCase(), payload: { username: cand.devpost } }, 0);
+    if (cand.github) await enqueue(jobs, sessionId, { kind: 'github_profile', key: cand.github.toLowerCase(), payload: { login: cand.github } }, 0);
+    await markPresence(sessionId, person.id, s.lat, s.lng);
+  })().catch((e) => console.error('pick follow-up failed', String(e)));
   return { personId: person.id };
 }
 
@@ -123,4 +126,15 @@ export async function sessionTotals(sessionId: string) {
     (select count(*)::int from edges e where exists (select 1 from session_items i where i.session_id = ${sessionId} and i.node_id = e.src_id)
        and exists (select 1 from session_items i where i.session_id = ${sessionId} and i.node_id = e.dst_id)) as links`;
   return { pagesRead: r.pages as number, sourcesSearched: (r.hosts as number) + (r.searches as number), peopleFound: r.people as number, eventsFound: r.events as number, linksFound: r.links as number };
+}
+
+/** Starts a session for a known Devpost username without the name search (used by the load test). */
+export async function startSessionForDevpost(name: string, devpost: string): Promise<string> {
+  const sessionId = await createSession(name, null, null);
+  const db = sql();
+  const person = await upsertPerson({ name, devpost, confidence: 0.95 }, `https://devpost.com/${devpost}`);
+  await db`update sessions set person_id = ${person.id}, status = 'building' where id = ${sessionId}`;
+  await db`insert into session_items (session_id, kind, node_id) values (${sessionId}, 'person', ${person.id}) on conflict do nothing`;
+  await enqueue(store(), sessionId, { kind: 'devpost_profile', key: devpost.toLowerCase(), payload: { username: devpost } }, 0);
+  return sessionId;
 }
