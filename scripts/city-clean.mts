@@ -1,13 +1,14 @@
 // Usage: tsx scripts/city-clean.mts   Re-checks every stored city event with the strict rules (distance, wrong-city names, strict tech test, Qwen for weak cases).
 // Rows that fail are hidden (events.city_hidden = true), never deleted. Re-runnable.
-import { classifyTech, inScope, qwenTech, sql, wrongCity } from '../packages/core/src/index';
+import { classifyTech, isHackathon, isJunkTitle, keepArea, qwenTech, sql, wrongCity } from '../packages/core/src/index';
 const db = sql();
 const rows = await db`select id, name, lat, lng, place_name, source, tags from events where city and not city_hidden`;
 const hide: { id: string; why: string; name: string }[] = [];
 const weak: typeof rows = [];
 for (const r of rows) {
-  if (r.lat == null || !inScope(r.lat, r.lng)) { hide.push({ id: r.id, why: 'distance', name: r.name }); continue; }
-  if (wrongCity(r.name, r.place_name, r.source === 'devpost')) { hide.push({ id: r.id, why: 'other city', name: r.name }); continue; }
+  if (isJunkTitle(r.name)) { hide.push({ id: r.id, why: 'junk title', name: r.name }); continue; }
+  if (r.lat == null || !keepArea(r.lat, r.lng, isHackathon(r.name, r.source))) { hide.push({ id: r.id, why: 'distance', name: r.name }); continue; }
+  if (wrongCity(r.name, r.place_name)) { hide.push({ id: r.id, why: 'other city', name: r.name }); continue; }
   const v = classifyTech({ name: r.name, calendarName: null, calendarDesc: null });
   if (v === 'no') hide.push({ id: r.id, why: 'not tech', name: r.name });
   else if (v === 'unclear' && !(r.tags as string[]).includes('hackathon') && r.source !== 'devpost') weak.push(r);

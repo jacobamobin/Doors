@@ -35,14 +35,25 @@ export function parseCityQuestion(text: string, now = new Date()): CityQuery | n
   else if (/\bthis week\b/.test(t)) { from = now; to = day(((7 - p.wd) % 7) + 1); label = 'this week'; }
   else if (/\bthis month\b/.test(t)) { from = now; to = midnight(p.y, p.m + 1, 1); label = 'this month'; }
   else if (mon >= 0) { const y = mon + 1 < p.m ? p.y + 1 : p.y; from = midnight(y, mon + 1, 1); to = midnight(y, mon + 2, 1); label = `in ${MONTHS[mon][0].toUpperCase()}${MONTHS[mon].slice(1)}`; if (to < now) return null; if (from < now) from = now; }
-  else if (hack) { from = now; to = day(120); label = 'coming up'; }
+  else if (hack) { from = now; to = day(400); label = 'coming up'; }
   return { from, to, label, hackathonsOnly: hack };
 }
 
-/** "Dec 15, 2026, 6:00 PM" in Toronto time. All date text the server writes uses this, never the UTC date. */
-export function torontoDateTime(iso: string | null | undefined): string | null {
+const hm = (iso: string) => { const f = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(iso)); const g = (t: string) => +f.find((p) => p.type === t)!.value; return g('hour') * 60 + g('minute'); };
+/** True when a listing only gave a date: it starts at Toronto midnight and has no end, or ends at midnight or 23:59. */
+export function isAllDay(startsAt: string | null | undefined, endsAt?: string | null): boolean {
+  if (!startsAt || Number.isNaN(Date.parse(startsAt)) || hm(startsAt) !== 0) return false;
+  if (!endsAt || Number.isNaN(Date.parse(endsAt))) return true;
+  const e = hm(endsAt);
+  return e === 0 || e === 23 * 60 + 59;
+}
+
+/** "Dec 15, 2026, 6:00 PM" in Toronto time; "Dec 15, 2026 (all day)" for date-only listings. All date text the server writes uses this, never the UTC date. */
+export function torontoDateTime(iso: string | null | undefined, endsAt?: string | null): string | null {
   const d = iso ? new Date(iso) : null;
-  return d && !Number.isNaN(+d) ? d.toLocaleString('en-CA', { timeZone: TZ, month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : null;
+  if (!d || Number.isNaN(+d)) return null;
+  if (isAllDay(iso, endsAt)) return `${d.toLocaleString('en-CA', { timeZone: TZ, month: 'short', day: 'numeric', year: 'numeric' })} (all day)`;
+  return d.toLocaleString('en-CA', { timeZone: TZ, month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 /** "2026-12-15" in Toronto time. */
 export function torontoDate(iso: string | null | undefined): string | null {
