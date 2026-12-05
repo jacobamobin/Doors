@@ -56,13 +56,9 @@ function BlockView({ block, query }: { block: Block; query: string }) {
     }
     case 'confirm': return <ConfirmCard action={block.action} label={block.label} payload={block.payload} />;
     case 'flyTo': return null;
-    default: {
-      // blocks newer than the typed contract: what people are posting, and the city's events
-      const b = block as unknown as { type: string };
-      if (b.type === 'posts') return <PostsBlock block={b} />;
-      if (b.type === 'events') return <CityBlock block={b} />;
-      return null;
-    }
+    case 'posts': return <PostsBlock block={block} />;
+    case 'cityEvents': return <CityBlock block={block} />;
+    default: return null;
   }
 }
 

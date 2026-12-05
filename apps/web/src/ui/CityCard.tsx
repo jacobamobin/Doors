@@ -13,8 +13,10 @@ const KIND: Record<string, string> = { hackathon: 'Hackathon', meetup: 'Meetup',
 export function fmtWhen(e: Pick<CityEvent, 'startsAt' | 'endsAt'>) {
   const s = new Date(e.startsAt);
   const day = s.toLocaleDateString('en-CA', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
-  const t = s.toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit' });
-  if (!e.endsAt) return `${day} · ${t}`;
+  // a listing with only a date arrives as midnight: show the day alone
+  const t = s.getHours() === 0 && s.getMinutes() === 0 ? '' : s.toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit' });
+  if (!e.endsAt) return t ? `${day} · ${t}` : day;
+  if (!t) return `${day} to ${new Date(e.endsAt).toLocaleDateString('en-CA', { month: 'short', day: 'numeric' })}`;
   const en = new Date(e.endsAt);
   const sameDay = en.toDateString() === s.toDateString();
   return sameDay ? `${day} · ${t} to ${en.toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit' })}` : `${day} to ${en.toLocaleDateString('en-CA', { month: 'short', day: 'numeric' })}`;

@@ -828,3 +828,9 @@ html.demo nextjs-portal, html.demo [data-dev-only] { display: none !important; }
 .ag.skel-row .skel + .skel { width: 60%; }
 .c-city { margin-top: 6px; }
 .seg.hide { visibility: hidden; }
+.cal-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-left: -14px; margin-right: -14px; padding: 0 14px; mask-image: linear-gradient(90deg, transparent, #000 14px, #000 calc(100% - 20px), transparent); }
+.cal-chips::-webkit-scrollbar { display: none; }
+.fchip { flex: none; }
+.cal-grid .day { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; line-height: 1.1; }
+.cal-grid .day i.dn { position: static; translate: none; width: auto; height: auto; border-radius: 0; background: none; font-style: normal; font-size: 9px; font-weight: 600; color: var(--muted); }
+.cal-grid .day.up i.dn { background: none; color: var(--accent-ink); }

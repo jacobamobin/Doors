@@ -193,12 +193,14 @@ export class CityLayer {
       const e = c.shown[0];
       const l = this.labels[li];
       const w = 180, h = 34;
-      const r: Rect = [c.sx - w / 2, c.sy - c.sr - h - 8, w, h];
+      // kept on screen: a venue at the edge gets its label pulled in
+      const lx = Math.max(8 + w / 2, Math.min(W - 8 - w / 2, c.sx));
+      const r: Rect = [lx - w / 2, c.sy - c.sr - h - 8, w, h];
       if (c.key !== this.hovered && (clash(r, placed, 4) || clash(r, chrome, 6) || r[1] < 92)) continue;
       (l.firstChild as HTMLElement).textContent = e.name;
       const more = c.shown.length > 1 ? ` · +${c.shown.length - 1} here` : '';
       (l.lastChild as HTMLElement).textContent = `${fmtDay(e.startsAt)}${more}`;
-      l.style.transform = `translate3d(${c.sx.toFixed(1)}px, ${(c.sy - c.sr - 8).toFixed(1)}px, 0) translate(-50%, -100%)`;
+      l.style.transform = `translate3d(${lx.toFixed(1)}px, ${(c.sy - c.sr - 8).toFixed(1)}px, 0) translate(-50%, -100%)`;
       l.style.opacity = String(Math.min(1, fade));
       l.classList.toggle('past', !c.upcoming);
       placed.push(r);

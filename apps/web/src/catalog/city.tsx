@@ -7,11 +7,11 @@ import { useCity, type CityEvent, type Post } from '@/state/city';
 import { world } from '@/world/instance';
 import { PostStrip } from '@/ui/Posts';
 
-export function PostsBlock({ block }: { block: { type: string } }) {
-  const b = block as { eventId?: string; posts?: Post[] };
+export function PostsBlock({ block }: { block: object }) {
+  const b = block as { eventId?: string; eventName?: string; posts?: Post[] };
   const g = useRooms((s) => s.graph);
   const posts = Array.isArray(b.posts) ? b.posts.filter((p) => p && typeof p.url === 'string') : [];
-  const name = b.eventId ? g?.events[b.eventId]?.name : null;
+  const name = b.eventName ?? (b.eventId ? g?.events[b.eventId]?.name : null);
   if (!posts.length) return <div className="sub" style={{ marginTop: 8 }}>No public posts found{name ? ` from ${name}` : ''} yet.</div>;
   return (
     <div className="posts in-answer">
@@ -21,12 +21,12 @@ export function PostsBlock({ block }: { block: { type: string } }) {
   );
 }
 
-export function CityBlock({ block }: { block: { type: string } }) {
+export function CityBlock({ block }: { block: object }) {
   const b = block as { title?: string; events?: CityEvent[]; eventIds?: string[] };
   const all = useCity((s) => s.events);
   const load = useCity((s) => s.load);
   useEffect(() => { if (b.eventIds?.length) void load(); }, [b.eventIds, load]);
-  const list: CityEvent[] = Array.isArray(b.events) ? b.events : (b.eventIds ?? []).map((id) => all.find((e) => e.id === id)).filter((e): e is CityEvent => !!e);
+  const list: CityEvent[] = (Array.isArray(b.events) ? b.events : (b.eventIds ?? []).map((id) => all.find((e) => e.id === id)).filter((e): e is CityEvent => !!e)).filter((e) => typeof e.startsAt === 'string');
   if (!list.length) return null;
   const open = (e: CityEvent) => {
     const c = useCity.getState();

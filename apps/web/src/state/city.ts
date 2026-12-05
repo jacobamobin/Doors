@@ -43,6 +43,8 @@ export interface Post {
 export type CityKind = 'hackathon' | 'meetup' | 'workshop' | 'other';
 /** A rough kind from tags and name, for the filter chips. */
 export function kindOf(e: Pick<CityEvent, 'name' | 'tags'>): CityKind {
+  if (e.tags.includes('hackathon')) return 'hackathon';
+  if (e.tags.includes('meetup')) return 'meetup';
   const s = `${e.tags.join(' ')} ${e.name}`.toLowerCase();
   if (/hack(athon|\b)|hacks\b|datathon|buildathon|game jam/.test(s)) return 'hackathon';
   if (/workshop|bootcamp|course|class|tutorial|office hours/.test(s)) return 'workshop';
@@ -101,7 +103,8 @@ async function fetchEvents(q = ''): Promise<CityEvent[]> {
   const res = await fetch(`/api/city/events?${u}`);
   if (!res.ok) throw new Error(`city events ${res.status}`);
   const body = (await res.json()) as { events?: CityEvent[] };
-  return (body.events ?? []).slice().sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+  // an event with no date cannot stand on the map or the calendar
+  return (body.events ?? []).filter((e) => typeof e.startsAt === 'string' && Number.isFinite(Date.parse(e.startsAt))).sort((a, b) => a.startsAt.localeCompare(b.startsAt));
 }
 
 export async function fetchPosts(eventId: string): Promise<Post[]> {

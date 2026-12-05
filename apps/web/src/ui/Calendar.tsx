@@ -2,7 +2,7 @@
 /** The city calendar: a month grid, filter chips and a search, over an agenda for the chosen day or
  *  week. The same events as the map layer; picking one flies the map there and opens its card. */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { kindOf, useCity, type CityEvent, type CityKind } from '@/state/city';
+import { useCity, type CityEvent } from '@/state/city';
 import { world } from '@/world/instance';
 
 const DAY = 864e5;
@@ -10,8 +10,9 @@ const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
 const startOfDay = (t: number) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d; };
 const startOfWeek = (d: Date) => { const s = startOfDay(d.getTime()); s.setDate(s.getDate() - ((s.getDay() + 6) % 7)); return s; };
 
-type Filter = 'hackathon' | 'meetup' | 'workshop' | 'mine';
-const CHIPS: [Filter, string][] = [['hackathon', 'Hackathons'], ['meetup', 'Meetups'], ['workshop', 'Workshops'], ['mine', 'Mine']];
+/** the data's own tags (plus "Mine"), in the order people look for them */
+type Filter = string;
+const CHIPS: [Filter, string][] = [['hackathon', 'Hackathons'], ['meetup', 'Meetups'], ['ai', 'AI'], ['startup', 'Startup'], ['student', 'Student'], ['data', 'Data'], ['design', 'Design'], ['web3', 'Web3'], ['security', 'Security'], ['robotics', 'Robotics'], ['mine', 'Mine']];
 
 export function Calendar() {
   const on = useCity((s) => s.calendar);
@@ -46,7 +47,7 @@ export function Calendar() {
   const events = useMemo(() => {
     const base = found ?? all;
     if (!filters.size) return base;
-    return base.filter((e) => (filters.has('mine') && e.mine) || ([...filters].some((f) => f !== 'mine' && kindOf(e) === f)));
+    return base.filter((e) => (filters.has('mine') && e.mine) || e.tags.some((t) => filters.has(t)));
   }, [all, found, filters]);
 
   const byDay = useMemo(() => {
@@ -109,7 +110,7 @@ export function Calendar() {
           return (
             <button key={k} className={`day ${inMonth ? '' : 'out'} ${k === today ? 'today' : ''} ${inSel ? 'sel' : ''} ${d.getTime() > Date.now() ? 'up' : ''}`} onClick={() => setSel({ day: d, week: false })} onDoubleClick={() => setSel({ day: d, week: true })} title={n ? `${n} event${n === 1 ? '' : 's'}` : undefined}>
               {d.getDate()}
-              {n > 0 && <i style={{ opacity: Math.min(1, 0.35 + n * 0.18) }} />}
+              {n > 0 && <i className="dn">{n > 99 ? '99+' : n}</i>}
             </button>
           );
         })}
