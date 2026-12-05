@@ -9,7 +9,7 @@ export type PostsBy = 'all' | 'organisers' | 'people';
 type Row = {
   id: string; url: string; platform: string; author_handle: string | null; author_name: string | null; caption: string | null; caption_full: string | null;
   posted_at: Date | null; kind: string; person_id: string | null; hashtags: string[] | null; thumb_url: string | null; like_count: number | null;
-  event_id: string; event_name: string;
+  event_id: string; event_name: string; has_thumb?: boolean;
 };
 
 /** Mentions per post, with the linked person when the link is strong enough and the person is not hidden. */
@@ -38,7 +38,7 @@ async function dress(rows: Row[], limit: number, withEvent: boolean): Promise<Ev
       url: r.url, embedUrl: normalizePostUrl(r.url)?.embedUrl ?? null, platform: r.platform as EventPost['platform'], author: r.author_name ?? r.author_handle,
       personId: authorPerson ?? r.person_id, caption: (r.caption_full ?? r.caption)?.slice(0, 1200) ?? null,
       postedAt: r.posted_at ? new Date(r.posted_at).toISOString() : null, kind: r.kind as EventPost['kind'],
-      mentions: m.map(({ handle, personId, name }) => ({ handle, personId, name })), hashtags: r.hashtags ?? [], thumbUrl: r.thumb_url ?? null, likeCount: r.like_count ?? null,
+      mentions: m.map(({ handle, personId, name }) => ({ handle, personId, name })), hashtags: r.hashtags ?? [], thumbUrl: r.has_thumb ? `/api/posts/${r.id}/thumb` : null, likeCount: r.like_count ?? null,
       ...(withEvent ? { eventId: r.event_id, eventName: r.event_name } : {}),
     };
   });
@@ -56,7 +56,7 @@ export async function listEventPosts(eventId: string, o: { limit?: number; by?: 
     org as (select distinct handle from event_accounts where event_id in (select id from evs)
       union select distinct lower(regexp_replace(p.instagram, '^.*instagram\\.com/|^@|/.*$', '', 'g')) from edges e join people p on p.id = e.src_id
         where e.kind = 'hosted' and e.dst_id in (select id from evs) and p.instagram is not null and not e.hidden)
-    select p.id, p.url, p.platform, p.author_handle, p.author_name, p.caption, p.caption_full, p.posted_at, p.kind, p.person_id, p.hashtags, p.thumb_url, p.like_count,
+    select p.id, p.url, p.platform, p.author_handle, p.author_name, p.caption, p.caption_full, p.posted_at, p.kind, p.person_id, p.hashtags, p.thumb_url, p.like_count, exists (select 1 from post_thumbs t where t.post_id = p.id) as has_thumb,
       p.event_id, e.name as event_name
     from event_posts p join events e on e.id = p.event_id
     where not p.hidden and p.event_id in (select id from evs)
@@ -72,7 +72,7 @@ export async function listPersonPosts(personId: string, o: { limit?: number; kin
   if (!person) return null;
   const limit = Math.min(Math.max(o.limit ?? 30, 1), 60), kinds = o.kinds ?? ['author', 'collab', 'tag', 'mention'];
   const rows = await db<Row[]>`
-    select p.id, p.url, p.platform, p.author_handle, p.author_name, p.caption, p.caption_full, p.posted_at, p.kind, p.person_id, p.hashtags, p.thumb_url, p.like_count,
+    select p.id, p.url, p.platform, p.author_handle, p.author_name, p.caption, p.caption_full, p.posted_at, p.kind, p.person_id, p.hashtags, p.thumb_url, p.like_count, exists (select 1 from post_thumbs t where t.post_id = p.id) as has_thumb,
       coalesce(e.merged_into, e.id) as event_id, coalesce(w.name, e.name) as event_name
     from event_posts p join events e on e.id = p.event_id left join events w on w.id = e.merged_into
     where not p.hidden and p.id in (select post_id from post_mentions where person_id = ${personId} and confidence >= ${MIN_CONFIDENCE} and kind = any(${kinds}::text[]))

@@ -1,4 +1,5 @@
 // Usage: tsx scripts/ready-timing.mts   Test session at StanHQ: seconds from pick to ready, whether the here-now event is in before ready, and any ready flapping.
+process.env.DB_INFLIGHT ??= "8"; process.env.DB_POOL ??= "8"; // this script measures the real path, not a background citizen
 import { computeDoor, loadGraph, createSession, getCandidates, pickCandidate, sessionStatus, sql } from '../packages/core/src/index';
 const db = sql();
 const [ev] = await db`select id, name, lat, lng from events where url like '%hackaistan%' and merged_into is null limit 1`;

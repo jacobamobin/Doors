@@ -7,8 +7,10 @@ import { world } from '@/world/instance';
 import { Avatar, SourceLink } from './Avatar';
 import { grabbable } from './drag';
 import { More } from '@/catalog/cards';
-import { CoverHero, PostsSection } from './Posts';
+import { CoverHero, PersonPosts, PostsSection } from './Posts';
 import { AttendeesSection } from './Attendees';
+import { LinkIcons, metaLine } from './PersonMeta';
+import { CardTabs, details, HackathonSection, richEnough, useDetails, type CardTab } from './Hackathon';
 
 /** rows per group before "+N more"; tighter when several groups share the card */
 const capFor = (groups: number) => (groups > 1 ? 4 : 6);
@@ -52,6 +54,12 @@ export function ConnectionCard() {
 
   const nkey = n ? n.kind + n.id : '';
   useEffect(() => setOpen(null), [nkey]);
+  // your hackathon rooms carry the same tabs as a city hackathon: details are fetched ahead, once the
+  // map is ready, so a room's card opens complete
+  const hackIds = useMemo(() => (g ? Object.values(g.events).filter((e) => e.kind === 'hackathon').map((e) => e.id) : []), [g]);
+  useEffect(() => { if (phase === 'ready') for (const id of hackIds) void details(id).catch(() => {}); }, [phase, hackIds]);
+  const det = useDetails(n?.kind === 'event' && hackIds.includes(n.id) ? n.id : null);
+  const rich = n?.kind === 'event' && richEnough(det);
   const data = useMemo(() => {
     if (!g || !ix || !n) return null;
     const conns = connectionsOf(g, n);
@@ -81,10 +89,10 @@ export function ConnectionCard() {
       return (
         <div className="who-hd" style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
           <Avatar name={p.name} photoUrl={p.photoUrl} size={52} refNode={n} kind={n.id === g.meId ? 'me' : data.known.has(n.id) ? 'known' : undefined} />
-          <div style={{ minWidth: 0 }}>
-            <div className="kicker">{n.id === g.meId ? 'You' : data.known.has(n.id) ? 'In your rooms' : p.publicRole ? p.publicRole : 'Via your network'}</div>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div className="kicker who-k"><span>{n.id === g.meId ? 'You' : data.known.has(n.id) ? 'In your rooms' : p.publicRole ? p.publicRole : 'Via your network'}</span><LinkIcons p={p} /></div>
             <div className="title">{p.name}</div>
-            <div className="sub">{p.headline}</div>
+            {metaLine(p) && <div className="sub one" title={metaLine(p)}>{metaLine(p)}</div>}
             {n.id !== g.meId && shared.length > 0 && (
               <div className="sub" style={{ color: 'var(--accent-ink)', marginTop: 2 }}>{shared.length} room{shared.length === 1 ? '' : 's'} together · last at {g.events[shared[0]]?.name}</div>
             )}
@@ -101,8 +109,6 @@ export function ConnectionCard() {
           <div className="title">{e.name}</div>
           <div className="sub">{e.placeId && g.places[e.placeId] ? g.places[e.placeId].name : ''}</div>
           <div style={{ marginTop: 8 }}><SourceLink url={e.url} /></div>
-          <AttendeesSection eventId={n.id} attendeeCount={(e as { attendeeCount?: number | null }).attendeeCount ?? null} />
-          <PostsSection eventId={n.id} count={(e as { postCount?: number }).postCount ?? 0} cover={e.coverUrl ?? null} />
         </div>
       );
     }
@@ -120,12 +126,8 @@ export function ConnectionCard() {
       </div>
     );
   })();
-  return (
-    <div className={`conn-card glass glass-strong card ${sel ? '' : 'off'} ${phase === 'ready' ? 'below' : 'below'}`} key={n.kind + n.id}>
-      <button className="x" aria-label="Close" onClick={() => select(null)}>
-        <svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
-      </button>
-      {sub}
+  const groupsView = (
+    <>
       {[...data.groups.entries()].map(([label, list], _i, all) => { const CAP = capFor(all.length); return (
         <div key={label}>
           <div className="sect">{label} · {list.length}</div>
@@ -134,6 +136,32 @@ export function ConnectionCard() {
         </div>
       ); })}
       {data.groups.size === 0 && <div className="sub" style={{ marginTop: 12 }}>No connections found yet.</div>}
+    </>
+  );
+  // a room's card keeps its head and actions in place; only the panel under its tabs scrolls
+  const ev = n.kind === 'event' ? g.events[n.id] : null;
+  const evAttendees = ev ? (ev as { attendeeCount?: number | null }).attendeeCount ?? null : null;
+  const evPosts = ev ? (ev as { postCount?: number }).postCount ?? 0 : 0;
+  const roomTabs: CardTab[] = ev
+    ? [
+        { key: 'overview', label: 'Overview', body: <>{groupsView}{!(evAttendees && evAttendees > 0) && <AttendeesSection eventId={n.id} attendeeCount={evAttendees} />}</> },
+        ...(evAttendees && evAttendees > 0 ? [{ key: 'people', label: 'People', n: evAttendees, body: <AttendeesSection eventId={n.id} attendeeCount={evAttendees} /> }] : []),
+        ...(evPosts > 0 ? [{ key: 'posts', label: 'Posts', n: evPosts, body: <PostsSection eventId={n.id} count={evPosts} cover={ev.coverUrl ?? null} filter /> }] : []),
+      ]
+    : [];
+  const shape = ev ? (rich || roomTabs.length > 1 ? 'hk-card' : 'flex-card') : '';
+  return (
+    <div className={`conn-card glass glass-strong card ${shape} ${sel ? '' : 'off'} ${phase === 'ready' ? 'below' : 'below'}`} key={n.kind + n.id}>
+      <button className="x" aria-label="Close" onClick={() => select(null)}>
+        <svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+      </button>
+      {sub}
+      {n.kind === 'person' && g.people[n.id] && <PersonPosts personId={n.id} />}
+      {ev && rich ? (
+        <HackathonSection e={{ id: n.id, attendeeCount: evAttendees, postCount: evPosts, coverUrl: ev.coverUrl ?? null }} lead={groupsView} />
+      ) : ev ? (
+        <CardTabs tabs={roomTabs} />
+      ) : groupsView}
     </div>
   );
 }

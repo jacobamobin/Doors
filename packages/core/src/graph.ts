@@ -334,7 +334,7 @@ export function sharedHistory(input: Graph, a: string, b: string): SharedHistory
     projects,
     lastSeen: dated ? { eventId: dated.eventId, name: dated.name, startsAt: dated.startsAt!, placeName: dated.placeName } : null,
     totalHours: Math.round(events.reduce((s, e) => s + (e.hours ?? 0), 0) * 10) / 10,
-    totalLabel: durationLabel(events.reduce((s, e) => s + (e.hours ?? 0), 0)),
+    totalLabel: null, // hours are not a reliable measure of time together; the card shows the event count
     mutual: [...na].filter((x) => nb.has(x) && x !== a && x !== b).sort(),
   };
 }

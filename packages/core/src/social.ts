@@ -217,7 +217,7 @@ export function parseTikTokOembed(j: OEmbed): EnrichResult {
 /** LinkedIn's public post page (no sign-in): the SocialMediaPosting JSON-LD plus the people the text links to. */
 export function parseLinkedInPost(html: string, url: string): EnrichResult {
   const $ = cheerio.load(html);
-  type LdPost = { articleBody?: string; datePublished?: string; author?: { name?: string; url?: string }; interactionStatistic?: { interactionType?: string; userInteractionCount?: number }[]; commentCount?: number };
+  type LdPost = { image?: { url?: string } | { url?: string }[]; articleBody?: string; datePublished?: string; author?: { name?: string; url?: string }; interactionStatistic?: { interactionType?: string; userInteractionCount?: number }[]; commentCount?: number };
   const found: LdPost[] = [];
   $('script[type="application/ld+json"]').each((_, el) => {
     try { const j = JSON.parse($(el).text()); if (j['@type'] === 'SocialMediaPosting' || j['@type'] === 'DiscussionForumPosting') found.push(j); } catch { /* not JSON */ }
@@ -233,7 +233,7 @@ export function parseLinkedInPost(html: string, url: string): EnrichResult {
   return {
     status: 'ok',
     data: { author, authorName: p.author?.name?.trim() || null, caption, postedAt: p.datePublished && Number.isFinite(Date.parse(p.datePublished)) ? new Date(p.datePublished).toISOString() : null,
-      likeCount: likes, commentCount: p.commentCount ?? null, thumbUrl: null,
+      likeCount: likes, commentCount: p.commentCount ?? null, thumbUrl: (Array.isArray(p.image) ? p.image[0]?.url : p.image?.url) ?? null,
       mentions: mentionsOf(author, caption, people.map((h) => ({ handle: h, kind: 'mention' as const }))), hashtags: extractHashtags(caption) },
   };
 }

@@ -43,7 +43,7 @@ export async function upsertCityEvent(l: LumaListing & { tags: string[]; kind: s
   const [r] = await db`insert into events (name, kind, url, starts_at, ends_at, lat, lng, place_id, city, tags, attendee_count, hosts, source, place_name, calendar_id, cover_url)
     values (${l.name}, ${l.kind}, ${l.url}, ${l.startsAt}, ${l.endsAt}, ${l.lat}, ${l.lng}, ${placeId}, true, ${l.tags}, ${l.attendeeCount}, ${db.json(hosts as never)}, ${l.source ?? 'luma'}, ${l.venueName}, ${l.calendarId}, ${l.coverUrl ?? null})
     on conflict (url) do update set
-      city = true, tags = excluded.tags, attendee_count = coalesce(excluded.attendee_count, events.attendee_count),
+      city = true, tags = excluded.tags, attendee_count = nullif(greatest(coalesce(excluded.attendee_count, 0), coalesce(events.attendee_count, 0)), 0),
       hosts = case when jsonb_array_length(excluded.hosts) > 0 then excluded.hosts else events.hosts end,
       source = coalesce(events.source, excluded.source), place_name = coalesce(excluded.place_name, events.place_name), calendar_id = coalesce(excluded.calendar_id, events.calendar_id), cover_url = coalesce(excluded.cover_url, events.cover_url),
       starts_at = coalesce(excluded.starts_at, events.starts_at), ends_at = coalesce(excluded.ends_at, events.ends_at),

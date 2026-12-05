@@ -1,6 +1,6 @@
 'use client';
 import { turnLocationOn } from './location';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
 import { isDemo, isFixture } from '@/state/api';
 import { startLoop } from '@/world/loop';
@@ -13,7 +13,7 @@ import { ConnectionCard } from './ConnectionCard';
 import { AnswerPanel } from './AnswerPanel';
 import { HereNow } from './HereNow';
 import { world } from '@/world/instance';
-import { useCity, type CityLayerFilter } from '@/state/city';
+import { layerCounts, useCity, type CityLayerFilter } from '@/state/city';
 import { CityCard } from './CityCard';
 import { Calendar } from './Calendar';
 import { Lightbox } from './Posts';
@@ -21,6 +21,8 @@ import { Lightbox } from './Posts';
 export function WorldCanvas() {
   const host = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState(false);
+  // bumped when the GPU device is lost: the world is rebuilt on a fresh canvas
+  const [gen, setGen] = useState(0);
   useEffect(() => {
     // each mount gets its own canvas and overlays: a WebGPU context must never be shared between
     // two renderers (StrictMode mounts twice, and the first world may finish loading last)
@@ -34,15 +36,15 @@ export function WorldCanvas() {
     let disposed = false;
     let api: { dispose(): void } | null = null;
     import('@/world/renderer')
-      .then(({ createWorld }) => createWorld({ host: h, canvas, labels, svg }))
+      .then(({ createWorld }) => createWorld({ host: h, canvas, labels, svg, onLost: () => { if (!disposed) setTimeout(() => setGen((g) => g + 1), 300); } }))
       .then((w) => { if (disposed) w.dispose(); else { api = w; w.activate(); } })
       .catch((e) => { if (!disposed) { console.error('world failed to start', e); setFailed(true); } });
     return () => {
       disposed = true;
-      api?.dispose();
+      try { api?.dispose(); } catch (e) { console.warn("map dispose", e); }
       canvas.remove(); svg.remove(); labels.remove();
     };
-  }, []);
+  }, [gen]);
   return (
     <div className="world" ref={host}>
       {failed && <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', color: 'var(--muted)' }}>This browser cannot draw the map.</div>}
@@ -123,6 +125,11 @@ function CityToggles() {
   const setFilter = useCity((s) => s.setFilter);
   // `?city=1` on arrival: fetch once the world is up
   useEffect(() => { if (on && (phase === 'ready' || phase === 'building')) void useCity.getState().load(); }, [on, phase]);
+  // the chips say how many each shows: everything is fetched once in the background for the counts
+  useEffect(() => { if (on && status === 'ready') void useCity.getState().loadAll(); }, [on, status]);
+  const events = useCity((s) => s.events);
+  const counts = useMemo(() => layerCounts(events), [events]);
+  const short = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n));
   return (
     <div className="city-tg">
       <button className={`tg ${on ? 'on' : ''}`} aria-pressed={on} onClick={() => setOn(!on)} title={on ? 'Hide Toronto events' : 'Show every Toronto tech event'}>
@@ -132,7 +139,7 @@ function CityToggles() {
       {on && (
         <div className="city-f" role="radiogroup" aria-label="Which events">
           {FILTERS.map(([f, label]) => (
-            <button key={f} role="radio" aria-checked={filter === f} className={filter === f ? 'on' : ''} onClick={() => setFilter(f)}>{label}</button>
+            <button key={f} role="radio" aria-checked={filter === f} className={filter === f ? 'on' : ''} onClick={() => setFilter(f)}>{label}{status === 'ready' && counts[f] > 0 ? <small>{short(counts[f])}</small> : null}</button>
           ))}
         </div>
       )}
@@ -142,6 +149,15 @@ function CityToggles() {
       </button>
     </div>
   );
+}
+
+/** The city map's data credit (OpenStreetMap's licence asks for it wherever the map shows). */
+function OsmCredit() {
+  const on = useCity((s) => s.on);
+  const view = useRooms((s) => s.view);
+  const phase = useRooms((s) => s.phase);
+  if (!on || view !== 'map' || phase !== 'ready') return null;
+  return <a className="osm-credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap contributors</a>;
 }
 
 /** Listens for a bridge saying yes on an intro page (any tab) and confirms the link. */
@@ -191,6 +207,7 @@ export function Rooms() {
         </div>
         <Calendar />
         <CityCard />
+        <OsmCredit />
         <AgentPanel />
         <SourcesPanel />
         <ConnectionCard />

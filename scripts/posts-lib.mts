@@ -38,14 +38,14 @@ export const qwen = new Semaphore(6);
 
 // ---------------------------------------------------------------- Firecrawl: counted against a hard cap, every search cached
 
-export const FIRECRAWL_CAP = Number(process.env.SOCIAL_FIRECRAWL_CAP ?? 15000);
+export const FIRECRAWL_CAP = Number(process.env.SOCIAL_FIRECRAWL_CAP ?? 30000);
 export async function creditsUsed(): Promise<number> {
   const [r] = await db`select coalesce(sum(credits), 0)::int as n from firecrawl_ledger`;
   return r.n as number;
 }
 export class BudgetSpent extends Error {}
-/** Shares of the cap agreed with the coordinator: ~8,000 for Instagram post scrapes, ~6,000 for search, the rest in reserve. */
-export const SEARCH_CAP = Number(process.env.SOCIAL_SEARCH_CAP ?? 6000);
+/** Shares of the cap agreed with the coordinator: 30,000 in all: ~12,000 for Instagram post scrapes, ~8,000 for search, ~6,000 for LinkedIn profiles, the rest in reserve. */
+export const SEARCH_CAP = Number(process.env.SOCIAL_SEARCH_CAP ?? 8000);
 async function spend(kind: string, ref: string, credits: number) {
   await db`insert into firecrawl_ledger (kind, ref, credits) values (${kind}, ${ref.slice(0, 300)}, ${credits})`;
 }
@@ -55,26 +55,28 @@ async function reserve(n: number) {
 
 export interface Hit { url: string; title: string; snippet: string }
 /** Firecrawl search, cached forever per query (the same query is never paid for twice). */
-export async function search(query: string, limit = 10): Promise<{ hits: Hit[]; cached: boolean }> {
-  const [c] = await db`select results from search_cache where query = ${query}`;
+export async function search(query: string, limit = 10, o: { tbs?: string; bucket?: string } = {}): Promise<{ hits: Hit[]; cached: boolean }> {
+  // A time-limited search (tbs, e.g. qdr:d for the past day) is cached per bucket, so a live refresh re-asks once per bucket.
+  const key = o.tbs || o.bucket ? `${query} |${o.tbs ?? ''}|${o.bucket ?? ''}` : query;
+  const [c] = await db`select results from search_cache where query = ${key}`;
   if (c) return { hits: c.results as Hit[], cached: true };
   const [u] = await db`select coalesce(sum(credits), 0)::int as n from firecrawl_ledger where kind = 'search'`;
   if ((u.n as number) + 2 > SEARCH_CAP) throw new BudgetSpent(`search share of ${SEARCH_CAP} credits reached`);
   await reserve(2);
   const res = await fetch('https://api.firecrawl.dev/v2/search', {
     method: 'POST', headers: { authorization: `Bearer ${process.env.FIRECRAWL_API_KEY}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ query, limit }), signal: AbortSignal.timeout(60_000),
+    body: JSON.stringify({ query, limit, ...(o.tbs ? { tbs: o.tbs } : {}) }), signal: AbortSignal.timeout(60_000),
   });
   if (!res.ok) throw new Error(`Firecrawl search HTTP ${res.status}`);
   const j = (await res.json()) as { creditsUsed?: number; data?: { web?: { url: string; title?: string; description?: string }[] } };
-  await spend('search', query, j.creditsUsed ?? 2);
+  await spend('search', key, j.creditsUsed ?? 2);
   const hits = (j.data?.web ?? []).map((r) => ({ url: r.url, title: r.title ?? '', snippet: r.description ?? '' }));
-  await db`insert into search_cache (query, results) values (${query}, ${db.json(hits as never)}) on conflict (query) do update set results = excluded.results, fetched_at = now()`;
+  await db`insert into search_cache (query, results) values (${key}, ${db.json(hits as never)}) on conflict (query) do update set results = excluded.results, fetched_at = now()`;
   return { hits, cached: false };
 }
 
 /** Instagram enrichment through the hosted scraper costs 10 credits a post, so it has its own share of the cap. */
-export const IG_SCRAPE_CAP = Number(process.env.SOCIAL_IG_SCRAPE_CAP ?? 8000);
+export const IG_SCRAPE_CAP = Number(process.env.SOCIAL_IG_SCRAPE_CAP ?? 12000);
 export async function igScrapeCredits(): Promise<number> {
   const [r] = await db`select coalesce(sum(credits), 0)::int as n from firecrawl_ledger where kind = 'scrape'`;
   return r.n as number;
@@ -253,13 +255,18 @@ let index: Index | null = null;
 export async function handleIndex(): Promise<Index> {
   if (index) return index;
   const people = await db<{ id: string; name: string; devpost: string | null; github: string | null; instagram: string | null; x: string | null }[]>`
-    select id, name, devpost, github, instagram, x from people where not hidden and (devpost is not null or github is not null or instagram is not null or x is not null)`;
-  const pages = await db<{ person_id: string; url: string; plat: string; h: string }[]>`
+    select id, name, devpost, github, instagram, x from people where not hidden and (devpost is not null or github is not null or instagram is not null or x is not null or linkedin is not null)`;
+  const pages: { person_id: string; url: string; plat: string; h: string }[] = await db<{ person_id: string; url: string; plat: string; h: string }[]>`
     with pg as (
       select p.id as person_id, s.url, s.html from people p join sources s on s.url in ('https://devpost.com/' || p.devpost, 'https://api.github.com/users/' || p.github, p.site)
       where not p.hidden and (p.devpost is not null or p.github is not null or p.site is not null))
     select person_id, url, m[1] as plat, m[2] as h from pg, regexp_matches(pg.html, '(instagram\\.com/|(?:twitter|x)\\.com/|tiktok\\.com/@|linkedin\\.com/in/|youtube\\.com/@|"twitter_username":\\s*")([A-Za-z0-9._-]{2,60})', 'g') m`;
   const linked = new Map<string, { platform: SocialPlatform; handle: string; source: string }[]>();
+  // Links people list on their own Devpost / GitHub pages (scripts/profiles-harvest.mts).
+  const pl = await db<{ person_id: string; platform: string; handle: string; source: string }[]>`
+    select l.person_id, l.platform, l.handle, l.source from person_links l join people p on p.id = l.person_id
+    where not p.hidden and l.handle is not null and l.platform in ('instagram', 'x', 'tiktok', 'linkedin', 'youtube')`;
+  for (const r of pl) pages.push({ person_id: r.person_id, url: `https://${r.source}`, plat: `${r.platform === 'x' ? 'x.com/' : r.platform === 'linkedin' ? 'linkedin.com/in/' : r.platform === 'tiktok' ? 'tiktok.com/@' : r.platform === 'youtube' ? 'youtube.com/@' : 'instagram.com/'}`, h: r.handle });
   const owners = new Map<string, Set<string>>();
   for (const r of pages) {
     const hits = handlesInPage(r.plat.startsWith('"twitter') ? `"twitter_username":"${r.h}"` : `https://${r.plat}${r.h}`);
@@ -345,12 +352,12 @@ export { isPostPresence };
 /** "Hack the Valley 11" -> "hackthevalley": the series name without edition numbers, years or roman numerals. */
 export function seriesKey(name: string): string {
   return name.toLowerCase().replace(/\(.*?\)/g, ' ').split(/[\s:|·–—-]+/)
-    .filter((w) => w && !/^(?:\d+(?:\.\d+)?|v\d+|'?\d{2}|20\d\d|[ivx]{1,5}|edition|annual|the\s*\d+(?:st|nd|rd|th))$/.test(w) && !/^\d+(?:st|nd|rd|th)$/.test(w))
+    .filter((w) => w && !/^(?:\d+(?:\.\d+)?|v\d+|'?\d{2}|20\d\d|[ivx]{1,5}|edition|annual|january|february|march|april|may|june|july|august|september|october|november|december|spring|summer|fall|winter|autumn)$/.test(w) && !/^\d+(?:st|nd|rd|th)$/.test(w))
     .join('').replace(/[^a-z0-9]/g, '');
 }
 /** "Hack the Valley 11" -> "Hack the Valley" for search queries. */
 export function seriesName(name: string): string {
-  return name.replace(/\(.*?\)/g, ' ').replace(/\b(?:20\d\d|\d+(?:\.\d+)?|v\d+|[IVX]{1,5})\b(?!\w)/g, ' ').replace(/[:|·–—-]+\s*$/g, '').replace(/\s+/g, ' ').trim();
+  return name.replace(/\(.*?\)/g, ' ').replace(/\s[-–—:|·]\s*(?:January|February|March|April|May|June|July|August|September|October|November|December)\b/gi, ' ').replace(/\b(?:20\d\d|\d+(?:\.\d+)?|v\d+|[IVX]{1,5}|Fall|Spring|Summer|Winter)\b(?!\w)/g, ' ').replace(/[:|·–—-]+\s*$/g, '').replace(/\s+/g, ' ').trim();
 }
 
 const PLATFORM_ACCOUNTS = new Set(['devpost', 'devposthacks', 'luma', 'lumahq', 'luma_hq', 'mlh', 'mlhacks', 'majorleaguehacking', 'instagram', 'twitter', 'x', 'tiktok', 'linkedin', 'youtube',
@@ -380,3 +387,78 @@ export async function accountsFromPages(eventUrl: string): Promise<{ platform: S
 }
 export const profileUrl = (platform: SocialPlatform, h: string) =>
   platform === 'instagram' ? `https://www.instagram.com/${h}/` : platform === 'x' ? `https://x.com/${h}` : platform === 'tiktok' ? `https://www.tiktok.com/@${h}` : platform === 'linkedin' ? `https://www.linkedin.com/company/${h}/` : `https://www.youtube.com/@${h}`;
+
+// ---------------------------------------------------------------- relevance: which edition of a series a post is about
+
+import { extract, z } from '../packages/core/src/index';
+export interface Edition { id: string; name: string; startsAt: string | null; hosts: string[] }
+export interface JudgeIn { i: number; platform: string; text: string; url: string; postedAt: string | null }
+/**
+ * Qwen picks the edition each post is about (index into `editions`), -2 for an earlier edition we do not list, or -1 for not about this
+ * series / too vague. The post's own time then has the last word: a post made more than 150 days before or 90 days after an edition
+ * starts is not about that edition.
+ */
+export async function judgeEditions(series: string, editions: Edition[], posts: JudgeIn[], handles: string[]): Promise<{ edition: number; verdict: 'keep' | 'earlier' | 'drop' }[]> {
+  const list = editions.map((e, k) => `[${k}] ${e.name} (starts ${e.startsAt?.slice(0, 10) ?? 'unknown'}${e.hosts.length ? `, hosts ${e.hosts.slice(0, 3).join(', ')}` : ''})`).join('\n');
+  const out = await qwen.run(() => extract(z.object({ results: z.array(z.object({ i: z.number(), edition: z.number() })) }),
+    `You check whether public social posts are about the event series "${series}". Its editions:\n${list}\nIts official accounts: ${handles.join(', ') || 'unknown'}.\n` +
+    `For each numbered post return the index of the edition it is about. Return -2 if it is clearly about this series but an earlier edition not listed. Return -1 if it is about something else (another event, a generic hackathon post, an unrelated topic) or too vague to tell. ` +
+    `A post counts when its text names the event (or its official account or hashtag) — the posting date tells you which edition. Return {"results":[{"i":number,"edition":number}]} with one entry per post.`,
+    posts.map((p) => `${p.i}. [${p.platform}] posted ${p.postedAt?.slice(0, 10) ?? 'date unknown'}: ${p.text.replace(/\s+/g, ' ').slice(0, 400)} (${p.url})`).join('\n')));
+  return posts.map((p) => {
+    let ed = out.results.find((r) => r.i === p.i)?.edition ?? -1;
+    if (ed === -1) return { edition: -1, verdict: 'drop' as const };
+    const t = p.postedAt ? Date.parse(p.postedAt) : NaN;
+    const fits = (k: number) => { const s = Date.parse(editions[k]?.startsAt ?? ''); return !Number.isFinite(t) || !Number.isFinite(s) || (t >= s - 150 * 86400_000 && t <= s + 90 * 86400_000); };
+    if (ed >= 0 && ed < editions.length && fits(ed)) return { edition: ed, verdict: 'keep' as const };
+    // The model's edition does not fit the post's date: take the edition whose window holds the date, if any.
+    const byTime = editions.map((_, k) => k).filter(fits).sort((a, b) => Math.abs(Date.parse(editions[a].startsAt ?? '') - t) - Math.abs(Date.parse(editions[b].startsAt ?? '') - t))[0];
+    if (byTime !== undefined && Number.isFinite(t)) return { edition: byTime, verdict: 'keep' as const };
+    ed = -2;
+    return { edition: ed, verdict: 'earlier' as const };
+  });
+}
+
+/** Editions of the series an event belongs to (events whose series key equals, starts or is started by its key). */
+export async function editionsOf(eventId: string): Promise<Edition[]> {
+  const [ev] = await db<{ name: string }[]>`select coalesce(w.name, e.name) as name from events e left join events w on w.id = e.merged_into where e.id = ${eventId}`;
+  if (!ev) return [];
+  const key = seriesKey(ev.name);
+  const rows = await db<{ id: string; name: string; starts_at: Date | null; hosts: { name: string }[] | null; city: boolean; url: string }[]>`
+    select id, name, starts_at, hosts, city, url from events where merged_into is null and kind = 'hackathon' and left(regexp_replace(lower(name), '[^a-z0-9]', '', 'g'), 6) = ${key.slice(0, 6)}`;
+  const byUrl = new Map<string, (typeof rows)[number]>();
+  for (const r of rows) {
+    const k2 = seriesKey(r.name);
+    if (!(k2 === key || (key.length >= 6 && k2.startsWith(key)) || (k2.length >= 6 && key.startsWith(k2)))) continue;
+    const u = r.url.replace(/\/$/, '').toLowerCase(), prev = byUrl.get(u);
+    if (!prev || (r.city && !prev.city) || r.id === eventId) byUrl.set(u, r);
+  }
+  return [...byUrl.values()].sort((a, b) => +(a.starts_at ?? 0) - +(b.starts_at ?? 0))
+    .map((r) => ({ id: r.id, name: r.name, startsAt: r.starts_at?.toISOString() ?? null, hosts: (r.hosts ?? []).map((h) => h.name) }));
+}
+
+/** Judges again, on the full caption, posts that discovery judged on a search snippet. */
+export async function rejudge(postIds: string[]): Promise<Record<string, number>> {
+  const tally: Record<string, number> = {};
+  if (!postIds.length) return tally;
+  const rows = await db<{ id: string; event_id: string; platform: string; url: string; caption_full: string; posted_at: Date | null; author_handle: string | null }[]>`
+    select id, event_id, platform, url, caption_full, posted_at, author_handle from event_posts
+    where id = any(${postIds}::uuid[]) and source like 'discover:%' and caption_full is not null`;
+  const groups = new Map<string, typeof rows>();
+  for (const r of rows) groups.set(r.event_id, [...(groups.get(r.event_id) ?? []), r]);
+  await Promise.all([...groups.entries()].map(async ([eventId, posts]) => {
+    const eds = await editionsOf(eventId);
+    if (!eds.length) return;
+    const accts = (await db<{ handle: string }[]>`select distinct handle from event_accounts where event_id = any(${eds.map((e) => e.id)}::uuid[])`).map((a) => `@${a.handle}`);
+    for (let k = 0; k < posts.length; k += 8) {
+      const b = posts.slice(k, k + 8);
+      const v = await judgeEditions(seriesName(eds[eds.length - 1].name), eds, b.map((p, i) => ({ i, platform: p.platform, url: p.url, postedAt: p.posted_at?.toISOString() ?? null, text: `${p.author_handle ? '@' + p.author_handle + ': ' : ''}${p.caption_full}` })), accts).catch(() => null);
+      if (!v) continue;
+      for (const [i, p] of b.entries()) {
+        tally[v[i].verdict] = (tally[v[i].verdict] ?? 0) + 1;
+        await db`update event_posts set verdict = ${v[i].verdict}, hidden = ${v[i].verdict !== 'keep'}, event_id = coalesce(${v[i].verdict === 'keep' ? eds[v[i].edition].id : null}::uuid, event_id) where id = ${p.id}`;
+      }
+    }
+  }));
+  return tally;
+}

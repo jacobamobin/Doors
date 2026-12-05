@@ -8,6 +8,7 @@ import { world } from '@/world/instance';
 import { Avatar, hostOf } from '@/ui/Avatar';
 import { grabbable } from '@/ui/drag';
 import { MessagePreview } from './MessagePreview';
+import { metaLine } from '@/ui/PersonMeta';
 import { More } from './cards';
 
 const P = (id: string): NodeRef => ({ kind: 'person', id });
@@ -36,7 +37,7 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
   }, [door, g]);
   // measured on the production build at 1440x900 after key 1 then key 2 (1 known + 3 one hop, the
   // team-up answer folded below): with one-line rows, two judges and "+N more" fit with no inner scroll
-  const CAP: Record<Tier, number> = { known: 3, oneHop: 3, outside: 2 };
+  const CAP: Record<Tier, number> = { known: 3, oneHop: 4, outside: 2 };
   const shown = useMemo(() => ({
     known: rows.known.slice(0, more === 'known' ? 40 : CAP.known),
     oneHop: rows.oneHop.slice(0, more === 'oneHop' ? 40 : CAP.oneHop),
@@ -87,7 +88,7 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
         <div className="dline">
           <Avatar name={p.name} photoUrl={p.photoUrl} size={34} refNode={P(r.personId)} kind={t === 'known' ? 'known' : t === 'outside' ? 'outside' : undefined} onClick={() => world()?.flyTo(P(r.personId))} />
           <div className="bd">
-            <div className="nm2"><span className="nmx" title={p.name}>{p.name}</span><small>{p.publicRole ?? p.headline?.split(' · ')[0]}</small></div>
+            <div className="nm2"><span className="nmx" title={p.name}>{p.name}</span><small title={metaLine(p)}>{p.publicRole ?? p.role ?? p.headline?.split(' · ')[0] ?? p.school ?? null}</small></div>
             <div className="evd">
               {via && <span className="route">{t === 'outside' ? 'best route' : 'via'} {via.name.split(' ')[0]}{introYes.includes(via.id) ? <span className="yes">Intro confirmed</span> : null}</span>}
               <span className="evt" title={ev?.text}>{ev?.text}</span>

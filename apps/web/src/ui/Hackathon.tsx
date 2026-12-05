@@ -4,10 +4,10 @@
  * builders, who signed up), Projects (winners first, paged) and Posts, from
  * GET /api/events/:id/details. Only the panel under the tabs scrolls; the card's head stays put.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useRooms } from '@/state/store';
-import { useCity, type CityEvent } from '@/state/city';
-import { world } from '@/world/instance';
+import { type CityEvent } from '@/state/city';
+import { openPerson } from './openPerson';
 import { AttendeesSection } from './Attendees';
 import { PostsSection } from './Posts';
 
@@ -25,6 +25,34 @@ export interface Project { id: string; name: string; tagline: string | null; url
 const PAGE = 40;
 const cache = new Map<string, Details>();
 
+const inflight = new Map<string, Promise<Details>>();
+/** First page of an event's details, fetched once and shared (rooms are prefetched when the map is ready). */
+export function details(id: string): Promise<Details> {
+  const hit = cache.get(id);
+  if (hit) return Promise.resolve(hit);
+  let p = inflight.get(id);
+  if (!p) {
+    p = fetchDetails(id).then((r) => { cache.set(id, r); return r; }).finally(() => inflight.delete(id));
+    inflight.set(id, p);
+  }
+  return p;
+}
+export const cachedDetails = (id: string) => cache.get(id) ?? null;
+/** Enough to fill the tabs: projects, winners or a real judging panel (one listed judge is not). */
+export const richEnough = (d: Details | null) => !!d && (d.stats.projects > 0 || d.winners.length > 0 || d.judges.length >= 3);
+/** An event's details, or null while they load or when there are none. */
+export function useDetails(id: string | null) {
+  const [d, setD] = useState<Details | null>(() => (id ? cache.get(id) ?? null : null));
+  useEffect(() => {
+    if (!id) { setD(null); return; }
+    setD(cache.get(id) ?? null);
+    let live = true;
+    details(id).then((r) => { if (live) setD(r); }).catch(() => {});
+    return () => { live = false; };
+  }, [id]);
+  return d;
+}
+
 async function fetchDetails(id: string, offset = 0): Promise<Details> {
   const res = await fetch(`/api/events/${encodeURIComponent(id)}/details?limit=${PAGE}&offset=${offset}`);
   if (!res.ok) throw new Error(`details ${res.status}`);
@@ -34,20 +62,6 @@ async function fetchDetails(id: string, offset = 0): Promise<Details> {
 /** Does this city event have a hackathon's details to show? */
 export function hasDetails(e: CityEvent) {
   return (e.projectCount ?? 0) > 0 || (e.judgeCount ?? 0) > 0;
-}
-
-/** A person from a hackathon: on the map if they are in your world, else ask about them. */
-function openPerson(p: { personId: string | null; name: string }) {
-  const s = useRooms.getState();
-  if (p.personId && s.graph?.people[p.personId]) {
-    const r = { kind: 'person' as const, id: p.personId };
-    useCity.getState().openEvent(null);
-    s.select(r);
-    world()?.flyTo(r);
-    return;
-  }
-  useCity.getState().openEvent(null);
-  s.ask(`Which hackathons has ${p.name} been to?`);
 }
 
 function PersonChip({ p, sub }: { p: { personId: string | null; name: string }; sub?: string | null }) {
@@ -61,7 +75,10 @@ function PersonChip({ p, sub }: { p: { personId: string | null; name: string }; 
 
 type Tab = 'overview' | 'people' | 'projects' | 'posts';
 
-export function HackathonSection({ e }: { e: CityEvent }) {
+/** What the tabs need to know about the event, from a city event or one of your rooms. */
+export interface HackathonRef { id: string; attendeeCount: number | null; postCount: number; coverUrl?: string | null; projectCount?: number }
+
+export function HackathonSection({ e, lead }: { e: HackathonRef | CityEvent; lead?: ReactNode }) {
   const [d, setD] = useState<Details | null>(() => cache.get(e.id) ?? null);
   const [err, setErr] = useState(false);
   const [tab, setTab] = useState<Tab>('overview');
@@ -73,7 +90,7 @@ export function HackathonSection({ e }: { e: CityEvent }) {
     setD(hit ?? null);
     if (hit) return;
     let live = true;
-    fetchDetails(e.id).then((r) => { cache.set(e.id, r); if (live) setD(r); }).catch(() => { if (live) setErr(true); });
+    details(e.id).then((r) => { if (live) setD(r); }).catch(() => { if (live) setErr(true); });
     return () => { live = false; };
   }, [e.id]);
 
@@ -118,6 +135,7 @@ export function HackathonSection({ e }: { e: CityEvent }) {
         {!d && !err && tab !== 'posts' && (
           <div className="hk-wait">{[70, 90, 55, 80].map((w, i) => <div key={i} className="skel" style={{ width: `${w}%` }} />)}</div>
         )}
+        {tab === 'overview' && lead}
         {d && tab === 'overview' && (
           <>
             <div className="hk-stats">
@@ -128,7 +146,7 @@ export function HackathonSection({ e }: { e: CityEvent }) {
             {d.winners.length > 0 && (
               <>
                 <div className="sect">Winners</div>
-                {d.winners.map((w) => (
+                {rankWinners(d.winners).map((w) => (
                   <button key={w.projectId + w.prize} className="hk-win" onClick={() => show(w.projectId)}>
                     <span className="hk-trophy" aria-hidden>★</span><b>{w.name}</b><small>{w.prize}</small>
                   </button>
@@ -171,21 +189,34 @@ export function HackathonSection({ e }: { e: CityEvent }) {
             {!d.projects.length && <div className="cal-empty">No projects listed yet.</div>}
           </>
         )}
-        {tab === 'posts' && (e.postCount > 0 ? <PostsSection eventId={e.id} count={e.postCount} cover={e.coverUrl ?? null} /> : <div className="cal-empty">No posts found for this hackathon yet.</div>)}
+        {tab === 'posts' && (e.postCount > 0 ? <PostsSection eventId={e.id} count={e.postCount} cover={e.coverUrl ?? null} filter /> : <div className="cal-empty">No posts found for this hackathon yet.</div>)}
       </div>
     </div>
   );
 }
 
+/** Overall / grand / first prizes first, then second, third, then the track prizes (order kept). */
+function prizeRank(prize: string) {
+  const p = prize.toLowerCase();
+  if (/\b(grand|overall|best overall|1st|first)\b|first place|winner\b/.test(p) && !/\b(2nd|second|3rd|third)\b/.test(p)) return /\b(grand|overall)\b/.test(p) ? 0 : 1;
+  if (/\b(2nd|second)\b|runner[- ]?up/.test(p)) return 2;
+  if (/\b(3rd|third)\b/.test(p)) return 3;
+  return 4;
+}
+export function rankWinners<T extends { prize: string }>(ws: T[]): T[] {
+  return ws.map((w, i) => ({ w, i, r: prizeRank(w.prize) })).sort((a, b) => a.r - b.r || a.i - b.i).map((x) => x.w);
+}
+
 function Sponsors({ list }: { list: Details['sponsors'] }) {
   const tiers = new Map<string, Details['sponsors']>();
-  for (const s of list) { const k = s.tier ?? 'Sponsors'; (tiers.get(k) ?? tiers.set(k, []).get(k)!).push(s); }
+  // sponsors with no tier go first, under no heading of their own
+  for (const s of list) { const k = s.tier ?? ''; (tiers.get(k) ?? tiers.set(k, []).get(k)!).push(s); }
   return (
     <>
       <div className="sect">Sponsors · {list.length}</div>
-      {[...tiers.entries()].map(([tier, ss]) => (
+      {[...tiers.entries()].sort((a, b) => Number(!!a[0]) - Number(!!b[0])).map(([tier, ss]) => (
         <div key={tier} className="hk-tier">
-          {tiers.size > 1 && <small>{tier}</small>}
+          {tiers.size > 1 && tier && <small>{tier}</small>}
           <div className="hk-tracks">{ss.map((s) => s.url ? <a key={s.name} className="tag" href={s.url} target="_blank" rel="noreferrer">{s.name}</a> : <span key={s.name} className="tag">{s.name}</span>)}</div>
         </div>
       ))}
@@ -209,6 +240,28 @@ function ProjectRow({ p, open, onToggle }: { p: Project; open: boolean; onToggle
           <a className="hchip" href={p.url} target="_blank" rel="noreferrer">Open on Devpost<span className="ext">↗</span></a>
         </div>
       )}
+    </div>
+  );
+}
+
+export interface CardTab { key: string; label: string; n?: number | null; body: ReactNode }
+/** A card's sections as tabs (one section needs no tab bar); the panel scrolls, the card does not. */
+export function CardTabs({ tabs }: { tabs: CardTab[] }) {
+  const [tab, setTab] = useState(tabs[0]?.key ?? '');
+  const cur = tabs.find((t) => t.key === tab) ?? tabs[0];
+  if (!cur) return null;
+  return (
+    <div className="hk">
+      {tabs.length > 1 && (
+        <div className="hk-tabs" role="tablist">
+          {tabs.map((t) => (
+            <button key={t.key} role="tab" aria-selected={t.key === cur.key} className={t.key === cur.key ? 'on' : ''} onClick={() => setTab(t.key)}>
+              {t.label}{t.n ? <small>{t.n.toLocaleString('en-CA')}</small> : null}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="hk-panel" role={tabs.length > 1 ? 'tabpanel' : undefined}>{cur.body}</div>
     </div>
   );
 }

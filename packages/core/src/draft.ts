@@ -118,7 +118,7 @@ function askLine(r: Roles, forBlurb: boolean): string {
   const { sf, rf, about, af, door, doorKind } = r;
   if (forBlurb) {
     if (door) return doorKind === 'place' ? `${sf} wants to learn about working at ${door}.` : `${sf} wants to hear how taking part in ${door} works.`;
-    return about ? `${sf} would like to meet ${af}.` : `${sf} would like to catch up with ${rf}.`;
+    return about ? `${sf} wants to meet ${af}.` : `${sf} would like to catch up with ${rf}.`;
   }
   if (about) return `could you introduce me to ${about.name}${door ? ` for ${door}` : ''}?`;
   if (door) return doorKind === 'place' ? `could you tell me what working at ${door} is like?` : `could you tell me about ${door}, or help me get in?`;
@@ -187,7 +187,7 @@ function template(a: DraftArgs, r: Roles): { subject: string | null; body: strin
   // The profile line already names the shared project: do not say it twice.
   if (!about && prof.length && facts.meTo.projects.some((t) => prof[0].includes(t))) own = facts.meTo.events.length ? `${sf} and ${rf} were both at ${facts.meTo.events.join(' and ')}` : '';
   const blurb = about
-    ? [...(prof.length ? prof : [`${a.me.name} would like to meet ${about.name}.`]), own ? `${own}.` : '', askLine(r, true)].filter(Boolean).join(' ')
+    ? [...prof, own ? `${own}.` : '', askLine(r, true)].filter(Boolean).join(' ')
     : [`${a.me.name} is reaching out to ${rf}.`, own ? `${own}.` : '', askLine(r, true)].filter(Boolean).join(' ');
   return { subject, body, blurb };
 }

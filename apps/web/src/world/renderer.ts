@@ -63,6 +63,8 @@ export interface WorldDom {
   canvas: HTMLCanvasElement;
   labels: HTMLElement;
   svg: SVGSVGElement;
+  /** the GPU device (or WebGL context) was lost: the map cannot draw again and must be rebuilt */
+  onLost?: () => void;
 }
 
 export async function createWorld(dom: WorldDom): Promise<WorldApi> {
@@ -74,6 +76,13 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   renderer.shadowMap.type = THREE.VSMShadowMap; // soft penumbrae; PCFSoft is gone in this three
   renderer.toneMapping = THREE.NoToneMapping;
   await renderer.init();
+  // a lost GPU device leaves a blank canvas under live DOM labels: hand it back so the map is rebuilt
+  let lost = false, disposing = false;
+  const onLost = (why: unknown) => { if (lost || disposing) return; lost = true; console.warn('map: graphics device lost, rebuilding', why); dom.onLost?.(); };
+  (renderer as unknown as { onDeviceLost: (i: unknown) => void }).onDeviceLost = onLost;
+  // three ignores a device loss it reads as "destroyed"; any loss we did not cause ourselves counts
+  (renderer.backend as unknown as { device?: { lost: Promise<{ message: string; reason: string }> } }).device?.lost.then((info) => onLost(info.message || info.reason));
+  canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); onLost('webgl context lost'); });
   const backend = (renderer.backend as unknown as { isWebGPUBackend?: boolean }).isWebGPUBackend ? 'webgpu' : 'webgl2';
 
   const scene = new THREE.Scene();
@@ -659,6 +668,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
 
   /* ---------- store wiring ---------- */
   const unsub = useRooms.subscribe((s: RoomsState, prev: RoomsState) => {
+    // the city view keeps the whole GTA in the free area as an answer's column comes and goes
+    if (cityView && !netOn && !!s.answers.length !== !!prev.answers.length) clock.after(0.05, () => { if (cityView) frameCity(); });
     if (s.graph !== prev.graph || s.revealVersion !== prev.revealVersion || s.selected !== prev.selected || s.timeCursor !== prev.timeCursor || s.highlight !== prev.highlight) layoutDirty = true;
     if (s.graph !== prev.graph || s.timeCursor !== prev.timeCursor || s.origin !== prev.origin) cityDirty = true;
     if (s.origin && s.origin !== prev.origin) {
@@ -739,8 +750,9 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     const safeW = Math.max(200, W - ins.l - ins.r), safeH = Math.max(200, H - ins.t - ins.b);
     const scx = ins.l + safeW / 2, scy = ins.t + safeH / 2;
     const PAD = 26; // half a portrait plus a little air
-    let d = cur.distance;
     const minD = o.minD ?? 420, maxD = o.maxD ?? 4600;
+    // a camera that went bad (NaN) starts again from the far end
+    let d = Number.isFinite(cur.distance) && cur.distance > 0 ? cur.distance : maxD;
     for (let it = 0; it < 14; it++) {
       CameraRig.position({ target, distance: d, tilt, heading }, scratch.position);
       scratch.lookAt(target);
@@ -889,6 +901,27 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     }
   }
   /** Hold the visible city: you, your rooms and every venue inside the city's reach. */
+  /** The ground the city view shows, as a lat/lng box with some margin (for per-viewport requests). */
+  const ray = new THREE.Raycaster();
+  const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  function viewBBox(): [number, number, number, number] {
+    const hits: THREE.Vector3[] = [];
+    const d = rig.current().distance;
+    for (const [x, y] of [[-1, 1], [1, 1], [-1, -1], [1, -1], [0, 0]]) {
+      ray.setFromCamera(new THREE.Vector2(x, y), camera);
+      const p = new THREE.Vector3();
+      // a corner above the horizon reaches out along its ray as far as the haze
+      if (!ray.ray.intersectPlane(groundPlane, p) || p.distanceTo(camera.position) > d * 4) p.copy(ray.ray.at(d * 4, new THREE.Vector3())).setY(0);
+      hits.push(p);
+    }
+    const lls = hits.map((p) => toLatLng(origin, { x: p.x, z: p.z }));
+    let w = Math.min(...lls.map((l) => l.lng)), e = Math.max(...lls.map((l) => l.lng)), s = Math.min(...lls.map((l) => l.lat)), n = Math.max(...lls.map((l) => l.lat));
+    const mx = (e - w) * 0.15, my = (n - s) * 0.15;
+    w -= mx; e += mx; s -= my; n += my;
+    return [w, s, e, n];
+  }
+  rig.onIdle(() => { if (cityView) useCity.getState().setViewport(viewBBox()); });
+
   function frameCity() {
     if (layoutDirty) relayout();
     if (cityDirty) syncCity();
@@ -896,9 +929,37 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     const pts = [[GTA.s + 0.09, GTA.w + 0.12], [GTA.s + 0.09, GTA.e - 0.12], [GTA.n - 0.24, GTA.w + 0.12], [GTA.n - 0.24, GTA.e - 0.12]]
       .map(([lat, lng]) => { const l = toLocal(origin, { lat, lng }); return new THREE.Vector3(l.x, 0, l.z); });
     // one eased move of about a second and a half, then the camera holds still until the user acts
-    // the free area: under the top bar, above the ask bar, beside whatever panel is open
-    const ins = insets();
-    fit(pts, { ...ins, t: 84, b: 140 }, { heading: 0, tilt: 0.16, minD: 1800, maxD: 280000, dur: 1.4 });
+    // the free area: under the top bar (with room for the northern pillars above Newmarket and
+    // Goodwood), above the ask bar, clear of the right-hand panels (an answer's column, or the
+    // sources panel at the top right) and of an open card on the left
+    const ins = insets(rooms().answers.length ? 448 : 0);
+    fit(pts, { ...ins, t: 150, b: 140, r: Math.max(ins.r, 120) }, { heading: 0, tilt: 0.16, minD: 1800, maxD: 300000, dur: 1.4 });
+  }
+
+  /**
+   * The city view never stays blank: if the camera went bad (NaN), or for a moment no venue of the
+   * visible city is on screen while there are some, frame the city again.
+   */
+  let blankFor = 0;
+  function healCity(dt: number) {
+    if (!cityView || netOn) { blankFor = 0; return; }
+    const p = camera.position, t = rig.controls.target;
+    if (![p.x, p.y, p.z, t.x, t.y, t.z].every(Number.isFinite)) {
+      console.warn('city view: camera lost, framing the city again');
+      rig.stop();
+      rig.set({ target: new THREE.Vector3(0, 0, 0), distance: 200000, tilt: 0.16, heading: 0 });
+      blankFor = 0;
+      frameCity();
+      return;
+    }
+    // nothing of the city on screen, and the camera is off the GTA or out of range (a user zoomed
+    // in on a quiet block is left alone)
+    const d = rig.current().distance;
+    const ll = toLatLng(origin, { x: t.x, z: t.z });
+    const off = ll.lat < GTA.s - 0.3 || ll.lat > GTA.n + 0.3 || ll.lng < GTA.w - 0.4 || ll.lng > GTA.e + 0.4 || d < 30 || d > 320000;
+    const lost = !rig.flying && useCity.getState().status === 'ready' && cityLayer.inside > 0 && cityLayer.onScreenInside === 0 && off;
+    blankFor = lost ? blankFor + dt : 0;
+    if (blankFor > 1.5) { blankFor = 0; frameCity(); }
   }
 
   function flyHome(dimmedToo = false, right = 0) {
@@ -1101,6 +1162,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   const list: PersonSprite[] = [];
   let hoverId: string | null = null;
   const unTick = clock.onTick((dt, now) => {
+    healCity(dt); // first: a lost camera must not stop the rest of the frame
     const ws = wantSpacing();
     if (!netOn && !rig.flying && Math.abs(ws - spacing) / spacing > 0.08) { spacing = ws; layoutDirty = true; }
     // while the world builds, and just after it lands untouched, keep every room in the free area
@@ -1316,7 +1378,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         c.m.label.style.opacity = String(Math.min(1, c.m.alpha) * c.m.lk);
       } else { c.m.label.style.opacity = '0'; c.m.lr = null; }
     }
-    gta.draw(project, rig.current().distance, chrome, placed, TOP);
+    { const d = rig.current().distance; gta.draw(project, d, chrome, placed, TOP, (d * fov()) / H); }
     cityLayer.draw(project, (d) => H / (fov() * Math.max(1, d)), chrome, placed, camera.position, TOP);
     if (tagFor) {
       const p = sprites.get(tagFor);
@@ -1333,7 +1395,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       startLoop();
       setWorld(api);
       const w = window as unknown as { __rooms?: Record<string, unknown> };
-      w.__rooms = { ...(w.__rooms ?? {}), world: api, backend, store: useRooms, camera: rig, cityLayer };
+      w.__rooms = { ...(w.__rooms ?? {}), world: api, backend, store: useRooms, camera: rig, cityLayer, renderer };
     },
     flyTo(n) {
       // a node and what it connects to, framed with you: never a blind close-up
@@ -1391,6 +1453,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       dragging = n;
     },
     dispose() {
+      disposing = true;
       unsub(); unsubCity(); unTick(); ro.disconnect();
       cityLayer.dispose();
       gta.dispose();

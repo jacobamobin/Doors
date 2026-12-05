@@ -85,8 +85,14 @@ export const dedupeKeyOf = (s: JobSpec) => `${s.kind}:${s.key}`;
 export type EnqueueOutcome = 'queued' | 'attached' | 'reused' | 'capped';
 
 /** `nested` is true for follow-ups handed on by deliver(): their parent stays open until they are queued, so they need no delivering marker of their own. */
+/** Sessions whose job budgets are already spent: later follow-ups are refused without a database round trip (counts only grow). */
+const spentByStore = new WeakMap<object, Map<string, { total?: boolean; deep?: boolean; hack?: boolean }>>();
+const spentOf = (store: object) => { let m = spentByStore.get(store); if (!m) spentByStore.set(store, (m = new Map())); return m; };
 export async function enqueue(store: JobStore, sessionId: string, spec: JobSpec, depth: number, now = Date.now(), nested = false): Promise<EnqueueOutcome> {
   if (depth > MAX_DEPTH) return 'capped';
+  const spent = spentOf(store);
+  const sp = spent.get(sessionId);
+  if (sp && (sp.total || (spec.kind === 'devpost_hackathon' ? sp.hack : depth >= 2 && sp.deep))) return 'capped';
   const dk = dedupeKeyOf(spec);
   const look = store.lookup ? await store.lookup(dk, sessionId) : null;
   let job = look ? look.job : await store.find(dk);
@@ -94,9 +100,10 @@ export async function enqueue(store: JobStore, sessionId: string, spec: JobSpec,
   if (job && (look ? look.inSession : await sessionsHas(store, job.id, sessionId))) {
     return job.status === 'done' || job.status === 'dead' ? 'reused' : 'attached';
   }
-  if ((look ? look.total : await store.countForSession(sessionId)) >= MAX_JOBS_PER_SESSION) return 'capped';
-  if (spec.kind === 'devpost_hackathon') { if (look?.hackathons != null && look.hackathons >= MAX_HACKATHON_JOBS_PER_SESSION) return 'capped'; }
-  else if (depth >= 2 && (look ? look.deep : await store.countAtDepth(sessionId, 2)) >= MAX_DEEP_JOBS_PER_SESSION) return 'capped';
+  const mark = (k: 'total' | 'deep' | 'hack') => { if (spent.size > 500) spent.clear(); spent.set(sessionId, { ...spent.get(sessionId), [k]: true }); return 'capped' as const; };
+  if ((look ? look.total : await store.countForSession(sessionId)) >= MAX_JOBS_PER_SESSION) return mark('total');
+  if (spec.kind === 'devpost_hackathon') { if (look?.hackathons != null && look.hackathons >= MAX_HACKATHON_JOBS_PER_SESSION) return mark('hack'); }
+  else if (depth >= 2 && (look ? look.deep : await store.countAtDepth(sessionId, 2)) >= MAX_DEEP_JOBS_PER_SESSION) return mark('deep');
 
   if (job?.status === 'dead' && now - (job.finishedAt ?? 0) < DEAD_RETRY_MS) return 'reused';
   let fresh = false;

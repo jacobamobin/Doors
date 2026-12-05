@@ -8,6 +8,8 @@ import { world } from '@/world/instance';
 import { Avatar, SourceLink } from '@/ui/Avatar';
 import { grabbable } from '@/ui/drag';
 import { MessagePreview } from './MessagePreview';
+import type { Draft } from './draft';
+import { LinkIcons, metaLine } from '@/ui/PersonMeta';
 
 const fmt = (iso: string | null, o: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', year: 'numeric' }) => (iso ? new Date(iso).toLocaleDateString('en-CA', o) : '');
 const P = (id: string): NodeRef => ({ kind: 'person', id });
@@ -151,7 +153,7 @@ export function PlaceCard({ placeId, onDoor }: { placeId: string; onDoor?: (mode
  * The hero answer for one person: why them, the real history you share (every fact linked to its
  * page), the people you both know, the way in if you have never met, and a drafted message.
  */
-export function IntroCard({ personId, why, history, path }: { personId: string; why?: string; history?: SharedHistory; path?: PathStep[] | null }) {
+export function IntroCard({ personId, why, history, path, draft: given }: { personId: string; why?: string; history?: SharedHistory; path?: PathStep[] | null; draft?: { toId: string; aboutId: string | null; target: NodeRef; mode: 'in' | 'hired' | 'hi'; draft: Draft } }) {
   const g = useRooms((s) => s.graph);
   const ix = useRooms((s) => s.index);
   const select = useRooms((s) => s.select);
@@ -166,16 +168,16 @@ export function IntroCard({ personId, why, history, path }: { personId: string; 
   const say = why ?? (h.projects[0] ? `You built ${h.projects[0].title} together.` : h.lastSeen ? `You were both at ${h.lastSeen.name}.` : bridge ? `${first(bridge.name)} can introduce you.` : undefined);
   const mutual = h.mutual.filter((id) => g.people[id]);
   return (
-    <div className="c-intro comp">
+    <div className={`c-intro comp ${draft ? 'drafting' : ''}`}>
       <div className="ih">
         <Avatar name={p.name} photoUrl={p.photoUrl} size={64} refNode={P(personId)} kind={known ? 'known' : undefined} onClick={() => { select(P(personId)); world()?.flyTo(P(personId)); }} />
         <div className="bd">
-          <div className="nm3" title={p.name}>{p.name}</div>
-          {(p.publicRole ?? p.headline) && <div className="rl" title={p.publicRole ?? p.headline ?? ''}>{p.publicRole ?? p.headline}</div>}
+          <div className="nm3" title={p.name}>{p.name}<LinkIcons p={p} max={4} /></div>
+          {metaLine(p) && <div className="rl" title={metaLine(p)}>{metaLine(p)}</div>}
         </div>
       </div>
-      {say && <div className="iwhy">{say}</div>}
-      {h.events.length > 0 && (
+      {say && !draft && <div className="iwhy">{say}</div>}
+      {!draft && h.events.length > 0 && (
         <div className="ifacts">
           {h.lastSeen && (
             <div className="ifact"><span>Last together</span><b>{h.lastSeen.name}</b>{fmt(h.lastSeen.startsAt, { month: 'short', year: 'numeric' }) && <em>{fmt(h.lastSeen.startsAt, { month: 'short', year: 'numeric' })}{h.lastSeen.placeName && h.lastSeen.placeName.length <= 22 && !/[&/@]|\b(and|at|x|corner of)\b|\b(st|ave|rd|blvd)\b.*\b(st|ave|rd|blvd)\b/i.test(h.lastSeen.placeName) ? ` · ${h.lastSeen.placeName}` : ''}</em>}</div>
@@ -197,12 +199,13 @@ export function IntroCard({ personId, why, history, path }: { personId: string; 
           <span>{mutual.length} {mutual.length === 1 ? 'person' : 'people'} you both know{mutual.length <= 2 ? `: ${mutual.map((id) => first(g.people[id].name)).join(' and ')}` : ''}</span>
         </div>
       )}
-      {!h.events.length && (steps && steps.length ? <div className="ipath"><div className="sect">The way in</div><PathView from={g.meId} to={personId} given={steps} /></div> : <div className="sub">No shared rooms yet.</div>)}
+      {!draft && !h.events.length && (steps && steps.length ? <div className="ipath"><div className="sect">The way in</div><PathView from={g.meId} to={personId} given={steps} /></div> : <div className="sub">No shared rooms yet.</div>)}
       <div className="acts" style={{ marginTop: 12 }}>
         <button className={`btn sm ${draft ? '' : 'accent'}`} onClick={() => setDraft(!draft)}>{draft ? 'Hide draft' : bridge ? `Ask ${first(bridge.name)} for an intro` : `Draft message to ${nm}`}</button>
         {(p.devpost || p.github) && <SourceLink url={p.devpost ? `https://devpost.com/${p.devpost}` : `https://github.com/${p.github}`} />}
       </div>
-      {draft && (bridge ? <MessagePreview toId={bridge.id} aboutId={personId} target={P(personId)} mode="in" /> : <MessagePreview toId={personId} aboutId={null} target={P(personId)} mode="hi" />)}
+      {/* the agent's own draft when it wrote one (for an intro: to the bridge, about the person) */}
+      {draft && (given ? <MessagePreview toId={given.toId} aboutId={given.aboutId} target={given.target} mode={given.mode} initial={given.draft} /> : bridge ? <MessagePreview toId={bridge.id} aboutId={personId} target={P(personId)} mode="in" /> : <MessagePreview toId={personId} aboutId={null} target={P(personId)} mode="hi" />)}
     </div>
   );
 }
@@ -240,8 +243,44 @@ export function Note({ text }: { text: string | null }) {
   return text ? <div className="note">{text}</div> : null;
 }
 
+/** The answer's words; a long one shows five lines and "Show more" (inside the card, never past it). */
 export function Lead({ text }: { text: string }) {
-  return <div className="lead">{text}</div>;
+  const [all, setAll] = useState(false);
+  const long = text.length > 320;
+  return (
+    <>
+      <div className={`lead ${long && !all ? 'clamp' : ''}`}>{text}</div>
+      {long && <button className="lnk lead-more" onClick={() => setAll(!all)}>{all ? 'Show less' : 'Show more'}</button>}
+    </>
+  );
+}
+
+interface ListItem { title: string; subtitle?: string | null; url?: string | null; nodes?: NodeRef[] }
+/** A compact list from the agent ("What did people build at X?"): one or two lines a row, eight shown. */
+export function ListBlock({ block }: { block: object }) {
+  const b = block as { title?: string; items?: ListItem[]; more?: number };
+  const [open, setOpen] = useState(false);
+  const items = (Array.isArray(b.items) ? b.items : []).filter((x) => x && typeof x.title === 'string');
+  if (!items.length) return null;
+  const CAP = 8;
+  const shown = open ? items : items.slice(0, CAP);
+  const rest = items.length - shown.length + (typeof b.more === 'number' && b.more > 0 ? b.more : 0);
+  return (
+    <div className="c-list comp">
+      {b.title && <div className="sect">{b.title}</div>}
+      {shown.map((it, i) => {
+        const go = () => { const n = it.nodes?.[0]; if (n) world()?.flyTo(n); };
+        const body = <><b title={it.title}>{it.title}</b>{it.subtitle && <small title={it.subtitle}>{it.subtitle}</small>}</>;
+        return it.url ? (
+          <a key={i} className="lrow" href={it.url} target="_blank" rel="noreferrer" onMouseEnter={go}>{body}<span className="ext">↗</span></a>
+        ) : (
+          <button key={i} className="lrow" onClick={go} disabled={!it.nodes?.length}>{body}</button>
+        );
+      })}
+      {(rest > 0 || open) && items.length > CAP && <button className="lnk lead-more" onClick={() => setOpen(!open)}>{open ? 'Show fewer' : `Show ${items.length - CAP} more`}</button>}
+      {!open && rest > 0 && items.length <= CAP && <div className="sub">and {rest.toLocaleString('en-CA')} more</div>}
+    </div>
+  );
 }
 
 export { nodeName };
