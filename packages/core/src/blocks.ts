@@ -16,6 +16,7 @@ export type Block =
   | { type: 'door'; door: DoorResponse } // same shape /api/door returns
   | { type: 'draft'; toId: string; aboutId: string | null; target: NodeRef | null; draft: { channel: Channel; subject: string | null; body: string; blurb: string } }
   | { type: 'cityEvents'; title: string; events: CityEvent[] } // Toronto tech events from the city layer (not in the graph)
+  | { type: 'list'; title: string; items: { title: string; subtitle: string | null; url: string | null; nodes?: NodeRef[] }[]; more?: number } // up to 8 items, `more` counts the rest
   | { type: 'posts'; eventId: string; eventName: string; posts: EventPost[] }
   | { type: 'flyTo'; ref: NodeRef }
   | { type: 'confirm'; action: 'add_event' | 'research'; label: string; payload: Record<string, unknown> };
