@@ -1,4 +1,4 @@
-import { answerAsk, type Handler, type JobKind } from '@rooms/core';
+import { answerAsk, runPersonAgents, type Handler, type JobKind } from '@rooms/core';
 import { devpostHackathon, devpostProfile, devpostProject } from './devpost';
 import { githubProfile } from './github';
 import { lumaEvent } from './luma';
@@ -23,6 +23,11 @@ export const handlers: Partial<Record<JobKind, Handler>> = {
   swarm_ask: async (payload) => {
     const r = await answerAsk(String(payload.askId ?? ''), (payload.sessionId as string | null) ?? null, String(payload.question ?? ''));
     return { nodes: [], next: [], summary: '', data: r };
+  },
+  // A person page opened on someone no agent has read: their agents for PERSON_SWARM_SECONDS (45 s), events into that session.
+  swarm_person: async (payload) => {
+    const st = await runPersonAgents((payload.sessionId as string | null) ?? null, String(payload.personId ?? ''));
+    return { nodes: [], next: [], summary: st ? `${st.tasks} agent tasks` : 'GPU not configured', data: st };
   },
   // Swarm and agent rows are written by the swarm itself; one only reaches the queue when the reaper reset a run that died mid-way.
   swarm_run: async () => ({ nodes: [], next: [], summary: '' }),

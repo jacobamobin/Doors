@@ -2,13 +2,13 @@ import { randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import { sql } from './sql';
 import type { Page } from './fetch';
-import { agentFetcher, runToolAgent, precheck, asTie, SpendGuard, LIVE_CAPS, type ToolStep, type Finding } from './toolagent';
+import { agentFetcher, runToolAgent, precheck, alreadyParsed, asTie, SpendGuard, LIVE_CAPS, type ToolStep, type Finding } from './toolagent';
 import { addEdge, upsertPerson } from './db';
 import { normName } from './candidates';
 import { normCompany, NOT_A_COMPANY, roleFromTitle } from './companies';
 import { gpuCall, GpuDown, RAN_ON, gpuModel, type Lane } from './gpu';
 import {
-  namedIn, cleanQuote, ANSWER_PROMPT, EXTRACTOR, READER_PROMPT, VERIFIER_PROMPT, answerSchema, handleOf, linksIn, pageText, quoteInPage, readerSchema, tieClaim, tieEvidence, TIE_IS_KNOWN, verifierSchema,
+  namedIn, cleanQuote, EVENT_DATA_SEP, scoutable, ANSWER_PROMPT, EXTRACTOR, READER_PROMPT, VERIFIER_PROMPT, answerSchema, handleOf, linksIn, pageText, quoteInPage, readerSchema, tieClaim, tieEvidence, TIE_IS_KNOWN, verifierSchema,
   type AgentRole, type StoredPage,
 } from './agentroles';
 import type { Task } from './frontier';
@@ -60,9 +60,14 @@ const putRun = (r: RunRow) => { runBuf.set(r.dedupe_key, r); schedule(); };
 const putEvent = (e: EventRow) => { evBuf.push(e); schedule(); };
 
 const hostOf = (u: string | null) => { try { return u ? new URL(u).host.replace(/^www\./, '') : null; } catch { return null; } };
+/** An event line: readable text, then the structured fields for the fleet view (see splitEventMessage). */
+const line = (text: string, data: Record<string, unknown>) => `${text.slice(0, 280)}${EVENT_DATA_SEP}${JSON.stringify(data)}`;
+export type FindingEvent = { claim: string; quote: string | null; source: string; verified: boolean | null; newPerson: boolean };
 
 export interface AgentCtx {
   runId: string | null; sessionId: string | null; slot: number | null; lane: Lane;
+  /** The slot whose finding put this task on the frontier (null for seeds). */
+  fromSlot?: number | null;
   /** Tool agents: the run's spend guard, its URL claims (one fetch per URL per run) and its deadline. */
   spend?: SpendGuard; claims?: Map<string, Promise<Page | null>>; deadline?: number;
 }
@@ -74,7 +79,7 @@ class Recorder {
   constructor(private ctx: AgentCtx, role: AgentRole, target: string, unique = false) {
     this.data = { role, slot: ctx.slot, runId: ctx.runId, model: null, ranOn: null, promptTokens: 0, completionTokens: 0, url: null, title: null, domain: null, recalled: true, found: {}, facts: [] };
     const id = randomUUID();
-    this.row = { id, kind: `agent_${role}`, dedupe_key: `agent_${role}:${unique ? id : target}`, payload: { role, target, slot: ctx.slot, runId: ctx.runId }, status: 'running',
+    this.row = { id, kind: `agent_${role}`, dedupe_key: `agent_${role}:${unique ? id : target}`, payload: { role, target, slot: ctx.slot, runId: ctx.runId, fromSlot: ctx.fromSlot ?? null }, status: 'running',
       locked_at: new Date().toISOString(), finished_at: null, result: null, error: null, session_id: ctx.sessionId };
     putRun(this.row);
   }
@@ -86,13 +91,27 @@ class Recorder {
   }
   tokens(p: number, c: number) { this.data.promptTokens += p; this.data.completionTokens += c; this.data.model = gpuModel(); this.data.ranOn = RAN_ON; }
   fact(f: Record<string, unknown>) { this.data.facts.push(f); }
-  /** One tool call: kept on the row (last 8, compact) and streamed as a running line for the session's lanes. */
-  step(st: ToolStep, goal: string) {
+  private base(): Record<string, unknown> {
+    return { slot: this.ctx.slot, role: this.data.role, runId: this.ctx.runId, fromSlot: this.ctx.fromSlot ?? null, gpu: null };
+  }
+  private toolFields(tool: string, arg: string) {
+    const url = /^https?:\/\//.test(arg) ? arg : null;
+    return { tool, query: tool === 'search_web' ? arg : null, url, domain: hostOf(url) };
+  }
+  /** A tool call starts: a running line, so the fleet view can show the call before it returns. */
+  stepStart(s: { callId: string; tool: string; arg: string }, goal: string) {
+    if (!this.ctx.sessionId) return;
+    putEvent({ session_id: this.ctx.sessionId, agent: this.row.kind, status: 'running', url: /^https?:\/\//.test(s.arg) ? s.arg : null,
+      message: line(`Lane ${this.ctx.slot ?? '-'}: ${s.tool} ${s.arg.slice(0, 90)}`, { ...this.base(), phase: 'start', callId: s.callId, goal: goal.slice(0, 160), ...this.toolFields(s.tool, s.arg) }) });
+  }
+  /** One tool call ended: kept on the row (last 8, compact) and streamed with its time, tokens and any finding. */
+  step(st: ToolStep, goal: string, finding?: FindingEvent) {
     const steps = [...((this.row.payload.steps as ToolStep[] | undefined) ?? []), st].slice(-8);
     this.row.payload = { ...this.row.payload, goal: goal.slice(0, 160), steps };
     putRun(this.row);
     if (this.ctx.sessionId) putEvent({ session_id: this.ctx.sessionId, agent: this.row.kind, status: 'running',
-      message: `Lane ${this.ctx.slot ?? '-'}: ${st.tool} ${st.arg.slice(0, 90)}${st.ok ? '' : ' (no)'}${st.note ? ` · ${st.note}` : ''}`.slice(0, 240),
+      message: line(`Lane ${this.ctx.slot ?? '-'}: ${st.tool} ${st.arg.slice(0, 90)}${st.ok ? '' : ' (no)'}${st.note ? ` · ${st.note}` : ''}`,
+        { ...this.base(), phase: 'end', callId: st.callId ?? null, ...this.toolFields(st.tool, st.arg), ms: st.ms, ok: st.ok, cached: st.cached ?? null, tokens: st.tokens ?? null, finding: finding ?? null }),
       url: /^https?:\/\//.test(st.arg) ? st.arg : null });
   }
   node(kind: 'person' | 'event', id: string) { if (!this.nodes.some((n) => n.id === id)) this.nodes.push({ kind, id }); }
@@ -101,7 +120,9 @@ class Recorder {
     Object.assign(this.row, { status: error ? 'dead' : 'done', finished_at: new Date().toISOString(), error: error?.slice(0, 300) ?? null,
       result: { nodes: this.nodes, next: [], summary: message ?? '', url: this.data.url ?? undefined, data: this.data } });
     putRun(this.row);
-    if (this.ctx.sessionId && message) putEvent({ session_id: this.ctx.sessionId, agent: this.row.kind, status: error ? 'failed' : 'done', message: message.slice(0, 300), url: this.data.url });
+    if (this.ctx.sessionId && message) putEvent({ session_id: this.ctx.sessionId, agent: this.row.kind, status: error ? 'failed' : 'done', url: this.data.url,
+      message: line(message, { ...this.base(), phase: 'final', final: message.slice(0, 300), recalled: this.data.recalled, url: this.data.url, domain: this.data.domain,
+        tokens: { in: this.data.promptTokens, out: this.data.completionTokens }, found, error: error?.slice(0, 120) ?? null }) });
   }
 }
 
@@ -131,7 +152,7 @@ export async function loadPage(url: string): Promise<(StoredPage & { recalled: b
 }
 
 /** The person and their own stored pages: Devpost profile, GitHub, and the pages that name them (project pages, events). */
-export async function personPages(personId: string, max = 8): Promise<{ name: string; devpost: string | null; github: string | null; pages: StoredPage[] } | null> {
+export async function personPages(personId: string, max = 8): Promise<{ name: string; devpost: string | null; github: string | null; site: string | null; pages: StoredPage[] } | null> {
   const db = sql();
   const [p] = await db`select name, devpost, github, site from people where id = ${personId} and not hidden`;
   if (!p) return null;
@@ -146,14 +167,14 @@ export async function personPages(personId: string, max = 8): Promise<{ name: st
   const order = new Map(all.map((u, i) => [u, i]));
   const pages = rows.filter((r) => (r.markdown ?? '').length > 100).sort((a, b) => (order.get(a.url) ?? 99) - (order.get(b.url) ?? 99)).slice(0, max)
     .map((r) => ({ url: r.url, title: r.title ?? '', markdown: (r.markdown ?? '').slice(0, 4000) }));
-  return { name: p.name as string, devpost: p.devpost as string | null, github: p.github as string | null, pages };
+  return { name: p.name as string, devpost: p.devpost as string | null, github: p.github as string | null, site: (p.site as string | null) ?? null, pages };
 }
 
 /**
  * A named person on a page resolves only two ways: their own profile link is on that page (Devpost or GitHub handle), or exactly one
  * person with that name is already tied to this page by an earlier edge. Never by name across the whole graph.
  */
-export async function resolveOnPage(name: string, profileUrl: string | null, page: StoredPage, pageRaw?: string): Promise<string | null> {
+export async function resolveOnPage(name: string, profileUrl: string | null, page: StoredPage, pageRaw?: string, meta?: { created?: boolean }): Promise<string | null> {
   const db = sql();
   const h = handleOf(profileUrl);
   const text = pageRaw ?? page.markdown;
@@ -163,6 +184,7 @@ export async function resolveOnPage(name: string, profileUrl: string | null, pag
       : await db`select id from people where lower(github) = ${h.github!.toLowerCase()} and not hidden limit 1`;
     if (hit) return hit.id as string;
     if (name.trim().length < 2) return null;
+    if (meta) meta.created = true;
     return (await upsertPerson({ name: name.trim(), ...h, confidence: 0.8 }, page.url)).id;
   }
   const rows = await db`select distinct p.id, p.name from edges e join people p on p.id in (e.src_id, e.dst_id)
@@ -171,12 +193,12 @@ export async function resolveOnPage(name: string, profileUrl: string | null, pag
   return same.length === 1 ? (same[0].id as string) : null;
 }
 
-async function verify(rec: Recorder, ctx: AgentCtx, claim: string, quote: string): Promise<boolean> {
+async function verify(rec: Recorder, ctx: AgentCtx, claim: string, quote: string, context?: string | null): Promise<boolean> {
   const v = new Recorder(ctx, 'verifier', rec.target, true);
   if (rec.data.url) v.page(rec.data.url, rec.data.title ?? '', true);
   v.fact({ claim, quote });
   try {
-    const r = await call(v, ctx, verifierSchema, VERIFIER_PROMPT, `Claim: ${claim}\nQuote: "${quote}"`, 30);
+    const r = await call(v, ctx, verifierSchema, VERIFIER_PROMPT, `${context ? `Context: ${context}\n` : ''}Claim: ${claim}\nQuote: "${quote.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').slice(0, 600)}"`, 30);
     v.finish({ supported: r.supported ? 1 : 0, rejected: r.supported ? 0 : 1 }, null);
     return r.supported;
   } catch (e) { v.finish({}, null, String(e)); if (e instanceof GpuDown) throw e; return false; }
@@ -217,6 +239,7 @@ export const personTasks = (personId: string, hop: number, ties = 0): Task[] =>
 
 /** Runs one task. Throws GpuDown when the endpoint is gone (the run then ends quietly). */
 export async function runTask(t: Task, ctx: AgentCtx): Promise<TaskOutcome> {
+  ctx = { ...ctx, fromSlot: t.fromSlot ?? null };
   const rec = new Recorder(ctx, t.role, t.target);
   const out: TaskOutcome = { followUps: [], found: {}, tokens: 0 };
   try {
@@ -255,7 +278,8 @@ const ROLE: Record<'reader' | 'profile' | 'scout' | 'relationship' | 'company' |
 
 // ---------------------------------------------------------------- tool-using agents
 
-async function goalFor(t: Task): Promise<{ goal: string; context: string; subject: string | null; eventId: string | null; eventName: string | null; ownUrls: Set<string> } | null> {
+type Goal = { goal: string; context: string; subject: string | null; subjectName?: string | null; eventId: string | null; eventName: string | null; ownUrls: Set<string>; hasLead: boolean };
+async function goalFor(t: Task): Promise<Goal | null> {
   const db = sql();
   if (t.personId) {
     const pp = await personPages(t.personId, 8);
@@ -264,15 +288,22 @@ async function goalFor(t: Task): Promise<{ goal: string; context: string; subjec
     const handles = [pp.devpost && `Devpost: https://devpost.com/${pp.devpost}`, pp.github && `GitHub: https://github.com/${pp.github}`].filter(Boolean).join('\n');
     const id = `person:${t.personId}`;
     // The person's own pages: their Devpost and GitHub profiles, their site, and the pages those link to (a portfolio, a personal site).
-    const own = pp.pages.filter((p) => handleOf(p.url) || /api\.github\.com\/users\//.test(p.url));
-    const ownUrls = new Set([...own.map((p) => p.url), ...own.flatMap((p) => linksIn(p.markdown)), ...(pp.github ? [`https://github.com/${pp.github}`] : [])].map((u) => u.replace(/\/$/, '').toLowerCase()));
-    if (t.role === 'company') return { ownUrls, goal: `Find where ${pp.name} works or has worked and where they studied, as stated on public pages about them.`, context: `Person id: ${id}\n${handles}\nStored pages:\n${pages}`, subject: t.personId, eventId: null, eventName: null };
-    return { ownUrls, goal: `Find what is public about ${pp.name}'s work (projects, skills) and who they built things with.`, context: `Person id: ${id}\n${handles}\nStored pages:\n${pages}`, subject: t.personId, eventId: null, eventName: null };
+    const site = pp.site ? pp.site.replace(/\/$/, '').toLowerCase() : null;
+    const own = pp.pages.filter((p) => handleOf(p.url) || /api\.github\.com\/users\//.test(p.url) || (site && p.url.replace(/\/$/, '').toLowerCase() === site));
+    const ownLinks = own.flatMap((p) => linksIn(p.markdown));
+    const ownUrls = new Set([...own.map((p) => p.url), ...ownLinks, ...(pp.github ? [`https://github.com/${pp.github}`] : []), ...(pp.site ? [pp.site] : [])].map((u) => u.replace(/\/$/, '').toLowerCase()));
+    // Free leads: links on their own pages (a personal site, a portfolio, a repo) that a direct fetch can read.
+    const stored = new Set(pp.pages.map((p) => p.url));
+    const leads = [...new Set([...(pp.site ? [pp.site] : []), ...ownLinks])].filter((u) => scoutable(u) && !stored.has(u)).slice(0, 12);
+    const ctxText = `Person id: ${id}\n${handles}\nStored pages (read_stored):\n${pages}${leads.length ? `\nLinks on their own pages (fetch_page, free):\n${leads.map((u) => `- ${u}`).join('\n')}` : ''}`;
+    const hasLead = pp.pages.length > 0 || leads.length > 0;
+    if (t.role === 'company') return { ownUrls, hasLead, subjectName: pp.name, goal: `Find where ${pp.name} works or has worked and where they studied, as stated on public pages about them.`, context: ctxText, subject: t.personId, eventId: null, eventName: null };
+    return { ownUrls, hasLead, subjectName: pp.name, goal: `Find what is public about ${pp.name}'s work (projects, skills) and who they built things with.`, context: ctxText, subject: t.personId, eventId: null, eventName: null };
   }
   const url = t.url ?? t.target;
   const [ev] = await db`select id, name from events where (url = ${url} or url = ${url.replace(/\/$/, '')} or url = ${url.replace(/\/?$/, '/')}) and merged_into is null limit 1`;
-  if (t.role === 'event' || ev) return { ownUrls: new Set(), goal: `Find who organises, judges, speaks at, mentors and sponsors ${ev?.name ?? 'the event'} (${url}).`, context: `Event page: ${url}${ev ? `\nEvent id: event:${ev.id}` : ''}`, subject: null, eventId: (ev?.id as string) ?? null, eventName: (ev?.name as string) ?? null };
-  return { ownUrls: new Set(), goal: `Read ${url} and save the ties between named people and the jobs or schools it states for them.`, context: `Page: ${url}`, subject: null, eventId: null, eventName: null };
+  if (t.role === 'event' || ev) return { ownUrls: new Set(), hasLead: true, goal: `Find who organises, judges, speaks at, mentors and sponsors ${ev?.name ?? 'the event'} (${url}).`, context: `Event page: ${url}${ev ? `\nEvent id: event:${ev.id}` : ''}`, subject: null, eventId: (ev?.id as string) ?? null, eventName: (ev?.name as string) ?? null };
+  return { ownUrls: new Set(), hasLead: true, goal: `Read ${url} and save the ties between named people and the jobs or schools it states for them.`, context: `Page: ${url}`, subject: null, eventId: null, eventName: null };
 }
 
 /** What read_stored returns: a person's handles and stored pages, or an event's page. Compact. */
@@ -289,23 +320,29 @@ async function readStored(id: string): Promise<string> {
 }
 
 /** Saves one finding after the code checks and the verifier; writes edges / company_people / sponsors only when verified. */
-async function saveFinding(f: Finding, page: StoredPage, g: { subject: string | null; eventId: string | null; eventName: string | null; ownUrls: Set<string> }, t: Task, ctx: AgentCtx, rec: Recorder, out: TaskOutcome): Promise<string> {
-  const why = precheck(f, page.markdown, g.ownUrls.has(page.url.replace(/\/$/, '').toLowerCase()));
+async function saveFinding(f: Finding, page: StoredPage, g: Goal, t: Task, ctx: AgentCtx, rec: Recorder, out: TaskOutcome, meta: { created?: boolean } = {}): Promise<string> {
+  const skip = alreadyParsed(f, page.url);
+  if (skip) return skip;
+  const ownPage = g.ownUrls.has(page.url.replace(/\/$/, '').toLowerCase());
+  // The verifier is told whose page or which event page the quote is from (an "I ..." bio line there is about that person).
+  const context = ownPage && g.subjectName ? `the quote is from ${g.subjectName}'s own profile page` : g.eventName ? `the quote is from the page of the event ${g.eventName}` : null;
+  const why = precheck(f, page.markdown, ownPage);
   if (why) { fact(rec, { kind: f.kind, claim: f, quote: f.quote, source: page.url, verified: false }); out.found.rejected = (out.found.rejected ?? 0) + 1; return `Rejected: ${why}.`; }
-  const who = async (name: string, url?: string | null) => (g.subject && t.personId && namedIn(name, (await personPages(t.personId, 1))?.name ?? '') ? g.subject : resolveOnPage(name, url ?? null, page));
+  const who = async (name: string, url?: string | null) => (g.subject && t.personId && namedIn(name, g.subjectName ?? '') ? g.subject : resolveOnPage(name, url ?? null, page, undefined, meta));
+  const from = { fromSlot: ctx.slot ?? undefined };
   const bump = (k: string) => { out.found[k] = (out.found[k] ?? 0) + 1; };
   switch (f.kind) {
     case 'tie': {
       const [a, b] = [await who(f.subject, f.subject_url), await who(f.object!, f.object_url)];
       if (!a || !b || a === b) { fact(rec, { kind: 'tie', claim: f, quote: f.quote, source: page.url }); return 'Kept as a note: one of the people has no profile link on that page or in the graph, so no tie was added.'; }
       const type = asTie(f.relation);
-      const ok = await verify(rec, ctx, tieClaim(f.subject, f.object!, type, f.org ?? null), f.quote);
+      const ok = await verify(rec, ctx, tieClaim(f.subject, f.object!, type, f.org ?? null), f.quote, context);
       const write = ok && TIE_IS_KNOWN[type];
       if (write) await addEdge({ src: { kind: 'person', id: a }, dst: { kind: 'person', id: b }, kind: 'teammate', evidence: tieEvidence(type, f.org ?? null, f.quote), sourceUrl: page.url, confidence: 0.7 });
       fact(rec, { kind: 'tie', subject: a, object: b, claim: { type, org: f.org ?? null, a: f.subject, b: f.object }, quote: f.quote, source: page.url, verified: ok, written: write });
       if (!ok) { bump('rejected'); return 'Rejected by the verifier.'; }
       bump('ties'); rec.node('person', a); rec.node('person', b);
-      out.followUps.push(...personTasks(a, t.hop + 1, 1), ...personTasks(b, t.hop + 1, 1));
+      out.followUps.push(...personTasks(a, t.hop + 1, 1).map((x) => ({ ...x, ...from })), ...personTasks(b, t.hop + 1, 1).map((x) => ({ ...x, ...from })));
       return 'Saved: verified tie.';
     }
     case 'role': case 'school': {
@@ -313,7 +350,7 @@ async function saveFinding(f: Finding, page: StoredPage, g: { subject: string | 
       const org = f.org ?? f.object;
       if (!p || !org || NOT_A_COMPANY.test(org.trim())) return 'Kept nothing: the person or the organisation is not clear.';
       const claim = f.kind === 'role' ? `${f.subject} ${f.relation ? `is or was ${f.relation} at` : 'works or worked at'} ${org}` : `${f.subject} studies or studied at ${org}`;
-      const ok = await verify(rec, ctx, claim, f.quote);
+      const ok = await verify(rec, ctx, claim, f.quote, context);
       let companyId: string | null = null;
       if (ok && f.kind === 'role') {
         companyId = await companyFor(org, page.url);
@@ -331,24 +368,24 @@ async function saveFinding(f: Finding, page: StoredPage, g: { subject: string | 
       if (!g.eventId) return 'Kept nothing: no event in this task.';
       const role = f.kind === 'sponsor' ? 'sponsor' : String(f.relation ?? '').toLowerCase();
       if (role === 'sponsor') {
-        const ok = await verify(rec, ctx, `${f.subject} sponsors ${g.eventName}`, f.quote);
+        const ok = await verify(rec, ctx, `${f.subject} sponsors ${g.eventName}`, f.quote, context);
         const cid = ok ? await companyFor(f.subject, page.url) : null;
         if (cid) await sql()`insert into company_sponsors (company_id, event_id) values (${cid}, ${g.eventId}) on conflict do nothing`;
         fact(rec, { kind: 'sponsor', subject: cid, object: g.eventId, claim: { name: f.subject }, quote: f.quote, source: page.url, verified: ok, written: !!cid });
         if (!ok) { bump('rejected'); return 'Rejected by the verifier.'; }
         bump('sponsors'); return 'Saved: verified sponsor.';
       }
-      const p = await resolveOnPage(f.subject, f.subject_url ?? null, page);
+      const p = await resolveOnPage(f.subject, f.subject_url ?? null, page, undefined, meta);
       if (!p) return 'Kept nothing: that person has no profile link on the page and is not in the graph for it.';
       const r = /organi[sz]/.test(role) ? 'organiser' : /judge/.test(role) ? 'judge' : /speak/.test(role) ? 'speaker' : 'mentor';
-      const ok = await verify(rec, ctx, `${f.subject} is a ${r} of ${g.eventName}`, f.quote);
+      const ok = await verify(rec, ctx, `${f.subject} is a ${r} of ${g.eventName}`, f.quote, context);
       if (ok) {
         if (r === 'organiser') await addEdge({ src: { kind: 'person', id: p }, dst: { kind: 'event', id: g.eventId }, kind: 'hosted', evidence: `Organised ${g.eventName} (read by an agent): "${cleanQuote(f.quote)}"`, sourceUrl: page.url, confidence: 0.75 });
         else await addEdge({ src: { kind: 'person', id: p }, dst: { kind: 'event', id: g.eventId }, kind: 'role_at', evidence: `${r[0].toUpperCase()}${r.slice(1)} at ${g.eventName} (read by an agent): "${cleanQuote(f.quote)}"`, sourceUrl: page.url, confidence: 0.75 });
       }
       fact(rec, { kind: 'event_person', subject: p, object: g.eventId, claim: { role: r, name: f.subject }, quote: f.quote, source: page.url, verified: ok, written: ok });
       if (!ok) { bump('rejected'); return 'Rejected by the verifier.'; }
-      bump('people'); rec.node('person', p); out.followUps.push(...personTasks(p, t.hop + 1));
+      bump('people'); rec.node('person', p); out.followUps.push(...personTasks(p, t.hop + 1).map((x) => ({ ...x, ...from })));
       return 'Saved: verified event role.';
     }
     default: {
@@ -360,19 +397,44 @@ async function saveFinding(f: Finding, page: StoredPage, g: { subject: string | 
   }
 }
 
+/** A finding as one readable claim line (for the fleet view). */
+function findingClaim(f: Finding): string {
+  const rel = f.relation ? ` (${f.relation})` : '';
+  switch (f.kind) {
+    case 'tie': return `${f.subject} and ${f.object ?? '?'}: ${String(f.relation ?? 'tie').replace(/_/g, ' ')}${f.org ? ` at ${f.org}` : ''}`;
+    case 'role': return `${f.subject} works or worked at ${f.org ?? f.object ?? '?'}${rel}`;
+    case 'school': return `${f.subject} studies or studied at ${f.org ?? f.object ?? '?'}`;
+    case 'event_role': return `${f.subject} is ${f.relation ?? 'a role holder'} at the event`;
+    case 'sponsor': return `${f.subject} sponsors the event`;
+    default: return `${f.subject}${rel}`;
+  }
+}
+
 async function toolRole(t: Task, ctx: AgentCtx, rec: Recorder, out: TaskOutcome): Promise<string | null> {
+  let lastFinding: FindingEvent | undefined;
   const g = await goalFor(t);
   if (!g) { out.found = {}; return null; }
   // A page task names its page now; a person task shows the last page it read (set by each successful read below).
   if (t.url) rec.page(t.url, g.goal.slice(0, 120), true); else rec.data.title = g.goal.slice(0, 120);
   const env = {
     lane: ctx.lane, spend: ctx.spend ?? new SpendGuard(LIVE_CAPS), claims: ctx.claims ?? new Map(), deadline: ctx.deadline ?? Date.now() + 60_000,
+    hasLead: g.hasLead,
+    stepStart: (s: { callId: string; tool: string; arg: string }) => rec.stepStart(s, g.goal),
     step: (st: ToolStep) => {
       if (st.ok && /^https?:\/\//.test(st.arg) && (st.tool === 'fetch_page' || st.tool === 'read_stored')) rec.page(st.arg, rec.data.title ?? '', st.tool === 'read_stored');
-      rec.step(st, g.goal); out.found.toolCalls = (out.found.toolCalls ?? 0) + 1;
+      const finding = st.tool === 'save_finding' ? lastFinding : undefined;
+      lastFinding = undefined;
+      rec.step(st, g.goal, finding); out.found.toolCalls = (out.found.toolCalls ?? 0) + 1;
     },
     tokens: (p: number, c: number) => rec.tokens(p, c),
-    save: (f: Finding, page: StoredPage) => saveFinding(f, page, g, t, ctx, rec, out),
+    save: async (f: Finding, page: StoredPage) => {
+      const before = rec.data.facts.length, meta: { created?: boolean } = {};
+      const verdict = await saveFinding(f, page, g, t, ctx, rec, out, meta);
+      const kept = rec.data.facts[before] as { claim?: unknown; verified?: boolean | null } | undefined;
+      lastFinding = { claim: findingClaim(f), quote: f.quote ? cleanQuote(f.quote) : null, source: page.url,
+        verified: kept ? (kept.verified ?? null) : verdict.startsWith('Saved') ? true : verdict.startsWith('Rejected') ? false : null, newPerson: !!meta.created };
+      return verdict;
+    },
     readStored,
   };
   const r = await runToolAgent(g.goal, g.context, env);
@@ -391,6 +453,9 @@ export async function answerOverPages(question: string, pages: StoredPage[], ctx
   const results = await Promise.all(pages.map(async (p, i) => {
     const rec = new Recorder({ ...ctx, slot: i + 1 }, 'answer', p.url, true);
     rec.page(p.url, p.title, true);
+    rec.data.title = p.title.slice(0, 200);
+    const callId = `${rec.row.id.slice(0, 8)}-0`, t0 = Date.now();
+    rec.stepStart({ callId, tool: 'read_stored', arg: p.url }, question);
     try {
       const left = deadline - Date.now();
       if (left < 300) throw new Error('time box');
@@ -400,9 +465,11 @@ export async function answerOverPages(question: string, pages: StoredPage[], ctx
       ]);
       tokens += rec.tokensUsed;
       const ok = r.found && !!r.answer && quoteInPage(r.quote, p.markdown);
-      rec.finish({ found: ok ? 1 : 0 }, null);
+      rec.step({ tool: 'read_stored', arg: p.url, ms: Date.now() - t0, bytes: p.markdown.length, ok, callId, tokens: { in: rec.data.promptTokens, out: rec.data.completionTokens } }, question,
+        ok ? { claim: r.answer!, quote: cleanQuote(r.quote!), source: p.url, verified: null, newPerson: false } : undefined);
+      rec.finish({ found: ok ? 1 : 0 }, `Answer agent (lane ${i + 1}): ${ok ? `found an answer on ${titleOf(p)}` : `nothing on ${titleOf(p)}`}`);
       return ok ? { answer: r.answer!, quote: r.quote!, url: p.url, title: p.title } : null;
-    } catch (e) { rec.finish({}, null, String((e as Error)?.message ?? e)); return null; }
+    } catch (e) { rec.finish({}, `Answer agent (lane ${i + 1}): no answer in time from ${titleOf(p)}`, String((e as Error)?.message ?? e)); return null; }
   }));
   await flushAgentWrites();
   return { findings: results.filter((x): x is SwarmFinding => !!x), agents: pages.length, tokens };

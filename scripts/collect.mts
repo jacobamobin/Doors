@@ -1,10 +1,10 @@
 // Overnight collector: the same TELUS GPU agents as the live swarm, at a polite width (BATCH_WIDTH, default 48), until stopped.
 // Order: HackAI people (a), Jacob's collaborators (b), their collaborators (c), then the rest of the stored corpus. Resumable:
 // whatever an agent already finished (a done agent_<role>:<target> row) is skipped. Yields fully to any live run.
-// Stops at COLLECT_MAX_DB_GB (6) of database or a spend cap: COLLECT_EXA_USD 10, COLLECT_FIRECRAWL_CREDITS 20000 (key-wide balance).
-// Run from rooms/: tsx --env-file=.env scripts/collect.mts      (SWARM_OFF=1 stops it at the next check)
+// Stops at COLLECT_MAX_DB_GB (6) of database or a spend cap: COLLECT_EXA_USD 10, COLLECT_FIRECRAWL_CREDITS 20000 (key-wide balance), paced to last
+// until COLLECT_UNTIL (next 09:00 Toronto) at most COLLECT_MAX_PER_MIN (30) credits a minute. Run from rooms/: tsx --env-file=.env scripts/collect.mts
 import { randomUUID } from 'node:crypto';
-import { BATCH_WIDTH, SpendGuard, agentTotals, gpu, gpuConfigured, gpuStats, runBatch, seedA, seedB, seedC, sql } from '../packages/core/src/index';
+import { BATCH_WIDTH, CreditPacer, SpendGuard, agentTotals, gpu, gpuConfigured, gpuStats, runBatch, seedA, seedB, seedC, sql } from '../packages/core/src/index';
 
 const realFetch = globalThis.fetch;
 let openrouter = 0;
@@ -14,7 +14,17 @@ globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters
 }) as typeof fetch;
 
 const MAX_DB = Number(process.env.COLLECT_MAX_DB_GB ?? 6) * 1024 ** 3;
-const night = new SpendGuard({ searches: Number(process.env.COLLECT_SEARCHES ?? 2000), scrapes: Number(process.env.COLLECT_FIRECRAWL ?? 14_000), exaUsd: Number(process.env.COLLECT_EXA_USD ?? 10) });
+/** The next 09:00 in Toronto (or COLLECT_UNTIL). */
+function nextNineToronto(now = new Date()): number {
+  if (process.env.COLLECT_UNTIL) return Date.parse(process.env.COLLECT_UNTIL);
+  const [h, m] = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(now).split(':').map(Number);
+  const mins = (9 * 60 - (h * 60 + m) + 1440) % 1440 || 1440;
+  return now.getTime() + mins * 60_000 - now.getSeconds() * 1000;
+}
+const UNTIL = nextNineToronto();
+const FC_CREDITS = Number(process.env.COLLECT_FIRECRAWL_CREDITS ?? 20_000);
+const pacer = new CreditPacer({ credits: FC_CREDITS, until: UNTIL, maxPerMin: Number(process.env.COLLECT_MAX_PER_MIN ?? 30), burst: 20 });
+const night = new SpendGuard({ searches: Number(process.env.COLLECT_SEARCHES ?? 2000), scrapes: Number(process.env.COLLECT_FIRECRAWL ?? 14_000), exaUsd: Number(process.env.COLLECT_EXA_USD ?? 10) }, undefined, pacer);
 const JACOB_SESSION = '8287b9d6-1696-4562-867c-b666930b5b7e';
 const log = (...a: unknown[]) => console.log(new Date().toISOString().slice(0, 19), ...a);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -34,7 +44,10 @@ async function fcRemaining(): Promise<number | null> {
   } catch { return null; }
 }
 const fcStart = await fcRemaining();
-const FC_CREDITS = Number(process.env.COLLECT_FIRECRAWL_CREDITS ?? 20_000);
+const t0 = Date.now();
+// The pacer counts what every process on the key spent (the worker and the prewarm too), so the collector slows down when they spend.
+let keyUsed = 0;
+setInterval(async () => { const fc = await fcRemaining(); if (fcStart != null && fc != null) { keyUsed = fcStart - fc; pacer.sync(keyUsed); } }, 60_000);
 const gb = (b: number | null) => (b == null ? '?' : `${(b / 1024 ** 3).toFixed(2)} GB`);
 async function check(): Promise<string | null> {
   if (process.env.SWARM_OFF === '1') return 'SWARM_OFF=1';
@@ -50,7 +63,7 @@ async function check(): Promise<string | null> {
 async function status() {
   try {
     const t = await agentTotals();
-    log(`status: ${t.agentRuns} agent runs (${Object.entries(t.byRole).map(([k, v]) => `${k} ${v}`).join(', ')}), ${t.pagesRead} pages, ${t.tiesAdded} verified ties, ${t.rolesAdded} roles, ${t.eventRolesAdded} event roles, ${t.sponsorsAdded} sponsors, verifier rejected ${t.verifierRejected}/${t.verifierChecked}, ${t.tokensOnTelus} tokens on TELUS | this process: ${gpuStats.calls} calls, ${gpuStats.busy} busy, searches ${night.searches}, scrapes ${night.scrapes}, Firecrawl credits used ${fcStart != null ? fcStart - ((await fcRemaining()) ?? fcStart) : '?'} (key-wide), Exa $${night.exaUsd.toFixed(2)} | slots ${gpu.inflight}/${gpu.width} | DB ${gb(await dbBytes())} (started ${gb(startBytes)}) | OpenRouter ${openrouter}`);
+    log(`status: ${t.agentRuns} agent runs (${Object.entries(t.byRole).map(([k, v]) => `${k} ${v}`).join(', ')}), ${t.pagesRead} pages, ${t.tiesAdded} verified ties, ${t.rolesAdded} roles, ${t.eventRolesAdded} event roles, ${t.sponsorsAdded} sponsors, verifier rejected ${t.verifierRejected}/${t.verifierChecked}, ${t.tokensOnTelus} tokens on TELUS | this process: ${gpuStats.calls} calls, ${gpuStats.busy} busy, searches ${night.searches} paid / ${night.cachedSearches} from cache / ${night.heldSearches} held, scrapes ${night.scrapes}, Firecrawl ${pacer.used} credits used key-wide (${(keyUsed / Math.max(1, (Date.now() - t0) / 60_000)).toFixed(1)}/min, pace now ${pacer.rate().toFixed(1)}/min to last until ${new Date(UNTIL).toISOString().slice(11, 16)}Z), Exa $${night.exaUsd.toFixed(2)} | slots ${gpu.inflight}/${Math.min(BATCH_WIDTH, gpu.width)} | DB ${gb(await dbBytes())} (started ${gb(startBytes)}) | OpenRouter ${openrouter}`);
   } catch (e) { log('status failed', String(e).slice(0, 120)); }
 }
 
@@ -63,7 +76,7 @@ setInterval(async () => {
     if (live !== liveSeen) { gpu.live(live ? 1 : -1); liveSeen = live; log(live ? 'live run: collector paused' : 'live run over: collector resumes'); }
   } catch { /* keep the last state */ }
 }, 1000);
-setInterval(() => { if (gpu.inflight) log(`gpu slots in use ${gpu.inflight}/${gpu.width}${gpu.clampedFor ? ` (clamped: ${gpu.clampedFor})` : ''}`); }, 10_000);
+setInterval(() => { if (gpu.inflight) log(`gpu slots in use ${gpu.inflight}/${Math.min(BATCH_WIDTH, gpu.width)}${gpu.clampedFor ? ` (clamped: ${gpu.clampedFor})` : ''}`); }, 10_000);
 setInterval(status, 180_000);
 setInterval(async () => { stop ??= await check(); }, 30_000);
 
@@ -73,7 +86,7 @@ const ab = new Set(a.map((s) => s.id));
 const b = await seedB(JACOB_SESSION, ab);
 for (const s of b) ab.add(s.id);
 const c = await seedC([...ab], ab, 1500);
-log(`seeds: a=${a.length}, b=${b.length}, c=${c.length}; width ${BATCH_WIDTH}; stops at ${gb(MAX_DB)} or the spend caps; DB now ${gb(startBytes)}`);
+log(`seeds: a=${a.length}, b=${b.length}, c=${c.length}; width ${BATCH_WIDTH}; stops at ${gb(MAX_DB)} or the spend caps; Firecrawl ${FC_CREDITS} credits paced to ${new Date(UNTIL).toISOString()} (${pacer.rate().toFixed(1)}/min); DB now ${gb(startBytes)}`);
 const seeds = [...a, ...b, ...c].map((s) => s.id);
 
 // Survive blips: an unreachable endpoint or a dropped database ends one pass; the next starts after a backoff and resumes (done work is skipped).

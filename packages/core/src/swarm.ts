@@ -32,6 +32,16 @@ export interface Swarm {
   /** Same definitions as GET /status: ready = the person is picked and depth 0-1 jobs are done; settled = nothing left to run or deliver. */
   ready: boolean;
   settled: boolean;
+  /**
+   * Additive: this session's live GPU run (null before one starts). active while it runs; width = the real numbers the worker's limiter
+   * reports every 2 s (lanes allowed now, lanes busy, peak), never the nominal maximum. replicas: GPUs behind the endpoint; Model Hub does not
+   * say which one served a call, so no per-GPU split is given.
+   */
+  run?: { active: boolean; startedAt: string | null; finishedAt: string | null; seconds: number | null; maxWidth: number | null;
+    width: number | null; inUse: number | null; peak: number | null; limiterWidth: number | null; clampedFor: string | null; replicas: number | null; stats: Record<string, unknown> | null;
+    /** Landing-page names: slotsInUse = lanes running an agent now (= inUse), gpuCallsInFlight = model calls in flight in the worker,
+     * endsAt = startedAt + seconds, gpuBanks = replicas (GPUs behind the endpoint). */
+    slotsInUse: number | null; gpuCallsInFlight: number | null; endsAt: string | null; gpuBanks: number | null } | null;
 }
 
 const KIND: Record<string, string> = {
@@ -64,11 +74,12 @@ const LIVE = new Map<string, { at: number; p: Promise<Swarm> }>();
 const TITLES = new Map<string, string>();
 
 /** The swarm for one session. Polling-cheap: one lean query per call (no job results), shared by
- * callers within 300 ms; a settled swarm is kept for 30 s; results are read once per finished job. */
+ * callers within 300 ms; a settled swarm is kept for 5 s, but never while its live GPU run is still going (agents keep arriving after
+ * ready, so an early small view must not freeze); results are read once per finished job. */
 export function sessionSwarm(sessionId: string): Promise<Swarm> {
   const hit = LIVE.get(sessionId);
   if (hit && Date.now() - hit.at < 300) return hit.p;
-  const p = loadSwarm(sessionId).then((s) => { if (s.settled) LIVE.set(sessionId, { at: Date.now() + 4_700, p }); return s; }, (e) => { LIVE.delete(sessionId); throw e; });
+  const p = loadSwarm(sessionId).then((s) => { if (s.settled && !s.run?.active) LIVE.set(sessionId, { at: Date.now() + 4_700, p }); return s; }, (e) => { LIVE.delete(sessionId); throw e; });
   LIVE.set(sessionId, { at: Date.now(), p });
   if (LIVE.size > 500) LIVE.delete(LIVE.keys().next().value!);
   return p;
@@ -99,8 +110,37 @@ async function loadSwarm(sessionId: string): Promise<Swarm> {
     for (const u of want) TITLES.set(u, got.find((g) => g.url === u)?.title?.slice(0, 160) ?? '');
     while (TITLES.size > 50_000) TITLES.delete(TITLES.keys().next().value!);
   }
+  const [runRow] = await sql()<{ status: string; payload: Record<string, unknown> | null; result: Record<string, unknown> | null; created_at: Date; locked_at: Date | null; finished_at: Date | null }[]>`
+    select status, payload, result->'data' as result, created_at, locked_at, finished_at from jobs where dedupe_key = ${'swarm_run:' + sessionId}`;
   const st = await state;
-  return swarmOf(rows.map((r) => { const f = FOUND.get(r.id); return { ...r, url: f?.url ?? null, people: f?.people ?? null, events: f?.events ?? null, next: f?.next ?? null, data: f?.data ?? null }; }), st, new Map([...TITLES].filter(([, t]) => !!t)));
+  const sw = swarmOf(rows.map((r) => { const f = FOUND.get(r.id); return { ...r, url: f?.url ?? null, people: f?.people ?? null, events: f?.events ?? null, next: f?.next ?? null, data: f?.data ?? null }; }), st, new Map([...TITLES].filter(([, t]) => !!t)));
+  return { ...sw, run: runOf(runRow ?? null) };
+}
+
+/** Model Hub's replica count for the resident model (GET /health), read at most once a minute. */
+let replicas: { n: number | null; at: number } = { n: null, at: 0 };
+function gpuReplicas(): number | null {
+  const base = process.env.QWEN_BASE_URL;
+  if (base && Date.now() - replicas.at > 60_000) {
+    replicas.at = Date.now();
+    fetch(`${base.replace(/\/$/, '').replace(/\/v1$/, '')}/health`, { headers: { authorization: `Bearer ${process.env.QWEN_API_KEY ?? 'local'}` }, signal: AbortSignal.timeout(2000) })
+      .then((r) => r.json()).then((j: { replicas?: number }) => { if (Number(j?.replicas) > 0) replicas.n = Number(j.replicas); }).catch(() => null);
+  }
+  return replicas.n;
+}
+
+export function runOf(r: { status: string; payload: Record<string, unknown> | null; result: Record<string, unknown> | null; created_at?: Date | string | null; locked_at: Date | string | null; finished_at: Date | string | null } | null): Swarm['run'] {
+  if (!r) return null;
+  const p = r.payload ?? {}, w = (p.width && typeof p.width === 'object' ? p.width : {}) as Record<string, unknown>;
+  // A run whose worker stopped writing for 30 s is over, whatever its row says.
+  const fresh = r.locked_at != null && Date.now() - new Date(r.locked_at).getTime() < 30_000;
+  const num = (v: unknown) => (typeof v === 'number' ? v : null);
+  const active = r.status === 'running' && fresh;
+  const startedAt = r.created_at ? new Date(r.created_at).toISOString() : null, seconds = num(p.seconds), banks = gpuReplicas();
+  return { slotsInUse: active ? num(w.inUse) : 0, gpuCallsInFlight: active ? num(w.inflightAll) : 0,
+    endsAt: startedAt && seconds ? new Date(Date.parse(startedAt) + seconds * 1000).toISOString() : null, gpuBanks: banks, active, startedAt: r.created_at ? new Date(r.created_at).toISOString() : null, finishedAt: r.finished_at ? new Date(r.finished_at).toISOString() : null,
+    seconds: num(p.seconds), maxWidth: num(p.maxWidth) ?? num(w.maxWidth), width: active ? num(w.width) : 0, inUse: active ? num(w.inUse) : 0, peak: num(w.peak) ?? num((r.result ?? {}).peak),
+    limiterWidth: num(w.limiterWidth), clampedFor: (w.clampedFor as string | null) ?? null, replicas: banks, stats: r.status === 'done' ? (r.result ?? null) : null };
 }
 
 /** Builds the swarm from job rows (pure, for tests). */

@@ -5,6 +5,7 @@ import { PgJobStore } from './queue.pg';
 import { enqueue, type EnqueueOutcome } from './queue';
 import { classifyEventUrl, classifyUserEventUrl } from './luma';
 import type { AgentEvent } from './types';
+import { splitEventMessage } from './agentroles';
 import { recordPing } from './streetpass';
 
 const store = () => new PgJobStore();
@@ -189,7 +190,10 @@ export async function sessionReadiness(sessionId: string) {
 
 export async function agentEventsAfter(sessionId: string, after: number): Promise<AgentEvent[]> {
   const rows = await sql()`select seq, at, agent, status, message, url from agent_events where session_id = ${sessionId} and seq > ${after} order by seq limit 200`;
-  return rows.map((r) => ({ seq: Number(r.seq), at: new Date(r.at).toISOString(), agent: r.agent, status: r.status, message: r.message, url: r.url }));
+  return rows.map((r) => {
+    const { message, data } = splitEventMessage(r.message as string);
+    return { seq: Number(r.seq), at: new Date(r.at).toISOString(), agent: r.agent, status: r.status, message, url: r.url, ...(data ? { data } : {}) };
+  });
 }
 
 export async function itemsAfter(sessionId: string, after: number) {

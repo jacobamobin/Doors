@@ -64,18 +64,31 @@ export const EVENT_PROMPT = 'You read one event page. List the organisers, speak
 
 // ---------------------------------------------------------------- verifier and answer
 export const verifierSchema = z.object({ supported: z.boolean() });
-export const VERIFIER_PROMPT = 'You check one claim against one quote. Answer supported only if the quote by itself plainly states the claim and names (or unmistakably refers to) every person and organisation in it. Anything weaker, implied, generic or about different people is not supported.';
+export const VERIFIER_PROMPT = 'You check one claim against one quote. Answer supported only if the quote plainly states the claim and names (or unmistakably refers to) every person and organisation in it. A context line may say whose own profile page or which event page the quote is from: there, a first-person or unnamed statement ("I", "my", a bio line, "Hosted by") refers to that person or that event. Everything else in the claim must still be stated by the quote. Anything weaker, implied, generic or about different people is not supported; a prize or an item named on a page does not make a company a sponsor.';
 export const answerSchema = z.object({ found: z.boolean(), answer: z.string().nullable(), quote: z.string().nullable() });
 export const ANSWER_PROMPT = 'Answer the question from this one page only. If the page does not answer it, found is false. When found, give a one-sentence answer and a short verbatim quote from the page that supports it.';
 
 // ---------------------------------------------------------------- checks in code
 
-const norm = (s: string) => s.normalize('NFKC').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[*_`#>\[\]()]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
-/** A quote counts only when it really is on the page: at least 12 characters, found verbatim after whitespace and markdown are evened out. */
-export function quoteInPage(quote: string | null | undefined, pageText: string): boolean {
+/**
+ * Text as a reader sees it: markdown links and images become their text, autolinks, HTML tags, escapes, entities and emphasis marks go,
+ * quotes and dashes are evened out, whitespace collapses. A model quoting "Engineer at Apple" from "Engineer at [Apple](https://apple.com)"
+ * quotes the page verbatim; only the markup differs.
+ */
+export const norm = (s: string) => s.normalize('NFKC')
+  .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/<https?:[^>\s]*>/g, ' ').replace(/<\/?[a-z][^>]*>/gi, ' ')
+  .replace(/\\([\\`*_{}[\]()#+\-.!|>~])/g, '$1').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"')
+  .replace(/[‘’`´]/g, "'").replace(/[“”]/g, '"').replace(/[‐‑‒–—―]/g, '-').replace(/…/g, '...')
+  .replace(/^[ \t]*(#{1,6}|>+)[ \t]/gm, ' ').replace(/[*_|\[\]()~]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+/** A quote counts only when it really is on the page: at least `min` characters (12), found verbatim after markup and whitespace are evened out. */
+export function quoteInPage(quote: string | null | undefined, pageText: string, min = 12): boolean {
   if (!quote) return false;
   const q = norm(quote);
-  return q.length >= 12 && norm(pageText).includes(q);
+  if (q.length < min) return false;
+  const p = norm(pageText);
+  if (q.length >= 12) return p.includes(q);
+  // A short quote (a skill tag) must stand as its own word.
+  return new RegExp(`(^|[^\\p{L}\\p{N}])${q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}])`, 'u').test(p);
 }
 
 /** A person is named in a quote when one of their name words (3+ letters) appears in it: a tie or role quote must name who it is about. */
@@ -139,3 +152,16 @@ export const cleanQuote = (q: string) => q.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1
 /** The edge evidence line for a verified tie: what it is, then the quote, so the UI can show it as read by an agent. */
 export const tieEvidence = (type: TieType, org: string | null, quote: string) => `${TIE_LABEL[type]}${org ? ` at ${org.slice(0, 60)}` : ''} (read by an agent): "${cleanQuote(quote)}"`;
 export const tieClaim = (a: string, b: string, type: TieType, org: string | null) => `${a} and ${b}: ${TIE_LABEL[type].toLowerCase()}${org ? ` at ${org}` : ''}`;
+
+// ---------------------------------------------------------------- structured agent events (no schema change)
+/**
+ * GPU agents' agent_events lines carry a compact JSON tail after this separator: the message column stays a readable line and
+ * readers (agentEventsAfter) split it into { message, data }. Fields: phase start|end|final, callId, slot, role, tool, query, url, domain,
+ * ms, ok, tokens {in,out}, fromSlot, runId, finding {claim, quote, source, verified, newPerson}, final, recalled.
+ */
+export const EVENT_DATA_SEP = '\u241E';
+export function splitEventMessage(m: string): { message: string; data: Record<string, unknown> | null } {
+  const i = m.indexOf(EVENT_DATA_SEP);
+  if (i < 0) return { message: m, data: null };
+  try { return { message: m.slice(0, i), data: JSON.parse(m.slice(i + 1)) as Record<string, unknown> }; } catch { return { message: m.slice(0, i), data: null }; }
+}

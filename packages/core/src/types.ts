@@ -93,6 +93,9 @@ export interface AgentEvent {
   status: 'running' | 'done' | 'failed';
   message: string;
   url: string | null;
+  /** GPU agents only (additive): phase start|end|final, callId, slot, role, tool, query, url, domain, ms, ok, tokens {in,out}, fromSlot, runId,
+   * finding {claim, quote, source, verified, newPerson}, final, recalled, gpu (null: Model Hub does not say which GPU served a call). */
+  data?: Record<string, unknown> | null;
 }
 
 /** People below this confidence are never returned by an API. */
