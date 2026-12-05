@@ -15,8 +15,9 @@ interface Feature {
 }
 interface Place { name: string; rank: number; water: boolean; p: THREE.Vector3; el: HTMLDivElement; a: number }
 
-const WATER = '#dbe4e8';
-const ROAD = '#b9b1a6';
+const WATER = '#d3dee4';
+const ROAD = '#a39a8e';
+const SHORE = '#9fb3bf';
 
 export class GtaMap {
   readonly group = new THREE.Group();
@@ -53,12 +54,18 @@ export class GtaMap {
     // water: shapes in the xy plane, laid on the ground (x, -y) -> (x, z)
     const shapes: THREE.Shape[] = [];
     const roads: number[] = [];
+    const shore: number[] = [];
     for (const f of features) {
       const k = f.properties.kind;
       if (k === 'water' && f.geometry.type === 'Polygon') {
         const rings = f.geometry.coordinates as number[][][];
         const pts = (r: number[][]) => r.map((c) => { const l = loc(c); return new THREE.Vector2(l.x, -l.z); });
         const shape = new THREE.Shape(pts(rings[0]));
+        // the shore line: what makes the map read as Toronto at a glance
+        for (const r of rings) for (let i = 1; i < r.length; i++) {
+          const a = loc(r[i - 1]), b = loc(r[i]);
+          shore.push(a.x, 0, a.z, b.x, 0, b.z);
+        }
         for (const h of rings.slice(1)) shape.holes.push(new THREE.Path(pts(h)));
         shapes.push(shape);
       } else if (k === 'highway' && f.geometry.type === 'LineString') {
@@ -94,10 +101,20 @@ export class GtaMap {
       g.setAttribute('position', new THREE.Float32BufferAttribute(roads, 3));
       const m = new THREE.LineBasicNodeMaterial({ transparent: true, depthWrite: false });
       m.color = new THREE.Color(ROAD);
-      m.opacityNode = this.fade.mul(away.mul(0.75).add(0.25)).mul(0.7);
+      m.opacityNode = this.fade.mul(away.mul(0.75).add(0.25)).mul(0.95);
       const lines = new THREE.LineSegments(g, m);
       lines.position.y = 8;
       lines.renderOrder = 0;
+      this.group.add(lines);
+    }
+    if (shore.length) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(shore, 3));
+      const m = new THREE.LineBasicNodeMaterial({ transparent: true, depthWrite: false });
+      m.color = new THREE.Color(SHORE);
+      m.opacityNode = this.fade.mul(0.9);
+      const lines = new THREE.LineSegments(g, m);
+      lines.position.y = 6;
       this.group.add(lines);
     }
   }
@@ -137,7 +154,7 @@ export class GtaMap {
         const p = project(this.v.copy(pl.p));
         const w = pl.name.length * (pl.rank === 1 ? 8.4 : 7) + 8, h = 18;
         r = [p.x - w / 2, p.y - h / 2, w, h];
-        if (!p.ok || r[0] < 4 || r[0] + w > W - 4 || r[1] < top || r[1] + h > H - 90 || clash(r, chrome, 6) || clash(r, placed, 0) || clash(r, taken, 10)) want = 0;
+        if (!p.ok || r[0] < 4 || r[0] + w > W - 4 || r[1] < top || r[1] + h > H - 90 || clash(r, chrome, 6) || clash(r, placed, 0) || clash(r, taken, 4)) want = 0;
       }
       pl.a += (want - pl.a) * 0.18;
       if (want && r) {
