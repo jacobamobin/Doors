@@ -4,7 +4,6 @@ import { loadImage } from '@/ui/images';
  * texture, so every person on the map is one instanced draw.
  */
 import * as THREE from 'three/webgpu';
-import { learnColour } from './dotcolor';
 
 export const TILE = 64;
 
@@ -17,7 +16,7 @@ export function tint(name: string): [string, string] {
   let h = 0;
   for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   const hue = h % 360;
-  return [`hsl(${hue} 30% 86%)`, `hsl(${(hue + 30) % 360} 26% 74%)`];
+  return [`hsl(${hue} 14% 90%)`, `hsl(${(hue + 30) % 360} 12% 80%)`];
 }
 
 /** Same-origin portrait URL (remote photos go through the /portrait proxy so the canvas stays clean). */
@@ -82,7 +81,6 @@ export class Atlas {
         if (!img || this.slots.get(id) !== i) return;
         const s = Math.min(img.naturalWidth, img.naturalHeight);
         this.ctx.drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 3, s, s, x, y, TILE, TILE);
-        learnColour(id, img);
         this.markDirty();
       });
     }

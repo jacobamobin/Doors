@@ -2,7 +2,7 @@
  * The rest of the City of Toronto in 3D, past the downtown skyline: static binary tiles from
  * scripts/osm-city.mts (public/geo/city), all fetched in parallel at the start and built a slice per
  * frame, nearest the view first, each tile one merged mesh in the skyline's material (same faces,
- * windows and night). Every tile stays: the whole city is drawn to the horizon. They cast no shadow
+ * glass). Every tile stays: the whole city is drawn to the horizon. They cast no shadow
  * (the shadow frame covers the skyline round the target).
  */
 import * as THREE from 'three/webgpu';

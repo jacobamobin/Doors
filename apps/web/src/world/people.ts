@@ -27,6 +27,10 @@ export interface PersonSprite {
   /** arrival start (s); -1 not yet, -2 never (you) */
   born: number;
   bx: number; by: number; bz: number;
+  /** eased spread offset on the city map (world m), so dots sharing a spot fan out */
+  ox: number; oy: number; oz: number;
+  /** shown in its stack (eased 0..1) and its place there (0 on top) */
+  so: number; rank: number;
   // screen cache for picking
   sx: number; sy: number; sz: number; onScreen: boolean;
 }

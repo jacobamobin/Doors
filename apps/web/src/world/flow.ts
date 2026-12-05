@@ -1,10 +1,11 @@
 // @ts-nocheck -- TSL node typings fight swizzles and overloads; the shader graph is checked at runtime by three.
 /**
  * Ties as flowing light: along every arc that matters a comet of light runs from one end to the other,
- * its colour blending the two endpoint dots' colours. A comet is TRAIL instanced sprites a step apart
+ * warm neutral at a person turning to the accent at a door. A comet is TRAIL instanced sprites a step apart
  * on the same curve, shrinking and fading behind the head; the curve itself is evaluated in the vertex
  * shader off one clock, so the CPU writes each arc's three control points once a frame. Known ties run
- * brighter and thicker than one-hop ones. The head feeds the bloom.
+ * brighter and thicker than one-hop ones. On the light map the light is drawn (a deeper core in a
+ * soft glow), with only a touch of bloom.
  */
 import * as THREE from 'three/webgpu';
 import { clamp, float, fract, Fn, If, Discard, instancedDynamicBufferAttribute, length, min, mix, mrt, smoothstep, step, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
@@ -66,17 +67,16 @@ export class FlowLayer {
     m.scaleNode = vec2(size.mul(this.pxScale).mul(3));
     m.colorNode = Fn(() => {
       const r = length(uv().sub(0.5)).mul(6); // core edge at 1
-      const core = smoothstep(1, 0.2, r);
-      const glow = smoothstep(3, 0.6, r).pow(2).mul(0.5);
+      // on a light ground light has to be drawn, not added: a deeper core inside a soft glow
+      const core = smoothstep(1, 0.35, r);
+      const glow = smoothstep(3, 0.6, r).pow(2).mul(0.45);
       const k = core.add(glow).mul(a);
       If(k.lessThan(0.004), () => { Discard(); });
-      // a white-hot centre on the head
-      const hot = smoothstep(0.6, 0, r).mul(step(j, 0.5)).mul(0.7);
-      return vec4(mix(col, vec3(1, 1, 1), hot), min(k, 1));
+      return vec4(mix(col, col.mul(0.72), core), min(k, 1));
     })();
     m.mrtNode = mrt({ emissive: Fn(() => {
       const r = length(uv().sub(0.5)).mul(6);
-      return vec4(col.mul(smoothstep(1.6, 0.2, r).mul(a).mul(mix(float(0.5), float(1.2), power))), 1);
+      return vec4(col.mul(smoothstep(1.6, 0.2, r).mul(a).mul(mix(float(0.15), float(0.35), power))), 1);
     })() });
     this.sprite = new THREE.Sprite(m);
     this.sprite.count = 0;

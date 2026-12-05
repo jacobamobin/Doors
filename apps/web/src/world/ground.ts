@@ -15,7 +15,7 @@ export function buildGround(mask: HTMLCanvasElement | null, extent: number): THR
   const mat = new THREE.MeshLambertNodeMaterial();
   const p = positionWorld.xz;
   const r = length(p);
-  let land = color('#f1eee8') as unknown as THREE.Node;
+  let land = color('#f2eee7') as unknown as THREE.Node;
   if (mask) {
     const tex = new THREE.CanvasTexture(mask);
     tex.flipY = false;
@@ -28,7 +28,7 @@ export function buildGround(mask: HTMLCanvasElement | null, extent: number): THR
     const m = texture(tex, uv);
     const water = inside.select(m.r, float(0));
     const park = inside.select(m.g, float(0));
-    land = mix(land, color('#e6eadd'), park.mul(0.75));
+    land = mix(land, color('#dde7d0'), park.mul(0.8));
     land = mix(land, waterColor('#dbe4e8'), water);
   }
   // the ripple: a crisp accent ring with a soft trailing glow
