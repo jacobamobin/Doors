@@ -2,6 +2,7 @@ import { computeDoor, type DoorRow, type PathStep, type SharedHistory } from './
 import type { Channel } from './draft';
 import type { CityEvent } from './citydb';
 import type { Graph, NodeRef, Person } from './types';
+import type { GenBlock } from './genui';
 
 // ---------------------------------------------------------------- the answer contract (front end relies on this)
 
@@ -19,7 +20,9 @@ export type Block =
   | { type: 'list'; title: string; items: { title: string; subtitle: string | null; url: string | null; nodes?: NodeRef[] }[]; more?: number } // up to 8 items, `more` counts the rest
   | { type: 'posts'; eventId: string; eventName: string; posts: EventPost[] }
   | { type: 'flyTo'; ref: NodeRef }
-  | { type: 'confirm'; action: 'add_event' | 'research'; label: string; payload: Record<string, unknown> };
+  | { type: 'confirm'; action: 'add_event' | 'research'; label: string; payload: Record<string, unknown> }
+  // composable blocks (genui.ts): stats, timeline, compare, chips, bars, callout, steps, minimap; validated before sending
+  | GenBlock;
 
 export interface EventPost {
   url: string; embedUrl: string | null; platform: 'instagram' | 'x' | 'tiktok' | 'linkedin' | 'youtube'; author: string | null; personId: string | null; caption: string | null; postedAt: string | null; kind: 'reel' | 'post' | 'video';

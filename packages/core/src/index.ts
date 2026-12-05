@@ -15,6 +15,7 @@ export * from './sessions';
 export * from './places';
 export * from './draft';
 export * from './blocks';
+export * from './genui';
 export * from './chat';
 export * from './intros';
 export * from './net';

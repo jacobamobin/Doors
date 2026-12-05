@@ -11,6 +11,8 @@ export type DoorResponseRow = Omit<DoorRowOut, 'person' | 'viaPerson'> & Partial
 
 export interface ChatHandlers {
   step(s: Step): void;
+  /** model answers: the lead sentence, before the card's layout is composed */
+  lead?(l: { text: string }): void;
   answer(a: ChatAnswer): void;
   done(): void;
   error(e: unknown): void;
