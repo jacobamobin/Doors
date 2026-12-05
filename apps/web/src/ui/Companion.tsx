@@ -62,16 +62,21 @@ function DoorTile({ d, n, active, onOpen }: { d: BriefDoor; n: number; active: b
       <span className="dt-door" aria-hidden><i /></span>
       <span className="dt-bd">
         <span className="dt-no">Door {String(n + 1).padStart(2, '0')}</span>
-        <b className="dt-title">{d.title}</b>
+        <span className="dt-top"><b className="dt-title">{d.title}</b>{d.when && <span className="dt-when">{d.when}</span>}{d.sample && <span className="sp-tag">sample</span>}</span>
         {d.why && <span className="dt-why">{d.why}</span>}
-        {d.via?.name && <span className="dt-via">via {d.via.name.split(' ')[0]}</span>}
+        {(d.via?.name || d.action) && (
+          <span className="dt-foot">
+            {d.via?.name && <span className="dt-via">via {d.via.name.split(' ')[0]}</span>}
+            {d.action && <span className="dt-act">{d.action}<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden><path d="M3 2l3 3-3 3" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" /></svg></span>}
+          </span>
+        )}
       </span>
       <span className="dt-tier">{TIER_LABEL[d.tier]}</span>
     </button>
   );
 }
 
-type AgendaItem = { id: string; title: string; when: string; day: string; where: string | null; mine: boolean; on: boolean; open(): void };
+type AgendaItem = { id: string; title: string; when: string; day: string; where: string | null; reason?: string | null; mine: boolean; on: boolean; open(): void };
 
 const DAY = 864e5;
 const dayLabel = (t: number) => {
@@ -94,12 +99,12 @@ function useAgenda(): { items: AgendaItem[]; status: string } {
     useCity.getState().setCalendar(true);
     if (!sessionId || isFixture()) { setServer(null); return; }
     let live = true;
-    fetch(`/api/sessions/${encodeURIComponent(sessionId)}/agenda`)
+    fetch(`/api/sessions/${encodeURIComponent(sessionId)}/agenda?limit=12`)
       .then((r) => (r.ok ? r.json() : null))
       .then((j: unknown) => {
         if (!live) return;
         const o = (j && typeof j === 'object' ? j : {}) as Record<string, unknown>;
-        const list = [o.items, o.events, o.agenda].find(Array.isArray) as Record<string, unknown>[] | undefined;
+        const list = [o.rows, o.items, o.events, o.agenda].find(Array.isArray) as Record<string, unknown>[] | undefined;
         if (!list?.length) return setServer(null);
         const ask = useRooms.getState().ask;
         setServer(list.flatMap((x, i) => {
@@ -108,9 +113,19 @@ function useAgenda(): { items: AgendaItem[]; status: string } {
           if (!title || !Number.isFinite(t)) return [];
           const ref = x.ref && typeof x.ref === 'object' ? (x.ref as { kind: 'event'; id: string }) : null;
           const q = typeof x.ask === 'string' ? x.ask : null;
+          const lat = typeof x.lat === 'number' ? x.lat : null, lng = typeof x.lng === 'number' ? x.lng : null;
+          const url = typeof x.url === 'string' ? x.url : undefined;
           return [{ id: String(x.id ?? i), title, day: dayLabel(t), when: new Date(t).toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit' }),
-            where: typeof x.where === 'string' ? x.where : typeof x.placeName === 'string' ? x.placeName : null, mine: !!x.mine, on: t <= Date.now(),
-            open: () => { if (ref?.id) { useRooms.getState().select(ref); world()?.flyTo(ref); } else if (q) ask(q); } }];
+            where: typeof x.where === 'string' ? x.where : typeof x.placeName === 'string' ? x.placeName : null,
+            reason: typeof x.reason === 'string' ? x.reason : null,
+            mine: !!x.mine || x.group === 'world' || x.group === 'now', on: x.group === 'now' || t <= Date.now(),
+            open: () => {
+              const g = useRooms.getState().graph;
+              // one of your own rooms opens its card on the map; a city event flies to its venue
+              if (ref?.id && ref.kind === 'event' && g?.events[ref.id]) { useRooms.getState().select(ref); world()?.flyTo(ref); }
+              else if (lat != null && lng != null) world()?.flyToCity(String(x.id ?? ''), undefined, { lat, lng, url });
+              else if (q) ask(q);
+            } }];
         }));
       })
       .catch(() => live && setServer(null));
@@ -145,7 +160,7 @@ function Agenda() {
       {shown.map((it) => (
         <button key={it.id} type="button" className={`ag-row ${it.mine ? 'mine' : ''}`} onClick={it.open}>
           <span className="ag-when"><b>{it.on ? 'Now' : it.day}</b>{it.on ? '' : it.when}</span>
-          <span className="ag-what"><b>{it.title}</b>{it.where && <small>{it.where}</small>}</span>
+          <span className="ag-what"><b>{it.title}</b>{(it.reason || it.where) && <small>{it.reason ?? it.where}</small>}</span>
         </button>
       ))}
     </section>
@@ -184,7 +199,7 @@ function LocationButton() {
     try { if (located) await setLocated(false); else await turnLocationOn(); } finally { setBusy(false); }
   };
   return (
-    <button type="button" className={`cp-ic ${located ? 'on' : ''}`} onClick={flip} aria-pressed={located} aria-label={located ? 'Location on: turn off' : 'Location off: turn on'} title={located ? 'Location on' : 'Location off'}>
+    <button type="button" className={`cp-icb ${located ? 'on' : ''}`} onClick={flip} aria-pressed={located} aria-label={located ? 'Location on: turn off' : 'Location off: turn on'} title={located ? 'Location on' : 'Location off'}>
       <svg viewBox="0 0 18 18" fill="none"><path d="M9 16s5-4.6 5-8.6A5 5 0 0 0 4 7.4C4 11.4 9 16 9 16z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /><circle cx="9" cy="7.4" r="1.8" stroke="currentColor" strokeWidth="1.4" />{!located && <path d="M3 3l12 12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />}</svg>
     </button>
   );
@@ -244,7 +259,7 @@ export function Companion() {
   const openDoor = (d: BriefDoor) => {
     setActive(d.id);
     const s = useRooms.getState();
-    if (d.ref && view === 'map') {
+    if (d.ref && view === 'map' && (d.ref.kind === 'person' || d.ref.kind === 'event' || d.ref.kind === 'place')) {
       s.setHighlight({ nodes: [d.ref], edges: [] });
       try { world()?.frame([d.ref], 0, d.ref.kind === 'person' ? 'people' : 'me'); } catch { /* not on the map */ }
     }
@@ -272,11 +287,11 @@ export function Companion() {
         {phase === 'ready' && (
           <>
             {view === 'map' && (
-              <button type="button" className="cp-ic" onClick={home} aria-label="Back to home view" title="Home (H)">
+              <button type="button" className="cp-icb" onClick={home} aria-label="Back to home view" title="Home (H)">
                 <svg viewBox="0 0 18 18" fill="none"><path d="M3 8.2 9 3l6 5.2V15H11v-4H7v4H3z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /></svg>
               </button>
             )}
-            <button type="button" className={`cp-ic ${view === 'network' ? 'on' : ''}`} onClick={toggleView} aria-pressed={view === 'network'} aria-label={view === 'map' ? 'Network view' : 'Back to map'} title={view === 'map' ? 'Network (N)' : 'Back to map (N)'}>
+            <button type="button" className={`cp-icb ${view === 'network' ? 'on' : ''}`} onClick={toggleView} aria-pressed={view === 'network'} aria-label={view === 'map' ? 'Network view' : 'Back to map'} title={view === 'map' ? 'Network (N)' : 'Back to map (N)'}>
               <svg viewBox="0 0 18 18" fill="none"><circle cx="4" cy="5" r="2.2" stroke="currentColor" strokeWidth="1.5" /><circle cx="14" cy="4" r="2.2" stroke="currentColor" strokeWidth="1.5" /><circle cx="9" cy="13.5" r="2.2" stroke="currentColor" strokeWidth="1.5" /><path d="M6 5.6 12 4.4M5.2 6.9l2.7 4.8M12.8 6l-2.6 5.6" stroke="currentColor" strokeWidth="1.3" /></svg>
             </button>
             <LocationButton />
@@ -295,7 +310,7 @@ export function Companion() {
         {phase === 'ready' && !folding && answering && <AnswerPanel />}
         {phase === 'ready' && !folding && !answering && (
           <div className="cp-brief" key={brief?.lead ?? 'wait'}>
-            {brief ? <p className="cp-lead">{brief.lead}</p> : <p className="cp-lead cp-wait"><span className="skel" /><span className="skel" /></p>}
+            {brief ? <div className="cp-say"><p className="cp-lead">{brief.lead}</p>{brief.stats && <p className="cp-stats">{brief.stats}</p>}</div> : <p className="cp-lead cp-wait"><span className="skel" /><span className="skel" /></p>}
             {brief && brief.doors.length > 0 && (
               <div className="door-list">
                 {brief.doors.map((d, i) => <DoorTile key={d.id} d={d} n={i} active={active === d.id} onOpen={openDoor} />)}

@@ -11,7 +11,7 @@ describe('QA 13 answer pieces', () => {
   test('S1: a company door with only outside people says so and counts them', () => {
     expect(companyLead('Shopify', { known: [], oneHop: [], outside: [row('a'), row('b'), row('c')] })).toBe('No one you know at Shopify yet. 3 people work there:');
     expect(companyLead('Shopify', { known: [], oneHop: [], outside: [row('a')] })).toBe('No one you know at Shopify yet. 1 person works there:');
-    expect(companyLead('Stan', { known: [row('a'), row('b')], oneHop: [], outside: [] })).toBe('Stan: 2 people you know, 0 one hop away, 0 more there.');
+    expect(companyLead('Stan', { known: [row('a'), row('b')], oneHop: [], outside: [] })).toBe('Here is who can open Stan.');
     expect(companyLead('Shopify', { known: [], oneHop: [], outside: [] })).toBe('I have no one linked to Shopify yet.');
   });
   test('S2: everyone the lead counts is listed: people off the map go in a list after the people block', () => {

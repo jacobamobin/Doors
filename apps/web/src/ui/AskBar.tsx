@@ -80,8 +80,8 @@ function demoQuestions(g: Graph | null): string[] {
     door,
     'Who have I built the most with?',
     far ? `How do I get introduced to ${far}?` : 'Who should I meet next?',
-    // with the rehearsed door on key 2, the company door moves here
-    htv && hired ? hired : "What's coming up?",
+    // key 5: the company door the demo shows (a route through Aathithya to David Vu)
+    'Who can get me hired at IBM?',
     two.length === 2 ? `How do ${g.people[two[0]].name.split(' ')[0]} and ${g.people[two[1]].name.split(' ')[0]} connect?` : 'Who do I know near here?',
   ];
   return all;

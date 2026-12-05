@@ -1,4 +1,4 @@
-import { loadGraph } from '@rooms/core';
+import { briefingFor, loadGraph } from '@rooms/core';
 import { bad, checkSession } from '../../../_guard';
 
 export const dynamic = 'force-dynamic';
@@ -9,7 +9,10 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   const err = await checkSession(id);
   if (err) return err;
   try {
-    return Response.json(await loadGraph(id));
+    const g = await loadGraph(id);
+    // the map is being drawn: have the companion's briefing ready by the time it is asked for
+    void briefingFor(id).catch(() => null);
+    return Response.json(g);
   } catch (e) {
     console.error('graph failed', String(e));
     return bad('Temporarily unavailable', 503);

@@ -14,7 +14,7 @@ import { More } from './cards';
 const P = (id: string): NodeRef => ({ kind: 'person', id });
 type Tier = 'known' | 'oneHop' | 'outside';
 const TIERS: { id: Tier; label: string; hint: string }[] = [
-  { id: 'known', label: 'You know them', hint: 'people in your rooms with a tie here' },
+  { id: 'known', label: 'You know them', hint: 'people in your world with a tie here' },
   { id: 'oneHop', label: 'One hop away', hint: 'a friend can introduce you' },
   { id: 'outside', label: 'Closest to the door', hint: 'public role here' },
 ];
