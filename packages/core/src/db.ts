@@ -198,36 +198,40 @@ export function loadGraph(sessionId: string, opts: { fresh?: boolean } = {}): Pr
 
 async function loadGraphNow(sessionId: string): Promise<Graph> {
   const db = sql();
-  const [sRows, items, m] = await Promise.all([
+  // Round trip 1: the session, its items, the merge maps and who is "here now" (all independent).
+  const [sRows, items, m, here] = await Promise.all([
     db`select person_id from sessions where id = ${sessionId}`,
     db`select kind, node_id from session_items where session_id = ${sessionId}`,
     mergeMaps(),
+    db`select distinct e.src_id from edges e join people p on p.id = e.src_id
+        where e.kind = 'attended' and e.evidence = ${HERE_NOW} and (p.devpost is not null or p.github is not null or p.id = (select person_id from sessions where id = ${sessionId}))
+          and (e.dst_id in (select node_id from session_items where session_id = ${sessionId} and kind = 'event')
+            or e.dst_id in (select id from events where merged_into in (select node_id from session_items where session_id = ${sessionId} and kind = 'event')))`,
   ]);
   const s = sRows[0];
   if (!s) throw new Error('unknown session');
   const ids = (k: string) => items.filter((i) => i.kind === k).map((i) => i.node_id as string);
   const eventIds = [...new Set(ids('event').map(m.event))];
   const evWithLosers = [...new Set([...eventIds, ...[...m.ev.keys()].filter((k) => eventIds.includes(m.event(k)))])];
-  const here = evWithLosers.length
-    ? await db`select distinct e.src_id from edges e join people p on p.id = e.src_id
-        where e.kind = 'attended' and e.evidence = ${HERE_NOW} and e.dst_id = any(${evWithLosers}::uuid[]) and (p.devpost is not null or p.github is not null or p.id = ${s.person_id ?? null})`
-    : [];
   const personIds = [...new Set([...ids('person'), ...here.map((r) => r.src_id as string), ...(s.person_id ? [s.person_id as string] : [])])];
-  const [people, events] = await Promise.all([
-    personIds.length ? db`select * from people where id = any(${personIds}::uuid[])` : Promise.resolve([]),
-    eventIds.length ? db`select * from events where id = any(${eventIds}::uuid[])` : Promise.resolve([]),
-  ]);
-  const placeIds = [...new Set([...ids('place').map(m.place), ...events.map((e) => e.place_id).filter(Boolean).map((x) => m.place(x as string))])] as string[];
-  const plWithLosers = [...new Set([...placeIds, ...[...m.pl.keys()].filter((k) => placeIds.includes(m.place(k)))])];
-  const all = [...personIds, ...evWithLosers, ...plWithLosers];
-  const [places, rows] = await Promise.all([
-    placeIds.length ? db`select * from places where id = any(${placeIds}::uuid[]) and not hidden` : Promise.resolve([]),
-    all.length ? db`select * from edges where src_id = any(${all}::uuid[]) and dst_id = any(${all}::uuid[])` : Promise.resolve([]),
+  const placeItems = [...new Set(ids('place').map(m.place))];
+  const none = ['00000000-0000-0000-0000-000000000000'];
+  const A = [...personIds, ...evWithLosers];
+  // Round trip 2: people, events, places and edges in parallel, one query per table.
+  const [people, events, places, rows] = await Promise.all([
+    db`select * from people where id = any(${personIds.length ? personIds : none}::uuid[])`,
+    db`select * from events where id = any(${eventIds.length ? eventIds : none}::uuid[])`,
+    db`select * from places where not hidden and merged_into is null and (id = any(${placeItems.length ? placeItems : none}::uuid[])
+        or id in (select coalesce(pl.merged_into, pl.id) from places pl where pl.id in (select place_id from events where id = any(${eventIds.length ? eventIds : none}::uuid[]))))`,
+    db`select * from edges where (src_id = any(${A.length ? A : none}::uuid[]) and (dst_id = any(${A.length ? A : none}::uuid[]) or dst_kind = 'place'))
+        or (dst_id = any(${A.length ? A : none}::uuid[]) and src_kind = 'place')`,
   ]);
   const shown = new Set(places.map((r) => r.id as string));
+  const ok = new Set<string>([...personIds, ...evWithLosers, ...shown, ...[...m.pl.keys()].filter((k) => shown.has(m.place(k)))]);
   const fix = (r: { kind: string; id: string }) => ({ kind: r.kind, id: r.kind === 'event' ? m.event(r.id) : r.kind === 'place' ? m.place(r.id) : r.id });
   const seen = new Map<string, Edge>();
   for (const r of rows) {
+    if (!ok.has(r.src_id) || !ok.has(r.dst_id)) continue;
     const e = edgeOf(r);
     e.src = fix(e.src) as Edge['src'];
     e.dst = fix(e.dst) as Edge['dst'];

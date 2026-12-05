@@ -68,6 +68,10 @@ export const MAX_ATTEMPTS = 3;
 export const REUSE_MS = 7 * 24 * 3600 * 1000;
 export const DEAD_RETRY_MS = 3600 * 1000;
 
+const SINGULAR: Record<string, string> = { people: 'person', projects: 'project', hackathons: 'hackathon', events: 'event', pages: 'page', matches: 'match', teammates: 'teammate', hosts: 'host', guests: 'guest', links: 'link', sources: 'source', results: 'result' };
+/** "1 projects" -> "1 project" in any agent message (counts are written by many handlers). */
+export const singularCounts = (msg: string) => msg.replace(/(^|[^\d.])1 (people|projects|hackathons|events|pages|matches|teammates|hosts|guests|links|sources|results)\b/g, (_, pre, w) => `${pre}1 ${SINGULAR[w]}`);
+
 export const dedupeKeyOf = (s: JobSpec) => `${s.kind}:${s.key}`;
 
 export type EnqueueOutcome = 'queued' | 'attached' | 'reused' | 'capped';
@@ -114,7 +118,7 @@ async function deliver(store: JobStore, sessionId: string, job: JobRow, result: 
   await store.addEvent(sessionId, {
     agent: job.kind,
     status: 'done',
-    message: (result.summary ?? `${job.kind} finished: ${result.nodes.length} found`),
+    message: singularCounts(result.summary ?? `${job.kind} finished: ${result.nodes.length} found`),
     url: result.url ?? null,
   });
   // Cached jobs deliver their follow-ups right here, so run them side by side (the db limiter bounds the load).
@@ -159,7 +163,7 @@ export async function runJob(store: JobStore, handlers: Partial<Record<JobKind, 
     if (!handler) throw new Error(`no handler for ${job.kind}`);
     const ctx = {
       emit: async (agent: string, message: string, url?: string) => {
-        for (const s of await store.sessionsOf(job.id)) await store.addEvent(s.sessionId, { agent, status: 'running', message, url: url ?? null });
+        for (const s of await store.sessionsOf(job.id)) await store.addEvent(s.sessionId, { agent, status: 'running', message: singularCounts(message), url: url ?? null });
       },
     };
     let timer: NodeJS.Timeout | undefined;
