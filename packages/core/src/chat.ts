@@ -31,6 +31,7 @@ import { topTech } from './genfacts';
 import { attendeeOthers, companyLead } from './answerparts';
 import { briefingFor, cachedBriefing, nextDoorChips } from './briefing';
 import { askSwarm } from './swarmrun';
+import { mentionsOf } from './mentions';
 
 /** `lead` (model answers only): the lead sentence, sent while the card is still being composed. */
 export type Emit = (event: 'step' | 'lead' | 'answer' | 'done', data: unknown) => void;
@@ -129,7 +130,12 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
     const chips = nextDoorChips(cachedBriefing(a.sessionId, !!a.demo), a.text, x.blocks);
     return chips ? { ...x, blocks: [...x.blocks, chips] } : d;
   };
-  const emit: Emit = (ev, d) => emitRaw(ev, ev === 'answer' ? leaded(sanitizeBlocks(scrubRedacted(nextDoor(d)), leadGraph), leadGraph) : ev === 'lead' ? scrubRedacted(d) : d);
+  // Every answer also carries mentions [{name, id, kind}] and people {name: id}: each person named in its text, for the UI to link.
+  const withMentions = (d: unknown): unknown => {
+    const x = d as Answer | null;
+    return x && Array.isArray(x.blocks) ? { ...x, ...mentionsOf(x, leadGraph?.people ?? {}) } : d;
+  };
+  const emit: Emit = (ev, d) => emitRaw(ev, ev === 'answer' ? withMentions(leaded(sanitizeBlocks(scrubRedacted(nextDoor(d)), leadGraph), leadGraph)) : ev === 'lead' ? scrubRedacted(d) : d);
   const step = (s: Step) => emit('step', s);
   step({ tool: 'graph', label: 'Reading your graph', nodes: [] });
   const g = await loadGraph(a.sessionId);

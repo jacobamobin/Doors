@@ -306,7 +306,9 @@ export { taskKey };
 
 // ---------------------------------------------------------------- world counts (landing page)
 let WORLD: { at: number; p: Promise<WorldCounts> } | null = null;
-export interface WorldCounts { people: number; projects: number; events: number; ties: number; sourcePages: number; agentRuns: number; tokensOnTelus: number; at: string }
+/** ties: person-to-person ties (teammate edges: built together, same team, co-founders, colleagues...); edges: every evidence-backed link of any kind
+ * (attended, hosted, role at, works at, teammate), each with its source page. Hidden ones are not counted. */
+export interface WorldCounts { people: number; projects: number; events: number; ties: number; edges: number; sourcePages: number; agentRuns: number; tokensOnTelus: number; at: string }
 /** Real global counts for the landing page, cached 60 s per process. People are the ones an API would show (not hidden, confidence >= 0.6). */
 export function worldCounts(): Promise<WorldCounts> {
   if (WORLD && Date.now() - WORLD.at < 60_000) return WORLD.p;
@@ -316,9 +318,10 @@ export function worldCounts(): Promise<WorldCounts> {
       (select count(*)::int from projects) as projects,
       (select count(*)::int from events where merged_into is null) as events,
       (select count(*)::int from edges where kind = 'teammate' and not hidden) as ties,
+      (select count(*)::int from edges where not hidden) as edges,
       (select count(*)::int from sources) as pages`;
     const a = await agentTotals();
-    return { people: r.people as number, projects: r.projects as number, events: r.events as number, ties: r.ties as number, sourcePages: r.pages as number,
+    return { people: r.people as number, projects: r.projects as number, events: r.events as number, ties: r.ties as number, edges: r.edges as number, sourcePages: r.pages as number,
       agentRuns: a.agentRuns, tokensOnTelus: a.tokensOnTelus, at: new Date().toISOString() };
   })();
   WORLD = { at: Date.now(), p };
