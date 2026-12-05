@@ -5,7 +5,8 @@
  *
  * Contract (served by the data side):
  *   GET /api/city/events?from&to&q&sessionId -> { events: CityEvent[] }
- *   GET /api/events/:id/posts               -> { posts: Post[] }
+ *   GET /api/events/:id/posts?by=all|organisers|people -> { posts: Post[] }
+ *   GET /api/people/:id/posts?limit=30      -> { posts: Post[] }   (each with eventId and eventName)
  * With `?cityfix=1` both are served by `dev/cityFixture.ts` instead.
  */
 import { create } from 'zustand';
@@ -52,7 +53,20 @@ export interface Post {
   caption: string | null;
   postedAt: string | null;
   kind: 'reel' | 'post' | 'video';
+  /** accounts in the post, author first; `personId` only when the handle is linked to a person by evidence */
+  mentions?: { handle: string; personId: string | null; name: string | null }[];
+  hashtags?: string[];
+  /** the platform's own thumbnail (hotlinked, may expire) */
+  thumbUrl?: string | null;
+  likeCount?: number | null;
+  /** on a person's posts, which span events */
+  eventId?: string;
+  eventName?: string;
 }
+/** whose posts from an event: everyone, the event's own accounts and hosts, or everyone else */
+export type PostsBy = 'all' | 'organisers' | 'people';
+/** the key of an event's posts in the store */
+export const postsKey = (eventId: string, by: PostsBy = 'all') => (by === 'all' ? eventId : `${eventId}|${by}`);
 
 export type CityKind = 'hackathon' | 'meetup' | 'workshop' | 'other';
 /** A rough kind from tags and name, for the filter chips. */
@@ -116,7 +130,7 @@ export interface CityState {
   search(q: string): Promise<CityEvent[]>;
   openEvent(e: CityEvent | null): void;
   hover(id: string | null): void;
-  loadPosts(eventId: string): Promise<void>;
+  loadPosts(eventId: string, by?: PostsBy): Promise<void>;
 }
 
 /** west, south, east, north */
@@ -153,15 +167,24 @@ async function fetchEvents(q = '', bbox: BBox = GTA_BBOX, category = ''): Promis
   return (body.events ?? []).filter((e) => typeof e.startsAt === 'string' && Number.isFinite(Date.parse(e.startsAt))).sort((a, b) => a.startsAt.localeCompare(b.startsAt));
 }
 
-export async function fetchPosts(eventId: string): Promise<Post[]> {
+export async function fetchPosts(eventId: string, by: PostsBy = 'all'): Promise<Post[]> {
   if (cityFixture()) {
     const { postsFor } = await import('@/dev/cityFixture');
-    return postsFor(eventId);
+    return postsFor(eventId).filter((_p, i) => by === 'all' || (by === 'organisers') === (i % 3 === 0));
   }
-  const res = await fetch(`/api/events/${encodeURIComponent(eventId)}/posts`);
+  const res = await fetch(`/api/events/${encodeURIComponent(eventId)}/posts${by === 'all' ? '' : `?by=${by}`}`);
   if (!res.ok) throw new Error(`posts ${res.status}`);
   const body = (await res.json()) as { posts?: Post[] };
   return body.posts ?? [];
+}
+
+/** A person's posts across events, newest first ([] when there are none or the person is unknown). */
+export async function fetchPersonPosts(personId: string, limit = 30): Promise<Post[]> {
+  const res = await fetch(`/api/people/${encodeURIComponent(personId)}/posts?limit=${limit}`);
+  if (res.status === 404 || res.status === 400) return [];
+  if (!res.ok) throw new Error(`person posts ${res.status}`);
+  const body = (await res.json()) as { posts?: Post[] };
+  return (body.posts ?? []).filter((p) => p && typeof p.url === 'string');
 }
 
 /** Areas already fetched, by category: a view inside one (that was not cut at the limit) needs nothing. */
@@ -254,15 +277,16 @@ export const useCity = create<CityState>((set, get) => ({
   hover(id) {
     if (get().hovered !== id) set({ hovered: id });
   },
-  async loadPosts(eventId) {
-    const cur = get().posts[eventId];
+  async loadPosts(eventId, by = 'all') {
+    const k = postsKey(eventId, by);
+    const cur = get().posts[k];
     if (cur && (cur.status === 'loading' || cur.status === 'ready')) return;
-    set((s) => ({ posts: { ...s.posts, [eventId]: { status: 'loading', posts: [] } } }));
+    set((s) => ({ posts: { ...s.posts, [k]: { status: 'loading', posts: [] } } }));
     try {
-      const posts = (await fetchPosts(eventId)).slice(0, 30);
-      set((s) => ({ posts: { ...s.posts, [eventId]: { status: 'ready', posts } } }));
+      const posts = (await fetchPosts(eventId, by)).slice(0, 30);
+      set((s) => ({ posts: { ...s.posts, [k]: { status: 'ready', posts } } }));
     } catch {
-      set((s) => ({ posts: { ...s.posts, [eventId]: { status: 'error', posts: [] } } }));
+      set((s) => ({ posts: { ...s.posts, [k]: { status: 'error', posts: [] } } }));
     }
   },
 }));

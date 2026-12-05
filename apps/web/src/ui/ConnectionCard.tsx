@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Edge, Graph, NodeRef } from '@rooms/core';
 import { useRooms } from '@/state/store';
 import { connectionsOf, eventTime, knows, nodeName, otherEnd, sharedEvents } from '@/state/graph';
@@ -7,7 +7,7 @@ import { world } from '@/world/instance';
 import { Avatar, SourceLink } from './Avatar';
 import { grabbable } from './drag';
 import { More } from '@/catalog/cards';
-import { CoverHero, PostsSection } from './Posts';
+import { CoverHero, PersonPosts, PostsSection } from './Posts';
 import { AttendeesSection } from './Attendees';
 import { details, HackathonSection, richEnough, useDetails } from './Hackathon';
 
@@ -108,8 +108,6 @@ export function ConnectionCard() {
           <div className="title">{e.name}</div>
           <div className="sub">{e.placeId && g.places[e.placeId] ? g.places[e.placeId].name : ''}</div>
           <div style={{ marginTop: 8 }}><SourceLink url={e.url} /></div>
-          {!rich && <AttendeesSection eventId={n.id} attendeeCount={(e as { attendeeCount?: number | null }).attendeeCount ?? null} />}
-          {!rich && <PostsSection eventId={n.id} count={(e as { postCount?: number }).postCount ?? 0} cover={e.coverUrl ?? null} />}
         </div>
       );
     }
@@ -139,18 +137,52 @@ export function ConnectionCard() {
       {data.groups.size === 0 && <div className="sub" style={{ marginTop: 12 }}>No connections found yet.</div>}
     </>
   );
+  // a room's card keeps its head and actions in place; only the panel under its tabs scrolls
+  const ev = n.kind === 'event' ? g.events[n.id] : null;
+  const evAttendees = ev ? (ev as { attendeeCount?: number | null }).attendeeCount ?? null : null;
+  const evPosts = ev ? (ev as { postCount?: number }).postCount ?? 0 : 0;
+  const roomTabs: RoomTab[] = ev
+    ? [
+        { key: 'overview', label: 'Overview', body: <>{groupsView}{!(evAttendees && evAttendees > 0) && <AttendeesSection eventId={n.id} attendeeCount={evAttendees} />}</> },
+        ...(evAttendees && evAttendees > 0 ? [{ key: 'people', label: 'People', n: evAttendees, body: <AttendeesSection eventId={n.id} attendeeCount={evAttendees} /> }] : []),
+        ...(evPosts > 0 ? [{ key: 'posts', label: 'Posts', n: evPosts, body: <PostsSection eventId={n.id} count={evPosts} cover={ev.coverUrl ?? null} filter /> }] : []),
+      ]
+    : [];
+  const shape = ev ? (rich || roomTabs.length > 1 ? 'hk-card' : 'flex-card') : '';
   return (
-    <div className={`conn-card glass glass-strong card ${rich ? 'hk-card' : ''} ${sel ? '' : 'off'} ${phase === 'ready' ? 'below' : 'below'}`} key={n.kind + n.id}>
+    <div className={`conn-card glass glass-strong card ${shape} ${sel ? '' : 'off'} ${phase === 'ready' ? 'below' : 'below'}`} key={n.kind + n.id}>
       <button className="x" aria-label="Close" onClick={() => select(null)}>
         <svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
       </button>
       {sub}
-      {rich && n.kind === 'event' ? (
-        <HackathonSection
-          e={{ id: n.id, attendeeCount: (g.events[n.id] as { attendeeCount?: number | null }).attendeeCount ?? null, postCount: (g.events[n.id] as { postCount?: number }).postCount ?? 0, coverUrl: g.events[n.id].coverUrl ?? null }}
-          lead={groupsView}
-        />
+      {n.kind === 'person' && g.people[n.id] && <PersonPosts personId={n.id} />}
+      {ev && rich ? (
+        <HackathonSection e={{ id: n.id, attendeeCount: evAttendees, postCount: evPosts, coverUrl: ev.coverUrl ?? null }} lead={groupsView} />
+      ) : ev ? (
+        <RoomTabs tabs={roomTabs} />
       ) : groupsView}
+    </div>
+  );
+}
+
+interface RoomTab { key: string; label: string; n?: number | null; body: ReactNode }
+/** A room's sections as tabs (one section needs no tab bar); the panel scrolls, the card does not. */
+function RoomTabs({ tabs }: { tabs: RoomTab[] }) {
+  const [tab, setTab] = useState(tabs[0]?.key ?? '');
+  const cur = tabs.find((t) => t.key === tab) ?? tabs[0];
+  if (!cur) return null;
+  return (
+    <div className="hk">
+      {tabs.length > 1 && (
+        <div className="hk-tabs" role="tablist">
+          {tabs.map((t) => (
+            <button key={t.key} role="tab" aria-selected={t.key === cur.key} className={t.key === cur.key ? 'on' : ''} onClick={() => setTab(t.key)}>
+              {t.label}{t.n ? <small>{t.n.toLocaleString('en-CA')}</small> : null}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="hk-panel" role={tabs.length > 1 ? 'tabpanel' : undefined}>{cur.body}</div>
     </div>
   );
 }

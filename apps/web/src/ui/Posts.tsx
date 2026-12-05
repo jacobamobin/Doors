@@ -8,7 +8,9 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
-import { useCity, type Platform, type Post } from '@/state/city';
+import { fetchPersonPosts, postsKey, useCity, type Platform, type Post, type PostsBy } from '@/state/city';
+import { useRooms } from '@/state/store';
+import { openPerson } from './openPerson';
 
 const NAME: Record<Platform, string> = { instagram: 'Instagram', x: 'X', tiktok: 'TikTok', linkedin: 'LinkedIn', youtube: 'YouTube' };
 /** platforms whose embed loads reliably in a frame */
@@ -50,38 +52,120 @@ export const useLightbox = create<LightboxState>((set, get) => ({
   step: (d) => { const { posts, i } = get(); if (posts.length) set({ i: (i + d + posts.length) % posts.length }); },
 }));
 
-/** A row of post tiles: three in view, the rest a scroll away. */
-export function PostStrip({ posts, cover = null }: { posts: Post[]; cover?: string | null }) {
-  const open = useLightbox((s) => s.open);
+/** The accounts tagged in a post, without its author: the ones we can name (linked people first). */
+export function tagged(p: Post) {
+  const out: { handle: string; personId: string | null; name: string | null }[] = [];
+  const seen = new Set<string>();
+  const author = (p.author ?? '').replace(/^@/, '').toLowerCase();
+  for (const m of Array.isArray(p.mentions) ? p.mentions : []) {
+    if (!m || typeof m.handle !== 'string') continue;
+    const key = m.personId ?? m.handle.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if ((p.personId && m.personId === p.personId) || m.handle.replace(/^@/, '').toLowerCase() === author || (m.name && m.name.toLowerCase() === author)) continue;
+    out.push(m);
+  }
+  return out.sort((x, y) => Number(!!y.personId) - Number(!!x.personId));
+}
+const label = (m: { handle: string; name: string | null }) => m.name ?? `@${m.handle.replace(/^@/, '')}`;
+
+/** Someone tagged in a post: opens the person (on the map, or asks about them). Only named or linked
+ *  accounts are buttons; a bare handle is just text. */
+export function TagChip({ m, small = false }: { m: { handle: string; personId: string | null; name: string | null }; small?: boolean }) {
+  const inGraph = useRooms((s) => !!m.personId && !!s.graph?.people[m.personId]);
+  if (!m.personId && !m.name) return <span className={`ptag plain ${small ? 'sm' : ''}`}>{label(m)}</span>;
+  const name = label(m);
   return (
-    <div className="pstrip" role="list">
-      {posts.map((p, i) => (
-        <button key={p.url} role="listitem" className={`ptile ${p.kind === 'reel' || p.kind === 'video' ? 'tall' : ''}`} onClick={() => open(posts, i, cover)} title={p.caption ?? p.url}>
-          <span className="pt-hd"><PlatformIcon p={p.platform} />{p.kind === 'reel' ? <em>Reel</em> : p.kind === 'video' ? <em>Video</em> : null}</span>
-          <span className="pt-cap">{p.caption ?? 'Open the post'}</span>
-          <span className="pt-by">{p.author ?? NAME[p.platform]}</span>
-        </button>
-      ))}
+    <button className={`ptag ${inGraph ? 'in' : ''} ${small ? 'sm' : ''}`} title={inGraph ? `Show ${name} on the map` : `Ask about ${name}`}
+      onClick={(ev) => { ev.stopPropagation(); openPerson({ personId: m.personId, name }, `Show me posts with ${name}`); }}>
+      {name}
+    </button>
+  );
+}
+
+function Tile({ p, onOpen, showEvent }: { p: Post; onOpen: () => void; showEvent: boolean }) {
+  const [thumb, setThumb] = useState(!!p.thumbUrl);
+  useEffect(() => setThumb(!!p.thumbUrl), [p.thumbUrl]);
+  const tags = tagged(p).filter((m) => m.personId || m.name);
+  const by = showEvent && p.eventName ? p.eventName : p.author ?? NAME[p.platform];
+  return (
+    <div role="listitem" className={`ptile ${p.kind === 'reel' || p.kind === 'video' ? 'tall' : ''} ${thumb ? 'thumb' : ''}`}>
+      {thumb && p.thumbUrl && <img className="pt-img" src={p.thumbUrl} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setThumb(false)} />}
+      <button className="pt-open" onClick={onOpen} title={p.caption ?? p.url} aria-label={`Open the ${NAME[p.platform]} post${p.author ? ` by ${p.author}` : ''}`} />
+      <span className="pt-hd"><PlatformIcon p={p.platform} />{p.kind === 'reel' ? <em>Reel</em> : p.kind === 'video' ? <em>Video</em> : null}</span>
+      <span className="pt-cap">{p.caption ?? 'Open the post'}</span>
+      {tags.length > 0 && (
+        <span className="pt-tags">
+          <TagChip m={tags[0]} small />
+          {tags.length > 1 && <small>+{tags.length - 1}</small>}
+        </span>
+      )}
+      <span className="pt-by">{by}</span>
     </div>
   );
 }
 
-/** The "Posts" section of an event card: loads on mount, shimmer while it does. */
-export function PostsSection({ eventId, count, cover = null }: { eventId: string; count: number; cover?: string | null }) {
-  const entry = useCity((s) => s.posts[eventId]);
+/** A row of post tiles: three in view, the rest a scroll away. `showEvent` puts the event under each
+ *  tile instead of the author (a person's posts span events). */
+export function PostStrip({ posts, cover = null, showEvent = false }: { posts: Post[]; cover?: string | null; showEvent?: boolean }) {
+  const open = useLightbox((s) => s.open);
+  return (
+    <div className="pstrip" role="list">
+      {posts.map((p, i) => <Tile key={p.url} p={p} showEvent={showEvent} onOpen={() => open(posts, i, cover)} />)}
+    </div>
+  );
+}
+
+const BY: [PostsBy, string][] = [['all', 'All'], ['organisers', 'Organisers'], ['people', 'People']];
+
+/** The "Posts" section of an event card: loads on mount, shimmer while it does. With `filter`, a
+ *  switch between everyone's posts, the organisers' own and everyone else's. */
+export function PostsSection({ eventId, count, cover = null, filter = false }: { eventId: string; count: number; cover?: string | null; filter?: boolean }) {
+  const [by, setBy] = useState<PostsBy>('all');
+  useEffect(() => setBy('all'), [eventId]);
+  const entry = useCity((s) => s.posts[postsKey(eventId, by)]);
   const loadPosts = useCity((s) => s.loadPosts);
-  useEffect(() => { if (count > 0) void loadPosts(eventId); }, [eventId, count, loadPosts]);
+  useEffect(() => { if (count > 0) void loadPosts(eventId, by); }, [eventId, count, by, loadPosts]);
   if (count <= 0) return null;
   const status = entry?.status ?? 'loading';
+  const who = by === 'organisers' ? ' from the organisers' : by === 'people' ? ' from attendees' : '';
   return (
     <div className="posts">
-      <div className="sect">Posts · {entry?.status === 'ready' ? entry.posts.length : count}</div>
+      <div className="sect posts-hd">
+        <span>Posts · {entry?.status === 'ready' ? entry.posts.length : by === 'all' ? count : '…'}</span>
+        {filter && (
+          <span className="pby" role="radiogroup" aria-label="Whose posts">
+            {BY.map(([k, l]) => <button key={k} role="radio" aria-checked={by === k} className={by === k ? 'on' : ''} onClick={() => setBy(k)}>{l}</button>)}
+          </span>
+        )}
+      </div>
       {status === 'loading' && (
         <div className="pstrip">{[0, 1, 2].map((i) => <span key={i} className="ptile skel" />)}</div>
       )}
       {status === 'ready' && entry.posts.length > 0 && <PostStrip posts={entry.posts} cover={cover} />}
-      {status === 'ready' && entry.posts.length === 0 && <div className="sub">No public posts found yet.</div>}
+      {status === 'ready' && entry.posts.length === 0 && <div className="sub">No public posts found{who} yet.</div>}
       {status === 'error' && <div className="sub">Posts could not be loaded right now.</div>}
+    </div>
+  );
+}
+
+const personCache = new Map<string, Post[]>();
+/** A person's posts, authored or tagged, across events; nothing at all when they have none. */
+export function PersonPosts({ personId }: { personId: string }) {
+  const [posts, setPosts] = useState<Post[] | null>(() => personCache.get(personId) ?? null);
+  useEffect(() => {
+    const hit = personCache.get(personId);
+    setPosts(hit ?? null);
+    if (hit) return;
+    let live = true;
+    fetchPersonPosts(personId).then((r) => { personCache.set(personId, r); if (live) setPosts(r); }, () => { if (live) setPosts([]); });
+    return () => { live = false; };
+  }, [personId]);
+  if (!posts?.length) return null;
+  return (
+    <div className="posts">
+      <div className="sect">Posts · {posts.length}</div>
+      <PostStrip posts={posts} showEvent />
     </div>
   );
 }
@@ -167,15 +251,31 @@ export function Lightbox() {
           {post && <Embed post={p} cover={cover} />}
           <div className="lb-bar">
             <span className="lb-who"><PlatformIcon p={p.platform} />{p.author ?? NAME[p.platform]}</span>
+            {typeof p.likeCount === 'number' && p.likeCount > 0 && <span className="lb-likes" title="Likes">♥ {p.likeCount.toLocaleString('en-CA')}</span>}
             <span className="lb-n">{posts.length > 1 ? `${i + 1} of ${posts.length}` : ''}</span>
             {/* a caption card carries its own link */}
             {embeddable(p) && <a className="btn xs" href={p.url} target="_blank" rel="noreferrer">Open on {NAME[p.platform]} ↗</a>}
           </div>
+          <PostMeta p={p} />
           {posts.length > 1 && <button className="lb-nav prev" aria-label="Previous post" onClick={() => step(-1)}><svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M10 3 5 8l5 5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg></button>}
           {posts.length > 1 && <button className="lb-nav next" aria-label="Next post" onClick={() => step(1)}><svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="m6 3 5 5-5 5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg></button>}
           <button className="lb-x" aria-label="Close" onClick={close}><svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>
         </div>
       )}
+    </div>
+  );
+}
+
+/** Under the post: the event (for a person's posts), who is tagged, and the hashtags. */
+function PostMeta({ p }: { p: Post }) {
+  const tags = tagged(p);
+  const hash = (Array.isArray(p.hashtags) ? p.hashtags : []).filter((h) => typeof h === 'string' && h).slice(0, 6);
+  if (!tags.length && !hash.length && !p.eventName) return null;
+  return (
+    <div className="lb-meta">
+      {p.eventName && <span className="lb-ev">At {p.eventName}</span>}
+      {tags.length > 0 && <span className="lb-tags"><small>With</small>{tags.slice(0, 8).map((m) => <TagChip key={m.personId ?? m.handle} m={m} />)}{tags.length > 8 && <small>+{tags.length - 8}</small>}</span>}
+      {hash.length > 0 && <span className="lb-hash">{hash.map((h) => `#${h.replace(/^#/, '')}`).join(' ')}</span>}
     </div>
   );
 }
