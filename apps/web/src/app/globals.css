@@ -662,3 +662,7 @@ html.demo nextjs-portal, html.demo [data-dev-only] { display: none !important; }
 .hit.none { cursor: default; height: auto; min-height: 36px; padding: 8px 10px; }
 .hit.none small { white-space: normal; }
 .scrub { touch-action: none; }
+/* text that sits straight on the map always has a plate or a halo under it */
+.who h2 { text-shadow: 0 0 2px rgba(244,242,238,0.95), 0 0 14px rgba(244,242,238,0.95), 0 0 28px rgba(244,242,238,0.8); }
+.who p { width: fit-content; max-width: min(560px, 92vw); margin: 10px auto 26px; padding: 7px 16px; border-radius: var(--r-pill); color: #3f3f4a; background: rgba(255,255,255,0.84); -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter); box-shadow: var(--glass-edge), var(--shadow-xs); }
+.hull-label { text-shadow: 0 0 2px rgba(244,242,238,0.95), 0 0 10px rgba(244,242,238,0.95); }
