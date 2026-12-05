@@ -133,29 +133,75 @@ export async function addEdge(e: Omit<Edge, 'id' | 'confirmed'>): Promise<void> 
     on conflict (src_kind, src_id, dst_kind, dst_id, kind, source_url) do nothing`;
 }
 
-/** The session's graph: everything in session_items, plus the session owner, the places of its events, and edges among them. Already visible(). */
+export const HERE_NOW = "You're here now";
+
+async function mergeMaps() {
+  const db = sql();
+  const ev = new Map<string, string>(), pl = new Map<string, string>();
+  for (const r of await db`select id, merged_into from events where merged_into is not null`) ev.set(r.id, r.merged_into);
+  for (const r of await db`select id, merged_into from places where merged_into is not null`) pl.set(r.id, r.merged_into);
+  const follow = (m: Map<string, string>, id: string) => { let c = id; for (let i = 0; i < 6 && m.has(c); i++) c = m.get(c)!; return c; };
+  return { ev, pl, event: (id: string) => follow(ev, id), place: (id: string) => follow(pl, id) };
+}
+
+/** Soft merge: the loser keeps its row but every read resolves to the winner. */
+export async function mergeEvents(loserId: string, winnerId: string) {
+  if (loserId === winnerId) return;
+  const db = sql();
+  await db`update events w set ends_at = coalesce(w.ends_at, l.ends_at), starts_at = coalesce(w.starts_at, l.starts_at), place_id = coalesce(w.place_id, l.place_id)
+    from events l where w.id = ${winnerId} and l.id = ${loserId}`;
+  await db`update events set merged_into = ${winnerId} where id = ${loserId}`;
+}
+export async function mergePlaces(loserId: string, winnerId: string) {
+  if (loserId === winnerId) return;
+  await sql()`update places set merged_into = ${winnerId} where id = ${loserId}`;
+}
+
+/** Sets or clears an event's map location (used when a location could not be placed precisely). */
+export async function setEventLocation(id: string, lat: number | null, lng: number | null, placeId: string | null) {
+  await sql()`update events set lat = ${lat}, lng = ${lng}, place_id = ${placeId} where id = ${id}`;
+}
+
+/**
+ * The session's graph: everything in session_items, plus the session owner, the places of its events, edges among them, and
+ * anyone who has said "You're here now" at one of its events. Merged events and places resolve to the surviving row. Already visible().
+ */
 export async function loadGraph(sessionId: string): Promise<Graph> {
   const db = sql();
   const [s] = await db`select person_id from sessions where id = ${sessionId}`;
   if (!s) throw new Error('unknown session');
+  const m = await mergeMaps();
   const items = await db`select kind, node_id from session_items where session_id = ${sessionId}`;
   const ids = (k: string) => items.filter((i) => i.kind === k).map((i) => i.node_id as string);
-  const personIds = [...new Set([...ids('person'), ...(s.person_id ? [s.person_id as string] : [])])];
-  const eventIds = ids('event');
+  const eventIds = [...new Set(ids('event').map(m.event))];
+  const evWithLosers = [...new Set([...eventIds, ...[...m.ev.keys()].filter((k) => eventIds.includes(m.event(k)))])];
+  const here = evWithLosers.length
+    ? await db`select distinct src_id from edges where kind = 'attended' and evidence = ${HERE_NOW} and dst_id = any(${evWithLosers}::uuid[])`
+    : [];
+  const personIds = [...new Set([...ids('person'), ...here.map((r) => r.src_id as string), ...(s.person_id ? [s.person_id as string] : [])])];
   const people = personIds.length ? await db`select * from people where id = any(${personIds}::uuid[])` : [];
   const events = eventIds.length ? await db`select * from events where id = any(${eventIds}::uuid[])` : [];
-  const placeIds = [...new Set([...ids('place'), ...events.map((e) => e.place_id).filter(Boolean)])] as string[];
+  const placeIds = [...new Set([...ids('place').map(m.place), ...events.map((e) => e.place_id).filter(Boolean).map((x) => m.place(x as string))])] as string[];
   const places = placeIds.length ? await db`select * from places where id = any(${placeIds}::uuid[])` : [];
-  const all = [...personIds, ...eventIds, ...placeIds];
-  const edges = all.length
-    ? await db`select * from edges where src_id = any(${all}::uuid[]) and dst_id = any(${all}::uuid[])`
-    : [];
+  const plWithLosers = [...new Set([...placeIds, ...[...m.pl.keys()].filter((k) => placeIds.includes(m.place(k)))])];
+  const all = [...personIds, ...evWithLosers, ...plWithLosers];
+  const rows = all.length ? await db`select * from edges where src_id = any(${all}::uuid[]) and dst_id = any(${all}::uuid[])` : [];
+  const fix = (r: { kind: string; id: string }) => ({ kind: r.kind, id: r.kind === 'event' ? m.event(r.id) : r.kind === 'place' ? m.place(r.id) : r.id });
+  const seen = new Map<string, Edge>();
+  for (const r of rows) {
+    const e = edgeOf(r);
+    e.src = fix(e.src) as Edge['src'];
+    e.dst = fix(e.dst) as Edge['dst'];
+    const k = `${e.src.id}|${e.dst.id}|${e.kind}`;
+    const prev = seen.get(k);
+    if (!prev || (e.confirmed && !prev.confirmed)) seen.set(k, e);
+  }
   const g: Graph = {
     meId: (s.person_id as string | null) ?? '',
     people: Object.fromEntries(people.map((r) => [r.id, personOf(r)])),
-    events: Object.fromEntries(events.map((r) => [r.id, eventOf(r)])),
+    events: Object.fromEntries(events.map((r) => [r.id, { ...eventOf(r), placeId: r.place_id ? m.place(r.place_id) : null }])),
     places: Object.fromEntries(places.map((r) => [r.id, placeOf(r)])),
-    edges: edges.map(edgeOf),
+    edges: [...seen.values()],
   };
   return visible(g);
 }
