@@ -122,6 +122,14 @@ export function doorStats(door: Pick<DoorResponse, 'known' | 'oneHop' | 'outside
   ] };
 }
 
+/** StreetPass list answers: how many passes were hung out / talked / brief (none for a single pass or a follow-up draft). */
+export function passStats(blocks: Block[]): Block | null {
+  const pb = blocks.find((b) => b.type === 'passes');
+  if (!pb || pb.type !== 'passes' || pb.followUp || pb.passes.length < 2) return null;
+  const n = (s: string) => pb.passes.filter((p) => p.strength === s).length;
+  return { type: 'stats', title: null, items: [{ label: 'Hung out', value: n('hung out') }, { label: 'Talked', value: n('talked') }, { label: 'Brief', value: n('brief') }] };
+}
+
 /** "Built the most with": the projects and events you share with your top teammates, by date. */
 export function sharedTimeline(g: Graph, personIds: string[]): Block | null {
   const items: Extract<Block, { type: 'timeline' }>['items'] = [];

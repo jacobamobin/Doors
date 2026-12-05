@@ -1,0 +1,27 @@
+'use client';
+/** Renderer for the `passes` block (StreetPass answers): one row per pass (where, when, how long), and an optional short follow-up. */
+import { useState } from 'react';
+import type { Block } from './blocks';
+import { PassRow } from '@/ui/StreetPass';
+import { More } from './cards';
+
+export function PassesBlock({ block, cap = 6 }: { block: Extract<Block, { type: 'passes' }>; cap?: number }) {
+  const [all, setAll] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const shown = all ? block.passes : block.passes.slice(0, cap);
+  const f = block.followUp;
+  return (
+    <div className="comp c-passes">
+      {block.title && <div className="sect" style={{ marginTop: 6 }}>{block.title}</div>}
+      {shown.map((p) => <PassRow key={`${p.personId}${p.firstAt}`} p={p} />)}
+      {block.passes.length > cap && <More n={block.passes.length - cap} open={all} onClick={() => setAll(!all)} />}
+      {f && (
+        <div className="sp-follow">
+          {f.subject && <div className="kicker">Subject: {f.subject}</div>}
+          <p>{f.body}</p>
+          <button className="btn xs" onClick={async () => { try { await navigator.clipboard.writeText(f.body); } catch { /* blocked */ } setCopied(true); setTimeout(() => setCopied(false), 1600); }}>{copied ? 'Copied' : 'Copy'}</button>
+        </div>
+      )}
+    </div>
+  );
+}

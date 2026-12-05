@@ -5,6 +5,7 @@ import { PgJobStore } from './queue.pg';
 import { enqueue, type EnqueueOutcome } from './queue';
 import { classifyEventUrl, classifyUserEventUrl } from './luma';
 import type { AgentEvent } from './types';
+import { recordPing } from './streetpass';
 
 const store = () => new PgJobStore();
 
@@ -31,10 +32,20 @@ export async function getCandidates(sessionId: string): Promise<{ status: 'pendi
   const s = await getSession(sessionId);
   if (!s) return null;
   const [job] = await sql()`select status, result from jobs where dedupe_key = ${'resolve_candidates:' + normName(s.name_input)}`;
-  if (job?.status === 'done') return { status: 'ready', candidates: (job.result?.data?.candidates as Candidate[]) ?? [emptyCandidate(s.name_input)] };
+  if (job?.status === 'done') return { status: 'ready', candidates: await pinnedPhotos((job.result?.data?.candidates as Candidate[]) ?? [emptyCandidate(s.name_input)]) };
   // A dead lookup must not trap the user: they can still start from their name.
   if (job?.status === 'dead') return { status: 'ready', candidates: [emptyCandidate(s.name_input)] };
   return { status: 'pending', candidates: [] };
+}
+
+/** A candidate whose person chose their own photo (people.photo_pinned) shows that photo, not the one the cached lookup saw. */
+async function pinnedPhotos(cands: Candidate[]): Promise<Candidate[]> {
+  const handles = cands.map((c) => c.devpost?.toLowerCase()).filter((h): h is string => !!h);
+  if (!handles.length) return cands;
+  const rows = await sql()`select lower(devpost) as h, photo_url from people where photo_pinned and lower(devpost) = any(${handles}::text[])`.catch(() => []);
+  if (!rows.length) return cands;
+  const by = new Map(rows.map((r) => [r.h as string, r.photo_url as string | null]));
+  return cands.map((c) => (c.devpost && by.has(c.devpost.toLowerCase()) ? { ...c, photoUrl: by.get(c.devpost.toLowerCase()) ?? c.photoUrl } : c));
 }
 
 export async function pickCandidate(sessionId: string, candidateId: string): Promise<{ personId: string } | { error: string }> {
@@ -212,16 +223,19 @@ export async function startSessionForDevpost(name: string, devpost: string, test
  * The client's location signal for a session. With coordinates: store them and check presence now. With null (location turned off):
  * forget the coordinates and hide this person's "You're here now" edges so nothing says they are somewhere.
  */
-export async function setSessionLocation(sessionId: string, lat: number | null, lng: number | null): Promise<boolean> {
+export async function setSessionLocation(sessionId: string, lat: number | null, lng: number | null): Promise<{ passes: { personId: string; fresh: boolean }[] } | false> {
   const s = await getSession(sessionId);
   if (!s) return false;
+  let passes: { personId: string; fresh: boolean }[] = [];
   const db = sql();
   const on = lat != null && lng != null;
   await db`update sessions set lat = ${on ? lat : null}, lng = ${on ? lng : null} where id = ${sessionId}`;
   if (s.person_id) {
     if (on) await markPresence(sessionId, s.person_id as string, lat, lng, !!s.test).catch((e) => console.error('presence failed', String(e)));
     else await db`update edges set hidden = true where src_id = ${s.person_id} and evidence = ${HERE_NOW} and not hidden`;
+    // StreetPass rides on the location call: a ping is recorded and matched only while the person has it on (recordPing checks).
+    if (on) passes = await recordPing(sessionId, lat, lng).catch((e) => { console.error('streetpass ping failed', String(e)); return []; });
     forgetGraphs();
   }
-  return true;
+  return { passes };
 }

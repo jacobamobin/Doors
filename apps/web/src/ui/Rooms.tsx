@@ -1,5 +1,6 @@
 'use client';
 import { turnLocationOn } from './location';
+import { StreetPassButton, StreetPassPanel, StreetPassToast } from './StreetPass';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
 import { isDemo, isFixture } from '@/state/api';
@@ -88,6 +89,7 @@ function ViewToggle() {
         </button>
       )}
       {view === 'map' && <LocationToggle />}
+      {view === 'map' && <StreetPassButton />}
     </div>
   );
 }
@@ -218,6 +220,8 @@ export function Rooms() {
         <ViewToggle />
         <HereNow />
         <IntroListener />
+        <StreetPassPanel />
+        <StreetPassToast />
       </div>
       <Lightbox />
       <Candidates />

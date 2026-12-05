@@ -1,5 +1,6 @@
 import { computeDoor, type DoorRow, type PathStep, type SharedHistory } from './graph';
-import type { Channel } from './draft';
+import type { Channel, CompanyTier } from './draft';
+import type { PassOut } from './streetpass';
 import type { CityEvent } from './citydb';
 import type { Graph, NodeRef, Person } from './types';
 import type { GenBlock } from './genui';
@@ -22,6 +23,8 @@ export type Block =
   | { type: 'flyTo'; ref: NodeRef }
   | { type: 'confirm'; action: 'add_event' | 'research'; label: string; payload: Record<string, unknown> }
   // composable blocks (genui.ts): stats, timeline, compare, chips, bars, callout, steps, minimap; validated before sending
+  // StreetPass: people the user crossed paths with (each with where, when and how long), and optionally a short follow-up to one of them.
+  | { type: 'passes'; title: string; passes: PassOut[]; followUp?: { toId: string; tier: CompanyTier; channel: Channel; subject: string | null; body: string } | null }
   | GenBlock;
 
 export interface EventPost {

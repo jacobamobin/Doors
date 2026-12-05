@@ -78,6 +78,8 @@ export interface Edge {
 
 export interface Graph {
   meId: string;
+  /** StreetPass encounters between the owner and others (see passrule.ts). Real ones always; sample (demo) ones only in StreetPass answers. */
+  streetpass?: import('./passrule').GraphPass[];
   people: Record<string, Person>;
   events: Record<string, Event>;
   places: Record<string, Place>;

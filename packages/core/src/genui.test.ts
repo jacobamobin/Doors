@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { checkGenBlock, composeAnswer, composeLayout, doorStats, placeBlocks, readLayout, sanitizeBlocks, type ComposeCall } from './genui';
+import { checkGenBlock, composeAnswer, composeLayout, doorStats, passStats, placeBlocks, readLayout, sanitizeBlocks, type ComposeCall } from './genui';
 import type { Answer, Block } from './blocks';
 import type { Graph, Person } from './types';
 
@@ -28,6 +28,13 @@ describe('composable block schema', () => {
     const out = sanitizeBlocks({ blocks: [fallback.blocks[0], stats, { type: 'stats', items: [] }, fallback.blocks[1]], followUps: [] }, g);
     expect(out.blocks.map((b) => (b as Block).type)).toEqual(['text', 'stats', 'people']);
     expect(out.blocks[2]).toBe(fallback.blocks[1]);
+  });
+  test('passStats counts pass strengths and passes the passes block through sanitize unchanged', () => {
+    const passes = { type: 'passes', title: 'T', passes: [{ strength: 'hung out' }, { strength: 'talked' }, { strength: 'talked' }] } as never as Block;
+    const b = passStats([passes]);
+    expect(b?.type === 'stats' && b.items.map((i) => i.value)).toEqual([1, 2, 0]);
+    expect(sanitizeBlocks({ blocks: [passes] }, g).blocks[0]).toBe(passes);
+    expect(passStats([{ ...passes, followUp: {} } as never])).toBeNull();
   });
   test('doorStats counts the three tiers', () => {
     const b = doorStats({ known: [{}] as never, oneHop: [{}, {}] as never, outside: [] });

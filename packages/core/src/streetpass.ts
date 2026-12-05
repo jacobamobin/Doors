@@ -1,0 +1,177 @@
+// StreetPass: opt-in "who did I cross paths with". Pings ride on the session's location call while StreetPass is on; each ping is matched
+// against other opted-in people's pings in one query (about 40 m and 5 minutes apart, or both at the same small event that is on now).
+// Pings are kept 48 hours. Encounters are kept until the person asks to forget them. See README "StreetPass and privacy".
+import { sql } from './sql';
+import { getSession } from './sessions';
+import { forgetGraphs } from './db';
+import { strengthOf, type GraphPass, type PassStrength } from './passrule';
+import type { Graph } from './types';
+
+export interface PassOut {
+  personId: string;
+  name: string;
+  photoUrl: string | null;
+  role: string | null;
+  eventId: string | null;
+  eventName: string | null;
+  placeId: string | null;
+  placeName: string | null;
+  lat: number | null;
+  lng: number | null;
+  firstAt: string;
+  lastAt: string;
+  minutes: number;
+  count: number;
+  strength: PassStrength;
+  /** Sample data for a demo: the UI marks it, and it is never presented as a real record. */
+  demo: boolean;
+}
+export interface StreetPassState { enabled: boolean; since: string | null; encounters: PassOut[] }
+
+/** Pings older than this are deleted. */
+export const PING_RETENTION_HOURS = 48;
+/** Two pings this close in metres and minutes are a pass. */
+export const PASS_METRES = 40;
+export const PASS_MINUTES = 5;
+/** An event with this many registered or fewer counts as "small": being there together is a pass without the 40 m test. */
+const SMALL_EVENT = 60;
+
+const iso = (d: unknown) => new Date(d as string).toISOString();
+
+async function ownerOf(sessionId: string): Promise<{ personId: string | null; test: boolean } | null> {
+  const s = await getSession(sessionId);
+  return s ? { personId: (s.person_id as string | null) ?? null, test: !!s.test } : null;
+}
+
+export async function streetPassEnabled(personId: string): Promise<boolean> {
+  const [r] = await sql()`select enabled from streetpass_optin where person_id = ${personId}`;
+  return !!r?.enabled;
+}
+
+/** Turns StreetPass on or off for the session's person. Off stops recording at once; earlier passes stay until forgotten. */
+export async function setStreetPass(sessionId: string, enabled: boolean): Promise<{ ok: true; enabled: boolean } | { error: string }> {
+  const o = await ownerOf(sessionId);
+  if (!o) return { error: 'unknown session' };
+  if (!o.personId) return { error: 'pick who you are first' };
+  const db = sql();
+  if (enabled) {
+    const [s] = await db`select lat, lng from sessions where id = ${sessionId}`;
+    if (s?.lat == null || s?.lng == null) return { error: 'Turn location on first' };
+  }
+  await db`insert into streetpass_optin (person_id, session_id, enabled, since, demo) values (${o.personId}, ${sessionId}, ${enabled}, now(), false)
+    on conflict (person_id) do update set enabled = excluded.enabled, session_id = excluded.session_id,
+      since = case when streetpass_optin.enabled = excluded.enabled then streetpass_optin.since else now() end, demo = false`;
+  if (!enabled) await db`delete from streetpass_pings where person_id = ${o.personId}`;
+  forgetGraphs();
+  return { ok: true, enabled };
+}
+
+/** "Forget my passes": deletes every encounter and ping of the session's person (and turns recording off). */
+export async function forgetStreetPass(sessionId: string): Promise<{ ok: true; deleted: number } | { error: string }> {
+  const o = await ownerOf(sessionId);
+  if (!o) return { error: 'unknown session' };
+  if (!o.personId) return { ok: true, deleted: 0 };
+  const db = sql();
+  const gone = await db`delete from streetpass_encounters where a_person = ${o.personId} or b_person = ${o.personId} returning id`;
+  await db`delete from streetpass_pings where person_id = ${o.personId}`;
+  await db`update streetpass_optin set enabled = false, since = now() where person_id = ${o.personId}`;
+  forgetGraphs();
+  return { ok: true, deleted: gone.length };
+}
+
+/** Every encounter of a person, newest first, with the other person's name, photo and role. `demo: false` leaves sample rows out. */
+export async function listPasses(personId: string, opts: { demo: boolean; limit?: number }): Promise<PassOut[]> {
+  const rows = await sql()`select x.*, p.name, p.photo_url, p.public_role, p.job_title, p.company, p.headline,
+      ev.name as event_name, coalesce(x.place_id, ev.place_id) as pid, pl.name as place_name
+    from (select case when a_person = ${personId} then b_person else a_person end as other, * from streetpass_encounters
+          where (a_person = ${personId} or b_person = ${personId}) and (${opts.demo} or not demo)) x
+    join people p on p.id = x.other and not p.hidden
+    left join events ev on ev.id = x.event_id
+    left join places pl on pl.id = coalesce(x.place_id, ev.place_id)
+    order by x.last_at desc limit ${opts.limit ?? 200}`;
+  return rows.map((r) => {
+    const minutes = Math.round((Number(r.seconds) / 60) * 10) / 10;
+    const count = Number(r.count);
+    return {
+      personId: r.other, name: r.name, photoUrl: r.photo_url ?? null,
+      role: r.public_role ?? (r.job_title && r.company ? `${r.job_title} at ${r.company}` : null) ?? r.headline ?? null,
+      eventId: r.event_id ?? null, eventName: r.event_name ?? null, placeId: r.pid ?? null, placeName: r.place_name ?? null,
+      lat: r.lat ?? null, lng: r.lng ?? null, firstAt: iso(r.first_at), lastAt: iso(r.last_at), minutes, count,
+      strength: strengthOf(minutes, count), demo: !!r.demo,
+    };
+  });
+}
+
+export async function streetPassState(sessionId: string): Promise<StreetPassState | null> {
+  const o = await ownerOf(sessionId);
+  if (!o) return null;
+  if (!o.personId) return { enabled: false, since: null, encounters: [] };
+  const [opt] = await sql()`select enabled, since from streetpass_optin where person_id = ${o.personId}`;
+  return { enabled: !!opt?.enabled, since: opt?.since ? iso(opt.since) : null, encounters: await listPasses(o.personId, { demo: true }) };
+}
+
+export const toGraphPass = (p: PassOut): GraphPass => ({
+  personId: p.personId, eventId: p.eventId, eventName: p.eventName, placeName: p.placeName, firstAt: p.firstAt, lastAt: p.lastAt, minutes: p.minutes, count: p.count, demo: p.demo,
+});
+
+/**
+ * The graph as StreetPass answers see it: every pass of the owner, sample ones included, and the people in them. Only used inside
+ * StreetPass answers, so sample passes never change door tiers, routes or answers anywhere else.
+ */
+export async function withAllPasses(g: Graph): Promise<{ g: Graph; passes: PassOut[] }> {
+  if (!g.meId) return { g, passes: [] };
+  const passes = await listPasses(g.meId, { demo: true });
+  const people = { ...g.people };
+  if (passes.some((p) => !people[p.personId])) {
+    const { personOf } = await import('./db');
+    const ids = [...new Set(passes.filter((p) => !people[p.personId]).map((p) => p.personId))];
+    for (const r of await sql()`select * from people where id = any(${ids}::uuid[]) and not hidden`) people[r.id] = personOf(r);
+  }
+  return { g: { ...g, people, streetpass: passes.map(toGraphPass) }, passes };
+}
+
+/**
+ * Records one location ping for a person who has StreetPass on and matches it, in one statement, against other opted-in people's pings
+ * within PASS_METRES and PASS_MINUTES (or at the same small event that is on now). Each match creates or extends that pair's encounter for
+ * the day: pings minutes apart add the time between them; a gap over 10 minutes is a new meeting (count + 1).
+ * Returns the people newly met by this ping. Test sessions record nothing.
+ */
+export async function recordPing(sessionId: string, lat: number, lng: number): Promise<{ personId: string; fresh: boolean }[]> {
+  const o = await ownerOf(sessionId);
+  if (!o?.personId || o.test || !(await streetPassEnabled(o.personId))) return [];
+  const db = sql();
+  const dLat = PASS_METRES / 111_000, dLng = PASS_METRES / (111_000 * Math.cos((lat * Math.PI) / 180));
+  const rows = await db`with here as (
+      select id as event_id, place_id from events
+      where merged_into is null and lat is not null and lng is not null and starts_at is not null and starts_at <= now()
+        and coalesce(ends_at, starts_at + (case when kind = 'hackathon' then interval '48 hours' else interval '4 hours' end)) >= now()
+        and 6371000 * 2 * asin(sqrt(power(sin(radians(lat - ${lat}) / 2), 2) + cos(radians(${lat})) * cos(radians(lat)) * power(sin(radians(lng - ${lng}) / 2), 2))) <= 300
+      order by starts_at desc limit 1),
+    me as (
+      insert into streetpass_pings (person_id, lat, lng, event_id) values (${o.personId}, ${lat}, ${lng}, (select event_id from here))
+      returning person_id, lat, lng, event_id, at),
+    small as (
+      select ev.id from events ev join me on me.event_id = ev.id where coalesce(ev.attendee_count, 0) <= ${SMALL_EVENT} and ev.url not like '%devpost.com%'),
+    hits as (
+      select distinct p.person_id as other from streetpass_pings p cross join me
+      join streetpass_optin o on o.person_id = p.person_id and o.enabled
+      where p.person_id <> me.person_id
+        and p.at between me.at - make_interval(mins => ${PASS_MINUTES}) and me.at + make_interval(mins => ${PASS_MINUTES})
+        and ((p.lat between me.lat - ${dLat} and me.lat + ${dLat} and p.lng between me.lng - ${dLng} and me.lng + ${dLng}
+              and 6371000 * 2 * asin(sqrt(power(sin(radians(p.lat - me.lat) / 2), 2) + cos(radians(me.lat)) * cos(radians(p.lat)) * power(sin(radians(p.lng - me.lng) / 2), 2))) <= ${PASS_METRES})
+          or (me.event_id is not null and p.event_id = me.event_id and exists (select 1 from small))))
+    insert into streetpass_encounters (a_person, b_person, event_id, place_id, lat, lng, first_at, last_at, seconds, count, demo, day)
+    select least(me.person_id, hits.other), greatest(me.person_id, hits.other), me.event_id, (select place_id from here), me.lat, me.lng, me.at, me.at, 30, 1, false,
+      (me.at at time zone 'America/Toronto')::date
+    from hits cross join me
+    on conflict (a_person, b_person, (coalesce(event_id, '00000000-0000-0000-0000-000000000000'::uuid)), day) do update set
+      seconds = streetpass_encounters.seconds + case when excluded.last_at - streetpass_encounters.last_at <= interval '10 minutes'
+        then greatest(0, least(300, extract(epoch from excluded.last_at - streetpass_encounters.last_at)))::int else 30 end,
+      count = streetpass_encounters.count + case when excluded.last_at - streetpass_encounters.last_at > interval '10 minutes' then 1 else 0 end,
+      last_at = greatest(streetpass_encounters.last_at, excluded.last_at)
+    returning case when a_person = ${o.personId} then b_person else a_person end as other, (xmax = 0) as fresh`;
+  // Retention: pings live 48 hours.
+  await db`delete from streetpass_pings where at < now() - make_interval(hours => ${PING_RETENTION_HOURS})`.catch(() => {});
+  if (rows.length) forgetGraphs();
+  return rows.map((r) => ({ personId: r.other as string, fresh: !!r.fresh }));
+}

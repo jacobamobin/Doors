@@ -1144,3 +1144,42 @@ a.att-row:hover, button.att-row:hover { background: rgba(255,255,255,0.8); }
   .g-skel .skel { animation: none; }
   .g-chip, .g-map .mm { transition: none; }
 }
+/* ---------------------------------------------------------------- StreetPass */
+.sp-btn { position: relative; }
+.sp-btn.on, .sp-btn.open { color: var(--accent-ink); }
+.sp-btn .sp-dot { position: absolute; top: 9px; right: 9px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px #fff; }
+.sp-panel { position: absolute; left: 16px; bottom: 82px; z-index: 7; width: min(360px, calc(100vw - 32px)); max-height: min(560px, calc(100vh - 180px)); overflow: auto; padding: 14px 16px 12px; border-radius: var(--r-xl); opacity: 0; translate: 0 10px; scale: 0.98; pointer-events: none; transition: opacity 0.25s, translate var(--spring-pop-ms) var(--spring-pop), scale var(--spring-pop-ms) var(--spring-pop); }
+.sp-panel.on { opacity: 1; translate: 0 0; scale: 1; pointer-events: auto; }
+.sp-hd { display: flex; align-items: center; gap: var(--s-3); }
+.sp-title { font-size: var(--t-md); font-weight: 600; flex: 1; }
+.sp-hd .x { width: 28px; height: 28px; border-radius: var(--r-sm); color: var(--muted); display: grid; place-items: center; }
+.sp-hd .x:hover { background: rgba(20,20,30,0.06); color: var(--ink); }
+.sp-switch { position: relative; width: 38px; height: 22px; border-radius: var(--r-pill); background: rgba(20,20,30,0.14); transition: background 0.2s; flex: none; }
+.sp-switch i { position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: var(--shadow-xs); transition: translate var(--spring-snap-ms) var(--spring-snap); }
+.sp-switch.on { background: var(--accent); }
+.sp-switch.on i { translate: 16px 0; }
+.sp-switch:disabled { opacity: 0.5; }
+.sp-copy { margin: 8px 0 0; color: var(--muted); font-size: var(--t-sm); }
+.sp-note { margin: 6px 0 0; font-size: var(--t-xs); color: var(--muted); }
+.sp-note.err { color: var(--accent-ink); }
+.sp-strip { display: flex; gap: 12px; overflow-x: auto; padding: 6px 4px 10px; scrollbar-width: none; }
+.sp-strip::-webkit-scrollbar { display: none; }
+.sp-face { position: relative; flex: none; border-radius: 50%; display: inline-grid; place-items: center; }
+.sp-face::before { content: ""; position: absolute; inset: -4px; border-radius: 50%; pointer-events: none; }
+.sp-face.brief::before { border: 1.5px dashed rgba(20,20,30,0.28); }
+.sp-face.talked::before { border: 2px solid rgba(var(--acc), 0.55); }
+.sp-face.hung::before { border: 3px solid var(--accent); box-shadow: 0 0 12px rgba(var(--acc), 0.35); }
+.sp-strip .sp-face { margin: 4px; transition: scale var(--spring-snap-ms) var(--spring-snap); }
+.sp-strip .sp-face:hover { scale: 1.07; }
+.sp-sample { position: absolute; bottom: -8px; left: 50%; translate: -50% 0; font-style: normal; font-size: 9px; font-weight: 600; letter-spacing: 0.02em; padding: 1px 5px; border-radius: var(--r-pill); background: rgba(255,255,255,0.95); color: var(--muted); box-shadow: inset 0 0 0 1px rgba(20,20,30,0.1); }
+.sp-tag { display: inline-flex; align-items: center; height: 16px; padding: 0 6px; margin-left: 6px; border-radius: var(--r-pill); font-size: 10px; font-weight: 600; color: var(--muted); background: rgba(20,20,30,0.06); vertical-align: 1px; }
+.sp-row .sp-face { margin: 3px; }
+.sp-str { flex: none; font-size: var(--t-xs); font-weight: 500; padding: 1px 7px; border-radius: var(--r-pill); color: var(--muted); background: rgba(20,20,30,0.05); }
+.sp-str.talked { color: var(--accent-ink); background: rgba(var(--acc), 0.08); }
+.sp-str.hung { color: #fff; background: var(--accent); }
+.sp-empty { color: var(--faint); font-size: var(--t-sm); padding: 4px 0 8px; }
+.sp-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 10px; font-size: var(--t-xs); color: var(--faint); }
+.sp-ft { display: flex; gap: var(--s-2); justify-content: space-between; margin-top: 12px; }
+.btn.xs.danger { background: var(--accent-ink); color: #fff; }
+.c-passes .sp-follow { margin-top: 8px; padding: 10px 12px; border-radius: var(--r-md); background: rgba(255,255,255,0.7); box-shadow: inset 0 0 0 1px rgba(20,20,30,0.07); }
+.c-passes .sp-follow p { margin: 0 0 8px; white-space: pre-wrap; }

@@ -12,6 +12,7 @@ import { doorMode } from './local';
 import { ConfirmCard } from './ConfirmCard';
 import { CityBlock, PostsBlock } from './city';
 import { BarsBlock, CalloutBlock, ChipsBlock, CompareBlock, MinimapBlock, StatsBlock, StepsBlock, TimelineBlock } from './gen';
+import { PassesBlock } from './StreetPassBlock';
 
 /** Every node an answer mentions, in order, without repeats. */
 function refsOf(blocks: Block[]): NodeRef[] {
@@ -92,6 +93,7 @@ function BlockView({ block, query, cap, next }: { block: Block; query: string; c
     case 'callout': return <CalloutBlock block={block} />;
     case 'steps': return <StepsBlock block={block} query={query} />;
     case 'minimap': return <MinimapBlock block={block} />;
+    case 'passes': return <PassesBlock block={block} cap={cap} />;
     // not in the typed contract yet: the data side may send it first
     default: return (block as { type: string }).type === 'list' ? <ListBlock block={block} /> : null;
   }
