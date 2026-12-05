@@ -16,3 +16,4 @@ export * from './places';
 export * from './draft';
 export * from './blocks';
 export * from './chat';
+export * from './intros';

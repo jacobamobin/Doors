@@ -78,7 +78,7 @@ export async function sessionStatus(sessionId: string) {
     count(*) filter (where j.status = 'dead')::int as dead
     from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId}`;
   const s = await getSession(sessionId);
-  return { status: (s?.status as string) ?? 'unknown', pending: r.pending as number, running: r.running as number, done: r.done as number, dead: r.dead as number };
+  return { status: (s?.status as string) ?? 'unknown', pending: r.pending as number, running: r.running as number, done: r.done as number, dead: r.dead as number, ...(await sessionTotals(sessionId)) };
 }
 
 export async function agentEventsAfter(sessionId: string, after: number): Promise<AgentEvent[]> {
@@ -89,4 +89,17 @@ export async function agentEventsAfter(sessionId: string, after: number): Promis
 export async function itemsAfter(sessionId: string, after: number) {
   const rows = await sql()`select seq, kind, node_id, added_at from session_items where session_id = ${sessionId} and seq > ${after} order by seq limit 200`;
   return rows.map((r) => ({ seq: Number(r.seq), kind: r.kind as string, nodeId: r.node_id as string, addedAt: new Date(r.added_at).toISOString() }));
+}
+
+/** Live totals for one session, shown while the world builds. */
+export async function sessionTotals(sessionId: string) {
+  const [r] = await sql()`select
+    (select count(distinct url)::int from agent_events where session_id = ${sessionId} and status = 'running' and url is not null) as pages,
+    (select count(distinct substring(url from '^https?://([^/]+)'))::int from agent_events where session_id = ${sessionId} and url is not null) as hosts,
+    (select count(*)::int from agent_events where session_id = ${sessionId} and agent in ('resolve', 'place')) as searches,
+    (select count(*)::int from session_items where session_id = ${sessionId} and kind = 'person') as people,
+    (select count(*)::int from session_items where session_id = ${sessionId} and kind = 'event') as events,
+    (select count(*)::int from edges e where exists (select 1 from session_items i where i.session_id = ${sessionId} and i.node_id = e.src_id)
+       and exists (select 1 from session_items i where i.session_id = ${sessionId} and i.node_id = e.dst_id)) as links`;
+  return { pagesRead: r.pages as number, sourcesSearched: (r.hosts as number) + (r.searches as number), peopleFound: r.people as number, eventsFound: r.events as number, linksFound: r.links as number };
 }

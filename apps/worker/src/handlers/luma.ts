@@ -8,9 +8,10 @@ const orgOf = (headline: string | null | undefined) => headline?.match(/@\s*([A-
 
 export const lumaEvent: Handler = async (payload, ctx) => {
   const url = String(payload.url);
-  await ctx.emit('luma', `Reading Luma event ${url.replace('https://', '')}`, url);
+  await ctx.emit('luma', `Opening ${url.replace('https://', '')} on Luma`, url);
   const page = await fetchPage(url);
   const e = parseLumaEvent(page.html, url);
+  await ctx.emit('luma', `Reading ${e.name} on Luma`, e.url);
   const nodes: NodeRef[] = [];
 
   // If a host's public bio says "<role> @ <Org>" and Org is named in the event title, the venue is that company's place.
@@ -49,5 +50,5 @@ export const lumaEvent: Handler = async (payload, ctx) => {
   const next: JobSpec[] = [];
   const sub = DEVPOST_FOR_LUMA[url.replace(/^https?:\/\/[^/]+\//, '').split(/[/?#]/)[0]];
   if (sub) next.push({ kind: 'devpost_hackathon', key: sub, payload: { subdomain: sub, full: true } });
-  return { nodes, next, summary: `${e.name}: ${e.hosts.length} hosts, ${e.guests.length} guests${e.lat != null ? ', located' : ''}`, url: e.url };
+  return { nodes, next, summary: `${e.name}: found ${e.hosts.length} ${e.hosts.length === 1 ? 'host' : 'hosts'}${e.guests.length ? ` and ${e.guests.length} guests` : ''}${e.lat != null ? ', placed on the map' : ''}`, url: e.url };
 };

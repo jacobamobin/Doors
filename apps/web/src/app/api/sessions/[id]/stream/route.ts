@@ -7,7 +7,7 @@ export const maxDuration = 300;
  * Server-sent events. `?after=<agent_events seq>&afterItems=<session_items seq>` (both default 0).
  *   event: agent   data: AgentEvent {seq, at, agent, status, message, url}   id: <seq>
  *   event: item    data: {seq, kind, nodeId, addedAt}                          id: <seq>
- *   event: status  data: {status, pending, running, done, dead}               (sent when it changes)
+ *   event: status  data: {status, pending, running, done, dead, pagesRead, sourcesSearched, peopleFound, eventsFound, linksFound} (sent when it changes)
  */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;

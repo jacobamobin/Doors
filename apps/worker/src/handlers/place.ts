@@ -11,7 +11,7 @@ export const placeResearch: Handler = async (payload, ctx) => {
   const [pl] = await sql()`select name, address, external_id from places where id = ${placeId}`;
   if (!pl) throw new Error('unknown place');
   const label = String(payload.query ?? pl.name);
-  await ctx.emit('place', `Searching for who runs ${label}`);
+  await ctx.emit('place', `Searching the web for who runs ${label}`);
   const seeds = COMPANY_SEEDS[String(pl.external_id)];
   if (seeds)
     return {

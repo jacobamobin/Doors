@@ -161,7 +161,7 @@ let exaBroken = false;
 /** `site:host` tokens in the query become a domain filter. Exa first; Firecrawl search when Exa rejects the key. */
 export async function searchWeb(query: string, limit = 8): Promise<SearchHit[]> {
   const exaKey = process.env.EXA_API_KEY;
-  if (exaKey && !exaBroken) {
+  if (exaKey && process.env.USE_EXA === "1" && !exaBroken) {
     const domains = [...query.matchAll(/site:(\S+)/g)].map((m) => m[1]);
     const q = query.replace(/site:\S+/g, '').trim();
     const res = await fetch('https://api.exa.ai/search', {

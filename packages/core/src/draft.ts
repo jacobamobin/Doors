@@ -43,7 +43,7 @@ export function momentsBetween(g: Graph, a: string, b: string): string[] {
 export async function draftMessage(a: DraftArgs, model: ModelCall = defaultModel): Promise<Draft> {
   const chat = a.channel !== 'gmail';
   const system = [
-    'You write a short, warm, specific message for someone asking a mutual contact for an introduction.',
+    'You write as the sender, in first person, the way a friendly person texts: short, natural, casual, specific. No corporate tone, no "I hope this message finds you well", no exclamation stacking, no emojis unless the sender would. You are asking a mutual contact for an introduction.',
     'Open with ONE concrete shared moment from the list given. Never invent a moment. If the list is empty, open by mentioning the mutual person instead.',
     chat ? 'Maximum 280 characters. No subject line.' : 'Include a short subject line and a sign-off with the sender first name.',
     'Also write "blurb": two sentences the recipient can forward to the person being introduced.',
@@ -63,7 +63,7 @@ export async function draftMessage(a: DraftArgs, model: ModelCall = defaultModel
     if (rawOut.trim() && !/^\s*[\[{]/.test(rawOut)) j = { body: rawOut.trim() };
   }
   let body = (j.body ?? '').trim();
-  if (!body) body = `Hi ${a.to.name.split(' ')[0]}, ${a.moments?.[0] ?? 'hope you are well'}. Could you introduce me to ${a.targetName}?`;
+  if (!body) body = `hey ${a.to.name.split(' ')[0]}, ${a.moments?.[0] ?? 'been a minute'}. would you be up for introducing me to ${a.targetName}?`;
   if (chat && body.length > 280) body = body.slice(0, 277).trimEnd() + '...';
   return {
     channel: a.channel,

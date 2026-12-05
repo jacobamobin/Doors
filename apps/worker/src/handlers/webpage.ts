@@ -19,7 +19,7 @@ function keysFromUrl(u: string | null) {
 export const webPage: Handler = async (payload, ctx) => {
   const url = String(payload.url);
   const placeId = typeof payload.placeId === 'string' ? payload.placeId : null;
-  await ctx.emit('web', `Reading ${url.replace(/^https?:\/\//, '').slice(0, 80)}`, url);
+  await ctx.emit('web', `Reading ${new URL(url).host.replace(/^www\./, '')}: ${url.replace(/^https?:\/\/[^/]+/, '').slice(0, 50) || '/'}`, url);
   const page = await fetchPage(url);
   const out = await extract(schema,
     'Extract the people (name, role, organisation, and a link to their own profile if the page gives one), the events (with date and link) and the organisations that this page is about. Set a person\'s role only if the page states it explicitly (a title, "founder", "judge" with a title); otherwise null. Do not include sponsors, customers, testimonial authors or generic navigation text as people.',
@@ -52,5 +52,5 @@ export const webPage: Handler = async (payload, ctx) => {
     const ev = await upsertEvent({ name: e.name, kind: 'other', url: e.url, startsAt: d && !Number.isNaN(+d) ? d.toISOString() : null, endsAt: null, lat: null, lng: null, placeId: null });
     nodes.push({ kind: 'event', id: ev.id });
   }
-  return { nodes, next: [], summary: `${page.title.slice(0, 60) || url}: ${nodes.length} items`, url };
+  return { nodes, next: [], summary: `Read ${page.title.slice(0, 60) || url}: found ${nodes.filter((n) => n.kind === 'person').length} people and ${nodes.filter((n) => n.kind === 'event').length} events`, url };
 };

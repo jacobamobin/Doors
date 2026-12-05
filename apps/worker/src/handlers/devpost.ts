@@ -11,22 +11,24 @@ const hackathonJob = (s: string): JobSpec => ({ kind: 'devpost_hackathon', key: 
 export const devpostProfile: Handler = async (payload, ctx) => {
   const username = String(payload.username);
   const url = `https://devpost.com/${username}`;
-  await ctx.emit('devpost', `Reading Devpost profile ${username}`, url);
+  await ctx.emit('devpost', `Opening ${username}'s Devpost profile`, url);
   const page = await fetchPage(url);
   const p = parseDevpostProfile(page.html, username);
+  await ctx.emit('devpost', `Reading ${p.name} on Devpost: ${p.projectSlugs.length} projects`, url);
   const person = await upsertPerson(
     { name: p.name, devpost: username, photoUrl: p.photoUrl, headline: p.headline, github: p.github, x: p.x, site: p.site, confidence: 0.95 }, url);
   const next: JobSpec[] = p.projectSlugs.map(projectJob);
   if (p.github) next.push({ kind: 'github_profile', key: p.github.toLowerCase(), payload: { login: p.github } });
-  return { nodes: [{ kind: 'person', id: person.id }], next, summary: `${p.name}: ${p.projectSlugs.length} Devpost projects`, url };
+  return { nodes: [{ kind: 'person', id: person.id }], next, summary: `Found ${p.name} on Devpost with ${p.projectSlugs.length} projects`, url };
 };
 
 export const devpostProject: Handler = async (payload, ctx) => {
   const slug = String(payload.slug);
   const url = `https://devpost.com/software/${slug}`;
-  await ctx.emit('devpost', `Reading project ${slug}`, url);
+  await ctx.emit('devpost', `Opening Devpost project ${slug.replace(/-[a-z0-9]{5,6}$/, '').replace(/-/g, ' ')}`, url);
   const page = await fetchPage(url);
   const pr = parseDevpostProject(page.html, slug);
+  await ctx.emit('devpost', `Reading ${pr.title} on Devpost`, url);
 
   const people = [];
   for (const t of pr.teammates) people.push(await upsertPerson({ name: t.name, devpost: t.username, photoUrl: t.photoUrl, confidence: 0.9 }, url));
@@ -43,26 +45,27 @@ export const devpostProject: Handler = async (payload, ctx) => {
       await addEdge({ src: { kind: 'person', id: p.id }, dst: { kind: 'event', id: ev.id }, kind: 'attended', evidence: `Submitted "${pr.title}" to ${h.name}`, sourceUrl: url, confidence: 0.95 });
   }
   const next: JobSpec[] = [...pr.teammates.map((t) => profileJob(t.username)), ...pr.hackathons.map((h) => hackathonJob(h.subdomain))];
-  return { nodes, next, summary: `"${pr.title}": ${people.length} people, ${pr.hackathons.length} hackathons`, url };
+  return { nodes, next, summary: `${pr.title}: found ${people.length} ${people.length === 1 ? 'teammate' : 'teammates'}${pr.hackathons.length ? ` and ${pr.hackathons.length} ${pr.hackathons.length === 1 ? 'hackathon' : 'hackathons'}` : ''}`, url };
 };
 
 export const devpostHackathon: Handler = async (payload, ctx) => {
   const sub = String(payload.subdomain);
   const url = `https://${sub}.devpost.com/`;
-  await ctx.emit('devpost', `Reading hackathon ${sub}`, url);
+  await ctx.emit('devpost', `Opening hackathon ${sub}`, url);
   const page = await fetchPage(url);
   const h = parseDevpostHackathon(page.html, sub);
+  await ctx.emit('devpost', `Reading ${h.name} on Devpost`, url);
   const geo = h.location ? await geocode(h.location).catch(() => null) : null;
   const ev = await upsertEvent({ name: h.name, kind: 'hackathon', url, startsAt: h.startsAt, endsAt: h.endsAt, lat: geo?.lat ?? null, lng: geo?.lng ?? null, placeId: geo?.placeId ?? null });
 
   const slugs = new Set<string>();
   for (let n = 1; n <= 3; n++) {
     const gurl = `${url}project-gallery?page=${n}`;
-    await ctx.emit('devpost', `Reading project gallery of ${h.name} (page ${n})`, gurl);
+    await ctx.emit('devpost', `Reading the ${h.name} project gallery, page ${n}`, gurl);
     let g;
     try { g = parseDevpostGallery((await fetchPage(gurl)).html); } catch (e) { if (n === 1) throw e; break; }
     g.projectSlugs.forEach((s) => slugs.add(s));
     if (!g.hasNext) break;
   }
-  return { nodes: [{ kind: 'event', id: ev.id }], next: [...slugs].slice(0, payload.full ? 24 : 3).map((s) => ({ ...projectJob(s), depthStep: 0 })), summary: `${h.name}: ${Math.min(slugs.size, payload.full ? 24 : 3)} gallery projects`, url };
+  return { nodes: [{ kind: 'event', id: ev.id }], next: [...slugs].slice(0, payload.full ? 24 : 3).map((s) => ({ ...projectJob(s), depthStep: 0 })), summary: `${h.name}: found ${slugs.size} gallery ${slugs.size === 1 ? 'project' : 'projects'}${geo ? ' and placed it on the map' : ''}`, url };
 };
