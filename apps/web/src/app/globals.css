@@ -557,3 +557,17 @@ html.demo nextjs-portal, html.demo [data-dev-only] { display: none !important; }
 .herenow .pin i { position: absolute; inset: 0; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px rgba(var(--acc), 0.2); }
 .herenow .pin::after { content: ""; position: absolute; inset: -7px; border-radius: 50%; border: 1.5px solid rgba(var(--acc), 0.55); animation: halo 1.8s var(--spring-soft) infinite; }
 .btn.xs.accent { background: var(--accent); color: #fff; box-shadow: 0 4px 12px rgba(var(--acc), 0.3); }
+
+/* ---------- QA round 1 ---------- */
+.mode.home-btn { width: 44px; padding: 0; justify-content: center; }
+/* a soft skeleton city until the real one has loaded, so the backdrop is never blank */
+.world::before { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none; transition: opacity 1.2s var(--ease-out);
+  background:
+    radial-gradient(ellipse 60% 55% at 50% 45%, transparent 0%, var(--ground) 78%),
+    repeating-linear-gradient(90deg, transparent 0 46px, rgba(20,20,30,0.035) 46px 48px, transparent 48px 92px),
+    repeating-linear-gradient(0deg, transparent 0 38px, rgba(20,20,30,0.035) 38px 40px, transparent 40px 84px),
+    var(--ground); }
+.world[data-city]::before { opacity: 0; }
+.world .world-labels, .world .world-arcs { z-index: 2; }
+@media (min-width: 1600px) { .entry { zoom: 1.14; } .who > div { zoom: 1.1; } }
+@media (min-width: 1900px) { .entry { zoom: 1.25; } .who > div { zoom: 1.2; } }

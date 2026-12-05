@@ -78,6 +78,8 @@ let lastRefetch = -10;
 let lastAgentAt = 0;
 /** null until the stream reports build status (the fixture never does) */
 let buildDone: boolean | null = null;
+/** the server said the shallow build (depth 0-1) is done; deeper work may continue behind it */
+let firmReady = false;
 let answerId = 1;
 
 export const useRooms = create<RoomsState>((set, get) => {
@@ -137,7 +139,10 @@ export const useRooms = create<RoomsState>((set, get) => {
       },
       item: () => scheduleRefetch(),
       status: (st) => {
-        buildDone = st.pending + st.running === 0 && st.done + st.dead > 0;
+        // the server's own ready signal (depth 0-1 done) wins; otherwise an empty queue
+        const firm = (st as { ready?: boolean }).ready ?? (st.status === 'ready' ? true : undefined);
+        if (firm) firmReady = true;
+        buildDone = firm ?? (st.pending + st.running === 0 && st.done + st.dead > 0);
         if (st.pagesRead != null) set({ totals: { pagesRead: st.pagesRead, sourcesSearched: st.sourcesSearched ?? 0, peopleFound: st.peopleFound ?? 0, eventsFound: st.eventsFound ?? 0, linksFound: st.linksFound ?? 0 } });
       },
     });
@@ -205,6 +210,7 @@ export const useRooms = create<RoomsState>((set, get) => {
       set({ phase: 'building', builtAt: clock.now, pickedEmpty: empty });
       lastAgentAt = clock.now;
       buildDone = null;
+      firmReady = false;
       const a = await api();
       // the stream starts at once; the pick reply can be slow while the server queues the first jobs
       a.pick(id, candidateId)
@@ -219,7 +225,7 @@ export const useRooms = create<RoomsState>((set, get) => {
         // done when the server says the queue is empty (or, without status, after 5 s of quiet),
         // the reveal queue has drained, and the build has been on screen a few seconds
         const settled = buildDone ?? quietFor > 5;
-        if ((settled && quietFor > 1.5 && !queue.length && elapsed > 4) || elapsed > 90) goReady();
+        if ((firmReady && !queue.length && elapsed > 4) || (settled && quietFor > 1.5 && !queue.length && elapsed > 4) || elapsed > 90) goReady();
         else clock.after(0.5, check);
       };
       clock.after(empty ? 1.5 : 3, check);
@@ -245,7 +251,7 @@ export const useRooms = create<RoomsState>((set, get) => {
       set({ timeCursor: t });
     },
     toggleView() {
-      set({ view: get().view === 'map' ? 'network' : 'map', filter: '' });
+      set({ view: get().view === 'map' ? 'network' : 'map', filter: '', highlight: null, selected: null });
     },
     setFilter(f) {
       set({ filter: f });
@@ -294,7 +300,13 @@ export const useRooms = create<RoomsState>((set, get) => {
       if (!get().introYes.includes(bridgeId)) set({ introYes: [...get().introYes, bridgeId] });
     },
     dismissAnswer(id) {
-      set({ answers: get().answers.filter((a) => a.id !== id) });
+      const answers = get().answers.filter((a) => a.id !== id);
+      set({ answers });
+      // the last answer closed: clear its marks and ease back home
+      if (!answers.length) {
+        set({ highlight: null, selected: null });
+        world()?.flyHome();
+      }
     },
   };
 });

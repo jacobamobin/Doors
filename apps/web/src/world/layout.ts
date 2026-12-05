@@ -24,8 +24,9 @@ export function placeLatLng(origin: LatLng, p: LatLng): Spot {
   return { x: (l.x / d) * r, z: (l.z / d) * r, far: d > HORIZON ? distanceM(origin, p) : null };
 }
 
-/** Event spots; several events at one venue fan round it so their pillars do not overlap. */
-export function eventSpots(origin: LatLng, g: Graph): Map<string, Spot> {
+/** Event spots; several events at one venue fan round it so their pillars do not overlap. Events
+ * with no known venue are returned in `homeless`, for the caller to seat on its own stable arc. */
+export function eventSpots(origin: LatLng, g: Graph, wet: (x: number, z: number) => boolean = () => false): { spots: Map<string, Spot>; homeless: string[] } {
   const out = new Map<string, Spot>();
   const byVenue = new Map<string, Event[]>();
   const homeless: Event[] = [];
@@ -38,16 +39,10 @@ export function eventSpots(origin: LatLng, g: Graph): Map<string, Spot> {
     const key = `${ll.lat.toFixed(4)},${ll.lng.toFixed(4)}`;
     (byVenue.get(key) ?? byVenue.set(key, []).get(key)!).push(e);
   }
-  // events with no known venue (online, or not yet resolved) stand on a ring round the user
   homeless.sort((a, b) => (a.startsAt ?? '').localeCompare(b.startsAt ?? '') || a.id.localeCompare(b.id));
-  homeless.forEach((e, i) => {
-    const a = -Math.PI / 2 + 0.9 + (i / Math.max(homeless.length, 5)) * Math.PI * 2;
-    const r = 560 + (i % 2) * 90;
-    out.set(e.id, { x: Math.cos(a) * r, z: Math.sin(a) * r, far: null });
-  });
   for (const list of byVenue.values()) {
-    list.sort((a, b) => (a.startsAt ?? '').localeCompare(b.startsAt ?? ''));
-    const base = placeLatLng(origin, where.get(list[0].id)!);
+    list.sort((a, b) => (a.startsAt ?? '').localeCompare(b.startsAt ?? '') || a.id.localeCompare(b.id));
+    const base = dry(placeLatLng(origin, where.get(list[0].id)!), wet);
     list.forEach((e, i) => {
       if (list.length === 1) return out.set(e.id, base);
       const a = (i / list.length) * Math.PI * 2 + 0.6;
@@ -55,7 +50,27 @@ export function eventSpots(origin: LatLng, g: Graph): Map<string, Spot> {
       out.set(e.id, { x: base.x + Math.cos(a) * r, z: base.z + Math.sin(a) * r, far: base.far });
     });
   }
-  return out;
+  return { spots: out, homeless: homeless.map((e) => e.id) };
+}
+
+/** A spot that the log compression (or a lakeside venue) put in the water walks inland along its bearing. */
+export function dry(s: Spot, wet: (x: number, z: number) => boolean): Spot {
+  if (!wet(s.x, s.z)) return s;
+  const d = Math.hypot(s.x, s.z) || 1;
+  for (let r = d - 40; r > 120; r -= 40) if (!wet((s.x / d) * r, (s.z / d) * r)) return { ...s, x: (s.x / d) * r, z: (s.z / d) * r };
+  return s;
+}
+
+/**
+ * Slot k on the arc for events with no venue: a tidy fan up-screen of the user (the far side from
+ * the ask bar), seven to a row, rows further out. Slots in the water are skipped by the caller.
+ */
+export function arcSlot(k: number, up: number): { x: number; z: number } {
+  const row = Math.floor(k / 7), j = k % 7;
+  const off = (j % 2 ? 1 : -1) * Math.ceil(j / 2); // 0, 1, -1, 2, -2, 3, -3
+  const r = 470 + row * 190;
+  const a = up + off * (190 / r);
+  return { x: Math.cos(a) * r, z: Math.sin(a) * r };
 }
 
 /** k-th slot in hexagonal rings round a centre (ring 1 holds 6, ring 2 holds 12, …). */
