@@ -235,3 +235,27 @@ describe('strongest route (teammates before big-room co-attendance)', () => {
     expect(r.steps.map((s) => s.personId)).toEqual(['angela', 'vu']);
   });
 });
+
+describe('one-hop rows state the via link', () => {
+  const devpost = (id: string, name: string) => ({ id, name, kind: 'hackathon' as const, url: `https://${id.toLowerCase()}.devpost.com`, startsAt: '2025-10-03T09:00:00Z', endsAt: null, lat: null, lng: null, placeId: null });
+  const gr = (team: boolean): Graph => ({
+    meId: 'me', places: {}, events: { HTV: devpost('HTV', 'Hack the Valley X'), UT: devpost('UT', 'UofTHacks 13') },
+    people: Object.fromEntries([person('me'), person('aath', { name: 'Aathithya Ananth' }), person('dc', { name: 'David Chen' })].map((p) => [p.id, p])),
+    edges: [
+      edge('attended', P('me'), EV('UT'), 'x'), edge('attended', P('aath'), EV('UT'), 'x'), edge('attended', P('dc'), EV('UT'), 'x'),
+      edge('teammate', P('me'), P('aath'), 'Built "Bin Buddy" together'),
+      edge('attended', P('dc'), EV('HTV'), 'Submitted "A second view" to Hack the Valley X'),
+      ...(team ? [edge('teammate', P('aath'), P('dc'), 'Built "Red String" together')] : []),
+    ],
+  });
+  test('teammate link to the via person is the first evidence line', () => {
+    const d = computeDoor(gr(true), EV('HTV'));
+    const row = d.oneHop.find((r) => r.personId === 'dc')!;
+    expect(row.via).toBe('aath');
+    expect(row.evidence[0].text).toBe('With Aathithya Ananth: built "Red String" together');
+  });
+  test('no teammate or small-event link to a known person means not one hop', () => {
+    const d = computeDoor(gr(false), EV('HTV'));
+    expect(d.oneHop.find((r) => r.personId === 'dc')).toBeUndefined();
+  });
+});

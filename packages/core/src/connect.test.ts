@@ -19,3 +19,19 @@ describe('describeConnection', () => {
     expect(c.steps.map((s) => s.personId)).toEqual(['yaz', 'aat']);
   });
 });
+
+describe('Ethan and Aathithya (QA 9)', () => {
+  const g: Graph = {
+    meId: 'me', places: {}, events: {},
+    people: Object.fromEntries([p('me', 'Jacob Mobin'), p('chac', 'Ethan Chac', { devpost: 'ethanchac' }), p('qiu', 'Ethan Qiu'), p('aat', 'Aathithya Ananth'), p('yaz', 'Yazan Vickneswaran')].map((x) => [x.id, x])),
+    edges: [e('1', 'me', 'chac', 'Built "Pocket GPT" together'), e('2', 'me', 'aat', 'Built "Bin Buddy" together'), e('3', 'chac', 'yaz', 'Built "X" together'), e('4', 'yaz', 'aat', 'Built "Y" together')],
+  };
+  test('"Ethan" resolves to the teammate, and the route avoids the asker', () => {
+    const a = findPersonLoose(g, 'Ethan')!;
+    expect(a.id).toBe('chac');
+    const c = describeConnection(g, a.id, findPersonLoose(g, 'Aathithya')!.id)!;
+    expect(c.steps.map((s) => s.personId)).toEqual(['yaz', 'aat']);
+    expect(c.text).toContain('Ethan Chac and Aathithya Ananth connect through Yazan Vickneswaran');
+    expect(c.text).not.toMatch(/Qiu/);
+  });
+});
