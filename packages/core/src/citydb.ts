@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import { sql } from './sql';
 import { extract } from './llm';
-import { normalizePostUrl, dedupePosts } from './posts';
+import { listEventPosts, type PostsBy } from './socialdb';
 import type { EventPost } from './blocks';
 import { upsertPlace, upsertPerson, addEdge } from './db';
 import { areaOf, isHackathon, type CityHost, type LumaListing } from './city';
 import { isAllDay } from './cityq';
+import { POST_PRESENCE } from './social';
 
 export interface CityEvent {
   /** Cover image from the Luma listing, when it gave one. */
@@ -116,16 +117,9 @@ export async function qwenTech(lines: string[]): Promise<boolean[]> {
   return lines.map((_, n) => out.tech[n] === true);
 }
 
-/** Public posts about one event, newest first. */
-export async function listPosts(eventId: string, limit = 30): Promise<EventPost[]> {
-  const rows = await sql()<{ url: string; platform: string; author_handle: string | null; author_name: string | null; caption: string | null; posted_at: Date | null; kind: string; person_id: string | null }[]>`
-    select url, platform, author_handle, author_name, caption, posted_at, kind, person_id from event_posts
-    where not hidden and event_id in (select id from events where id = coalesce((select merged_into from events where id = ${eventId}), ${eventId}::uuid) or merged_into = coalesce((select merged_into from events where id = ${eventId}), ${eventId}::uuid))
-    order by posted_at desc nulls last, created_at desc limit ${Math.min(limit, 30) * 3}`;
-  return dedupePosts(rows.map((r) => ({ ...r, author: r.author_handle ?? r.author_name }))).keep.slice(0, Math.min(limit, 30)).map((r) => ({
-    url: r.url, embedUrl: normalizePostUrl(r.url)?.embedUrl ?? null, platform: r.platform as EventPost['platform'], author: r.author_name ?? r.author_handle,
-    personId: r.person_id, caption: r.caption, postedAt: r.posted_at ? new Date(r.posted_at).toISOString() : null, kind: r.kind as EventPost['kind'],
-  }));
+/** Public posts about one event, newest first (see listEventPosts for `by`). */
+export async function listPosts(eventId: string, limit = 30, by: PostsBy = 'all'): Promise<EventPost[]> {
+  return listEventPosts(eventId, { limit, by });
 }
 
 /** An event by name words (city or not), newest first. */
@@ -134,7 +128,7 @@ export async function findEventsByWords(words: string[], limit = 3): Promise<{ i
   return sql()<{ id: string; name: string; url: string }[]>`select id, name, url from events where merged_into is null and name ilike ${'%' + words.join('%') + '%'} order by starts_at desc nulls last limit ${limit}`;
 }
 
-export interface Attendee { personId: string; name: string; handle: string | null; url: string | null; role: 'host' | 'judge' | 'participant' | 'guest'; source: string }
+export interface Attendee { personId: string; name: string; handle: string | null; url: string | null; role: 'host' | 'judge' | 'participant' | 'guest'; source: string; /** The public evidence line, e.g. "Posted from HackAI". */ evidence: string }
 
 /**
  * Everyone our public sources tie to an event: hosts and judges first, then people with a submitted project (Devpost gallery), then Luma guests
@@ -153,11 +147,11 @@ export async function listAttendees(eventId: string, o: { limit?: number; offset
   const rank = { host: 0, judge: 1, participant: 2, guest: 3 } as const;
   const best = new Map<string, Attendee>();
   for (const r of rows) {
-    const role: Attendee['role'] = r.kind === 'hosted' ? 'host' : r.kind === 'role_at' && /^Judge/i.test(r.evidence) ? 'judge' : r.kind === 'attended' && /^Attended /.test(r.evidence) ? 'guest' : r.kind === 'attended' ? 'participant' : 'participant';
+    const role: Attendee['role'] = r.kind === 'hosted' ? 'host' : r.kind === 'role_at' && /^Judge/i.test(r.evidence) ? 'judge' : r.kind === 'attended' && (/^Attended /.test(r.evidence) || POST_PRESENCE.test(r.evidence)) ? 'guest' : r.kind === 'attended' ? 'participant' : 'participant';
     if (r.kind !== 'hosted' && r.kind !== 'role_at' && r.kind !== 'attended') continue;
     const prev = best.get(r.id);
     if (prev && rank[prev.role] <= rank[role]) continue;
-    best.set(r.id, { personId: r.id, name: r.name, handle: r.devpost ?? r.github ?? r.instagram ?? r.x ?? null, url: r.devpost ? `https://devpost.com/${r.devpost}` : r.github ? `https://github.com/${r.github}` : null, role, source: r.source_url });
+    best.set(r.id, { personId: r.id, name: r.name, handle: r.devpost ?? r.github ?? r.instagram ?? r.x ?? null, url: r.devpost ? `https://devpost.com/${r.devpost}` : r.github ? `https://github.com/${r.github}` : null, role, source: r.source_url, evidence: r.evidence });
   }
   const q = (o.q ?? '').trim().toLowerCase();
   const all = [...best.values()].filter((a) => !q || a.name.toLowerCase().includes(q)).sort((a, b) => rank[a.role] - rank[b.role] || a.name.localeCompare(b.name));
