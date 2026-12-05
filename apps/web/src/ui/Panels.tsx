@@ -27,7 +27,7 @@ export function Counter({ value }: { value: number }) {
 
 const AGENT_NAMES: Record<string, string> = {
   resolve_candidates: 'Finding you',
-  rooms: 'Rooms',
+  rooms: 'Event rooms',
   devpost_profile: 'Devpost profiles',
   devpost_project: 'Projects',
   devpost_hackathon: 'Hackathons',
@@ -68,6 +68,48 @@ function Elapsed({ from }: { from: number | null }) {
   useEffect(() => clock.onTick(() => setT((p) => { const n = from == null ? 0 : Math.floor(clock.now - from); return n === p ? p : n; })), [from]);
   return <span className="tnum">{Math.floor(t / 60)}:{String(t % 60).padStart(2, '0')}</span>;
 }
+
+/** The live build inside the companion: four counters and one row per agent. */
+export function BuildProgress() {
+  const evs = useRooms((s) => s.agentEvents);
+  const phase = useRooms((s) => s.phase);
+  const skip = useRooms((s) => s.skip);
+  const st = useBuildStats();
+  const rows = useMemo(() => {
+    const m = new Map<string, { agent: string; done: number; status: string; msg: string }>();
+    for (const e of evs) {
+      const r = m.get(e.agent) ?? { agent: e.agent, done: 0, status: 'running', msg: '' };
+      if (e.status !== 'running') r.done++;
+      r.status = e.status;
+      r.msg = cleanMsg(e.message);
+      m.set(e.agent, r);
+    }
+    return [...m.values()];
+  }, [evs]);
+  return (
+    <div className="cp-build">
+      <div className="stats s4">
+        <div className="stat"><b><Counter value={st.pages} /></b><span>pages read</span></div>
+        <div className="stat"><b><Counter value={st.sites} /></b><span>sites</span></div>
+        <div className="stat"><b><Counter value={st.people} /></b><span>people</span></div>
+        <div className="stat"><b><Counter value={st.events} /></b><span>events</span></div>
+      </div>
+      <div className="cp-agents">
+        {rows.map((r) => (
+          <div key={r.agent} className={`arow ${r.status === 'running' ? '' : 'done'}`}>
+            <span className={`dot ${r.status === 'running' ? 'live' : r.status === 'failed' ? 'bad' : 'ok'}`} />
+            <span className="nm">{agentName(r.agent)}</span>
+            <span className="ct">{r.done}</span>
+            <span className="msg" key={r.msg}>{r.msg}</span>
+          </div>
+        ))}
+      </div>
+      {phase === 'building' && !isDemo() && <button className="btn sm cp-skip" onClick={skip}>Skip ahead</button>}
+    </div>
+  );
+}
+
+export { Elapsed, useBuildStats };
 
 export function AgentPanel() {
   const phase = useRooms((s) => s.phase);

@@ -5,8 +5,8 @@ import './globals.css';
 const inter = Inter({ variable: '--font-inter', subsets: ['latin'] });
 
 export const metadata: Metadata = {
-  title: 'Rooms',
-  description: 'Every room you have been in, and who was there.',
+  title: 'Doors',
+  description: 'Your companion that opens doors: who you already know who can get you in, and the message to send.',
 };
 
 export default function RootLayout({ children }: LayoutProps<'/'>) {

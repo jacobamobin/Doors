@@ -1,0 +1,322 @@
+'use client';
+/**
+ * The companion: the one surface you talk to. It speaks first (a lead line and the doors it can open),
+ * holds the agenda and StreetPass, and the answer to whatever you ask replaces the briefing in place.
+ */
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useRooms } from '@/state/store';
+import { inLayer, timeOf, useCity, type CityEvent } from '@/state/city';
+import { isToday, useStreetPass } from '@/state/streetpass';
+import { isFixture } from '@/state/api';
+import { world } from '@/world/instance';
+import { AnswerPanel } from './AnswerPanel';
+import { AskBar } from './AskBar';
+import { BuildProgress, Elapsed } from './Panels';
+import { StreetPassPanel } from './StreetPass';
+import { turnLocationOn } from './location';
+import { buildBriefing, loadBriefing, type BriefDoor, type Briefing } from './briefing';
+
+const TIER_LABEL: Record<BriefDoor['tier'], string> = { known: 'You know', oneHop: 'One hop', outside: 'Outside' };
+
+/** The mark: a doorway with light in it. */
+export function DoorMark({ size = 16 }: { size?: number }) {
+  return (
+    <svg className="door-mark" width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden>
+      <rect x="3.5" y="1.75" width="9" height="12.5" rx="1" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M5.5 3.75h5v10.5h-5z" fill="var(--accent)" />
+      <circle cx="9.1" cy="9" r="0.75" fill="currentColor" />
+    </svg>
+  );
+}
+
+/** The server's briefing for this session, or one built here from the graph (the server gets 2.5 s). */
+function useBriefing(): Briefing | null {
+  const phase = useRooms((s) => s.phase);
+  const sessionId = useRooms((s) => s.sessionId);
+  const graph = useRooms((s) => s.graph);
+  const [server, setServer] = useState<{ sid: string | null; b: Briefing | null } | null>(null);
+  const graphRef = useRef(graph);
+  graphRef.current = graph;
+  const ready = phase === 'ready' && !!graph;
+  useEffect(() => {
+    if (!ready) return;
+    let live = true;
+    const sid = isFixture() ? null : sessionId;
+    const t = setTimeout(() => live && setServer((s) => (s?.sid === sid ? s : { sid, b: null })), 2500);
+    loadBriefing(sid, graphRef.current!)
+      .then((b) => { if (live) setServer({ sid, b: b.source === 'server' ? b : null }); })
+      .finally(() => clearTimeout(t));
+    return () => { live = false; clearTimeout(t); };
+  }, [ready, sessionId]);
+  // the local one follows the graph as it fills in
+  const local = useMemo(() => (graph ? buildBriefing(graph) : null), [graph]);
+  if (!ready || !server) return null;
+  return server.b ?? local;
+}
+
+function DoorTile({ d, n, active, onOpen }: { d: BriefDoor; n: number; active: boolean; onOpen: (d: BriefDoor) => void }) {
+  return (
+    <button type="button" className={`door-tile t-${d.tier} ${active ? 'on' : ''}`} style={{ animationDelay: `${120 + n * 70}ms` }} onClick={() => onOpen(d)}>
+      <span className="dt-door" aria-hidden><i /></span>
+      <span className="dt-bd">
+        <span className="dt-no">Door {String(n + 1).padStart(2, '0')}</span>
+        <span className="dt-top"><b className="dt-title">{d.title}</b>{d.when && <span className="dt-when">{d.when}</span>}{d.sample && <span className="sp-tag">sample</span>}</span>
+        {d.why && <span className="dt-why">{d.why}</span>}
+        {(d.via?.name || d.action) && (
+          <span className="dt-foot">
+            {d.via?.name && <span className="dt-via">via {d.via.name.split(' ')[0]}</span>}
+            {d.action && <span className="dt-act">{d.action}<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden><path d="M3 2l3 3-3 3" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" /></svg></span>}
+          </span>
+        )}
+      </span>
+      <span className="dt-tier">{TIER_LABEL[d.tier]}</span>
+    </button>
+  );
+}
+
+type AgendaItem = { id: string; title: string; when: string; day: string; where: string | null; reason?: string | null; mine: boolean; on: boolean; open(): void };
+
+const DAY = 864e5;
+const dayLabel = (t: number) => {
+  const d = new Date(t), today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const diff = Math.floor((d.getTime() - today.getTime()) / DAY);
+  return diff <= 0 ? 'Today' : diff === 1 ? 'Tomorrow' : d.toLocaleDateString('en-CA', { weekday: 'short', month: 'short', day: 'numeric' });
+};
+
+/** The agenda: the server's when it has one, else the city's events (every tech kind, from now on). */
+function useAgenda(): { items: AgendaItem[]; status: string } {
+  const phase = useRooms((s) => s.phase);
+  const sessionId = useRooms((s) => s.sessionId);
+  const events = useCity((s) => s.events);
+  const status = useCity((s) => s.status);
+  const [server, setServer] = useState<AgendaItem[] | null | undefined>(undefined);
+  useEffect(() => {
+    if (phase !== 'ready') return;
+    // the calendar data feeds the agenda (and keeps the map's framing clear of this panel)
+    useCity.getState().setCalendar(true);
+    if (!sessionId || isFixture()) { setServer(null); return; }
+    let live = true;
+    fetch(`/api/sessions/${encodeURIComponent(sessionId)}/agenda?limit=12`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: unknown) => {
+        if (!live) return;
+        const o = (j && typeof j === 'object' ? j : {}) as Record<string, unknown>;
+        const list = [o.rows, o.items, o.events, o.agenda].find(Array.isArray) as Record<string, unknown>[] | undefined;
+        if (!list?.length) return setServer(null);
+        const ask = useRooms.getState().ask;
+        setServer(list.flatMap((x, i) => {
+          const title = typeof x.title === 'string' ? x.title : typeof x.name === 'string' ? x.name : null;
+          const t = typeof x.startsAt === 'string' ? Date.parse(x.startsAt) : NaN;
+          if (!title || !Number.isFinite(t)) return [];
+          const ref = x.ref && typeof x.ref === 'object' ? (x.ref as { kind: 'event'; id: string }) : null;
+          const q = typeof x.ask === 'string' ? x.ask : null;
+          const lat = typeof x.lat === 'number' ? x.lat : null, lng = typeof x.lng === 'number' ? x.lng : null;
+          const url = typeof x.url === 'string' ? x.url : undefined;
+          return [{ id: String(x.id ?? i), title, day: dayLabel(t), when: new Date(t).toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit' }),
+            where: typeof x.where === 'string' ? x.where : typeof x.placeName === 'string' ? x.placeName : null,
+            reason: typeof x.reason === 'string' ? x.reason : null,
+            mine: !!x.mine || x.group === 'world' || x.group === 'now', on: x.group === 'now' || t <= Date.now(),
+            open: () => {
+              const g = useRooms.getState().graph;
+              // one of your own rooms opens its card on the map; a city event flies to its venue
+              if (ref?.id && ref.kind === 'event' && g?.events[ref.id]) { useRooms.getState().select(ref); world()?.flyTo(ref); }
+              else if (lat != null && lng != null) world()?.flyToCity(String(x.id ?? ''), undefined, { lat, lng, url });
+              else if (q) ask(q);
+            } }];
+        }));
+      })
+      .catch(() => live && setServer(null));
+    return () => { live = false; };
+  }, [phase, sessionId]);
+  const city = useMemo((): AgendaItem[] => {
+    const now = Date.now();
+    const end = (e: CityEvent) => (e.endsAt ? Date.parse(e.endsAt) : Date.parse(e.startsAt) + 6 * 3600e3);
+    const today = new Date(now); today.setHours(0, 0, 0, 0);
+    // from today on; something that started earlier counts only while it is really on (a weekend, not a months-long online submission window)
+    const keep = (e: CityEvent) => { const s = Date.parse(e.startsAt); return s >= today.getTime() ? s < now + 60 * DAY : end(e) >= now && end(e) - s <= 3 * DAY; };
+    return events
+      .filter((e) => keep(e) && (e.mine || inLayer(e, 'tech')))
+      .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt))
+      .slice(0, 40)
+      .map((e) => ({ id: e.id, title: e.name, day: dayLabel(Date.parse(e.startsAt)), when: timeOf(e), where: e.placeName ?? null, mine: e.mine, on: Date.parse(e.startsAt) <= now,
+        open: () => { useCity.getState().openEvent(e); world()?.flyToCity(e.id, undefined, e); } }));
+  }, [events]);
+  if (server) return { items: server, status: 'ready' };
+  return { items: city, status: server === undefined && status !== 'error' ? (status === 'ready' ? 'ready' : 'loading') : status };
+}
+
+function Agenda() {
+  const { items, status } = useAgenda();
+  const [more, setMore] = useState(false);
+  const shown = items.slice(0, more ? 12 : 4);
+  return (
+    <section className="cp-sec" aria-label="Agenda">
+      <div className="cp-sec-hd"><span>Agenda</span>{items.length > 4 && <button type="button" className="lnk" onClick={() => setMore(!more)}>{more ? 'Less' : `${Math.min(items.length, 12)} upcoming`}</button>}</div>
+      {status === 'loading' && !items.length && [0, 1, 2].map((i) => <div key={i} className="ag-row skel-row"><span className="skel" /></div>)}
+      {status !== 'loading' && !items.length && <div className="cp-empty">Nothing on the agenda yet.</div>}
+      {shown.map((it) => (
+        <button key={it.id} type="button" className={`ag-row ${it.mine ? 'mine' : ''}`} onClick={it.open}>
+          <span className="ag-when"><b>{it.on ? 'Now' : it.day}</b>{it.on ? '' : it.when}</span>
+          <span className="ag-what"><b>{it.title}</b>{(it.reason || it.where) && <small>{it.reason ?? it.where}</small>}</span>
+        </button>
+      ))}
+    </section>
+  );
+}
+
+function StreetPassRow() {
+  const enabled = useStreetPass((s) => s.enabled);
+  const open = useStreetPass((s) => s.open);
+  const setOpen = useStreetPass((s) => s.setOpen);
+  const passes = useStreetPass((s) => s.passes);
+  const phase = useRooms((s) => s.phase);
+  const sessionId = useRooms((s) => s.sessionId);
+  useEffect(() => { if (sessionId && (phase === 'ready' || phase === 'building')) void useStreetPass.getState().load(); }, [sessionId, phase]);
+  const today = passes.filter(isToday).length;
+  return (
+    <section className={`cp-sec cp-street ${open ? 'open' : ''}`} aria-label="StreetPass">
+      <button type="button" className="sp-rowbtn" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <svg className="ic" width="16" height="16" viewBox="0 0 18 18" fill="none" aria-hidden><circle cx="6" cy="9" r="3.2" stroke="currentColor" strokeWidth="1.4" /><circle cx="12" cy="9" r="3.2" stroke="currentColor" strokeWidth="1.4" /></svg>
+        <b>StreetPass</b>
+        <span className="sp-state">{enabled ? 'On' : 'Off'}{today ? ` · ${today} today` : ''}</span>
+        <svg className="chev" width="10" height="10" viewBox="0 0 10 10" aria-hidden><path d="M3 2l3 3-3 3" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" /></svg>
+      </button>
+      {open && <StreetPassPanel />}
+    </section>
+  );
+}
+
+function LocationButton() {
+  const located = useRooms((s) => s.located);
+  const setLocated = useRooms((s) => s.setLocated);
+  const [busy, setBusy] = useState(false);
+  const flip = async () => {
+    if (busy) return;
+    setBusy(true);
+    try { if (located) await setLocated(false); else await turnLocationOn(); } finally { setBusy(false); }
+  };
+  return (
+    <button type="button" className={`cp-icb ${located ? 'on' : ''}`} onClick={flip} aria-pressed={located} aria-label={located ? 'Location on: turn off' : 'Location off: turn on'} title={located ? 'Location on' : 'Location off'}>
+      <svg viewBox="0 0 18 18" fill="none"><path d="M9 16s5-4.6 5-8.6A5 5 0 0 0 4 7.4C4 11.4 9 16 9 16z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /><circle cx="9" cy="7.4" r="1.8" stroke="currentColor" strokeWidth="1.4" />{!located && <path d="M3 3l12 12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />}</svg>
+    </button>
+  );
+}
+
+const home = () => {
+  const s = useRooms.getState();
+  s.select(null);
+  s.setHighlight(null);
+  world()?.flyHome();
+};
+
+/** N toggles the network view, H flies home (as before; the corner buttons are gone). */
+function useViewKeys() {
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.metaKey || e.ctrlKey || useRooms.getState().phase !== 'ready') return;
+      if (e.key === 'n' || e.key === 'N') useRooms.getState().toggleView();
+      if ((e.key === 'h' || e.key === 'H') && useRooms.getState().view === 'map') home();
+    };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, []);
+}
+
+export function Companion() {
+  const phase = useRooms((s) => s.phase);
+  const name = useRooms((s) => s.name);
+  const builtAt = useRooms((s) => s.builtAt);
+  const answers = useRooms((s) => s.answers);
+  const view = useRooms((s) => s.view);
+  const ask = useRooms((s) => s.ask);
+  const toggleView = useRooms((s) => s.toggleView);
+  const brief = useBriefing();
+  const [showAnswer, setShowAnswer] = useState(false);
+  const [active, setActive] = useState<string | null>(null);
+  const newest = answers[0]?.id ?? null;
+  useEffect(() => { setShowAnswer(newest != null); }, [newest]);
+  useViewKeys();
+  const live = phase === 'building' || phase === 'ready';
+  const answering = showAnswer && answers.length > 0;
+  const first = name.split(/\s+/)[0] || 'you';
+
+  const openDoor = (d: BriefDoor) => {
+    setActive(d.id);
+    const s = useRooms.getState();
+    if (d.ref && view === 'map' && (d.ref.kind === 'person' || d.ref.kind === 'event' || d.ref.kind === 'place')) {
+      s.setHighlight({ nodes: [d.ref], edges: [] });
+      try { world()?.frame([d.ref], 0, d.ref.kind === 'person' ? 'people' : 'me'); } catch { /* not on the map */ }
+    }
+    ask(d.ask);
+  };
+  const back = () => {
+    setShowAnswer(false);
+    const s = useRooms.getState();
+    s.setHighlight(null);
+  };
+
+  return (
+    <aside className={`companion reveal ${live ? '' : 'off'} ${answering ? 'answering' : ''}`} aria-label="Doors companion">
+      <header className="cp-hd">
+        {answering ? (
+          <button type="button" className="cp-back" onClick={back} aria-label="Back to your doors">
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden><path d="M8.5 3 4.5 7l4 4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            Your doors
+          </button>
+        ) : (
+          <div className="cp-brand"><DoorMark />Doors</div>
+        )}
+        <span className="cp-sp" />
+        {phase === 'building' && <span className="cp-status"><i className="dot live" />Searching <Elapsed from={builtAt} /></span>}
+        {phase === 'ready' && (
+          <>
+            {view === 'map' && (
+              <button type="button" className="cp-icb" onClick={home} aria-label="Back to home view" title="Home (H)">
+                <svg viewBox="0 0 18 18" fill="none"><path d="M3 8.2 9 3l6 5.2V15H11v-4H7v4H3z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /></svg>
+              </button>
+            )}
+            <button type="button" className={`cp-icb ${view === 'network' ? 'on' : ''}`} onClick={toggleView} aria-pressed={view === 'network'} aria-label={view === 'map' ? 'Network view' : 'Back to map'} title={view === 'map' ? 'Network (N)' : 'Back to map (N)'}>
+              <svg viewBox="0 0 18 18" fill="none"><circle cx="4" cy="5" r="2.2" stroke="currentColor" strokeWidth="1.5" /><circle cx="14" cy="4" r="2.2" stroke="currentColor" strokeWidth="1.5" /><circle cx="9" cy="13.5" r="2.2" stroke="currentColor" strokeWidth="1.5" /><path d="M6 5.6 12 4.4M5.2 6.9l2.7 4.8M12.8 6l-2.6 5.6" stroke="currentColor" strokeWidth="1.3" /></svg>
+            </button>
+            <LocationButton />
+          </>
+        )}
+      </header>
+
+      <div className="cp-body">
+        {phase === 'building' && (
+          <div className="cp-brief">
+            <p className="cp-lead">Reading the public web for {first}. Every room you have been in, and who was there.</p>
+            <BuildProgress />
+          </div>
+        )}
+        {phase === 'ready' && answering && <AnswerPanel />}
+        {phase === 'ready' && !answering && (
+          <div className="cp-brief" key={brief?.lead ?? 'wait'}>
+            {brief ? <div className="cp-say"><p className="cp-lead">{brief.lead}</p>{brief.stats && <p className="cp-stats">{brief.stats}</p>}</div> : <p className="cp-lead cp-wait"><span className="skel" /><span className="skel" /></p>}
+            {brief && brief.doors.length > 0 && (
+              <div className="door-list">
+                {brief.doors.map((d, i) => <DoorTile key={d.id} d={d} n={i} active={active === d.id} onOpen={openDoor} />)}
+              </div>
+            )}
+            {brief && brief.chips.length > 0 && (
+              <div className="cp-chips">
+                {brief.chips.map((c) => <button key={c.label} type="button" className="cp-chip" onClick={() => ask(c.ask)}>{c.label}</button>)}
+              </div>
+            )}
+            {answers.length > 0 && (
+              <button type="button" className="cp-resume" onClick={() => setShowAnswer(true)}>
+                <span>Last answer</span><b>{answers[0].query}</b>
+              </button>
+            )}
+            <Agenda />
+            <StreetPassRow />
+          </div>
+        )}
+      </div>
+
+      <div className="cp-ask"><AskBar /></div>
+    </aside>
+  );
+}
