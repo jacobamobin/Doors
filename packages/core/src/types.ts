@@ -22,6 +22,15 @@ export interface Person {
   publicRole: string | null;
   confidence: number;
   hidden: boolean;
+  /** From the person's own public profiles (Devpost, GitHub, LinkedIn). Optional: absent when unknown. */
+  company?: string | null;
+  jobTitle?: string | null;
+  school?: string | null;
+  location?: string | null;
+  /** "Software Engineer at Shopify" when the title and company are stated, else null. */
+  role?: string | null;
+  /** Profiles the person lists for themselves (their Devpost, GitHub, LinkedIn, X, Instagram, personal site). */
+  links?: { platform: 'devpost' | 'github' | 'linkedin' | 'x' | 'instagram' | 'site'; url: string }[];
 }
 
 export interface Event {

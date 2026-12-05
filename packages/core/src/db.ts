@@ -17,7 +17,23 @@ export const personOf = (r: R): Person => ({
   id: r.id, name: r.name, photoUrl: r.photo_url, headline: cleanHeadline(r.headline), devpost: r.devpost, github: r.github,
   lumaId: r.luma_id, x: r.x, instagram: r.instagram, email: r.email, site: r.site, publicRole: r.public_role,
   confidence: r.confidence, hidden: r.hidden,
+  ...(r.company ? { company: r.company } : {}), ...(r.job_title ? { jobTitle: r.job_title } : {}), ...(r.school ? { school: r.school } : {}),
+  ...(r.location ? { location: r.location } : {}), ...(r.job_title && r.company ? { role: `${r.job_title} at ${r.company}` } : {}),
+  ...(() => { const l = linksOf(r); return l.length ? { links: l } : {}; })(),
 });
+const handleOf = (v: string | null | undefined) => (v ? v.replace(/^@/, '').replace(/^https?:\/\/(www\.)?[^/]+\//, '').replace(/\/.*$/, '') : null);
+/** Profile links from the person's own fields, no extra query. */
+function linksOf(r: R): NonNullable<Person['links']> {
+  const out: NonNullable<Person['links']> = [];
+  if (r.devpost) out.push({ platform: 'devpost', url: `https://devpost.com/${r.devpost}` });
+  if (r.github) out.push({ platform: 'github', url: `https://github.com/${r.github}` });
+  if (r.linkedin) out.push({ platform: 'linkedin', url: `https://www.linkedin.com/in/${r.linkedin}/` });
+  const x = handleOf(r.x), ig = handleOf(r.instagram);
+  if (x) out.push({ platform: 'x', url: `https://x.com/${x}` });
+  if (ig) out.push({ platform: 'instagram', url: `https://www.instagram.com/${ig}/` });
+  if (r.site && /^https?:\/\//.test(r.site)) out.push({ platform: 'site', url: r.site });
+  return out;
+}
 export const eventOf = (r: R): Event => ({
   id: r.id, name: r.name, kind: r.kind, url: r.url, startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null,
   endsAt: r.ends_at ? new Date(r.ends_at).toISOString() : null, lat: r.lat, lng: r.lng, placeId: r.place_id,
