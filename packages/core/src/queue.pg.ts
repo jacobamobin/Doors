@@ -27,6 +27,28 @@ export class PgJobStore implements JobStore {
     const rows = await this.db<Row[]>`select id, kind, dedupe_key, payload, status, attempts, finished_at, result, error from jobs where dedupe_key = ${dedupeKey}`;
     return rows[0] ? toJob(rows[0]) : null;
   }
+  async lookup(dedupeKey: string, sessionId: string) {
+    const rows = await this.db<(Row & { in_session: boolean; total: number; deep: number })[]>`
+      select j.id, j.kind, j.dedupe_key, j.payload, j.status, j.attempts, j.finished_at, j.result, j.error,
+        exists (select 1 from session_jobs sj where sj.job_id = j.id and sj.session_id = ${sessionId}) as in_session,
+        c.total, c.deep
+      from (select count(*)::int as total, (count(*) filter (where depth >= 2))::int as deep from session_jobs where session_id = ${sessionId}) c
+      left join jobs j on j.dedupe_key = ${dedupeKey}`;
+    const r = rows[0];
+    return { job: r.id ? toJob(r) : null, inSession: !!r.in_session, total: r.total, deep: r.deep };
+  }
+  async attachDelivered(sessionId: string, jobId: string, depth: number, delivering: boolean, nodes: NodeRef[], event: SessionEvent | null) {
+    const items = nodes.map((n) => ({ session_id: sessionId, kind: n.kind, node_id: n.id }));
+    const rows = await this.db`
+      with a as (insert into session_jobs (session_id, job_id, depth, delivering) values (${sessionId}, ${jobId}, ${depth}, ${delivering}) on conflict do nothing returning job_id),
+      i as (insert into session_items (session_id, kind, node_id)
+        select x.session_id::uuid, x.kind, x.node_id::uuid from jsonb_to_recordset(${this.db.json(items as never)}) as x(session_id text, kind text, node_id text)
+        on conflict (session_id, kind, node_id) do nothing returning 1),
+      e as (insert into agent_events (session_id, agent, status, message, url)
+        select ${sessionId}::uuid, ${event?.agent ?? ''}, ${event?.status ?? 'done'}, ${event?.message ?? ''}, ${event?.url ?? null} where ${event != null} returning 1)
+      select (select count(*) from a)::int as attached`;
+    return (rows[0]?.attached as number) > 0;
+  }
   async byId(jobId: string) {
     const rows = await this.db<Row[]>`select id, kind, dedupe_key, payload, status, attempts, finished_at, result, error from jobs where id = ${jobId}`;
     return rows[0] ? toJob(rows[0]) : null;

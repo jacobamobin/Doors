@@ -44,6 +44,10 @@ export interface JobStore {
   attach(sessionId: string, jobId: string, depth: number, delivering?: boolean): Promise<boolean>;
   /** Optional: a finished job's follow-ups have all been handed on for this session. */
   doneDelivering?(sessionId: string, jobId: string): Promise<void>;
+  /** Optional fast path: the job for this key, whether this session already has it, and the session's job counts, in one round trip. */
+  lookup?(dedupeKey: string, sessionId: string): Promise<{ job: JobRow | null; inSession: boolean; total: number; deep: number }>;
+  /** Optional: attach a finished job to a session and write its nodes and event in one round trip. Returns false when already attached. */
+  attachDelivered?(sessionId: string, jobId: string, depth: number, delivering: boolean, nodes: NodeRef[], event: SessionEvent | null): Promise<boolean>;
   sessionsOf(jobId: string): Promise<{ sessionId: string; depth: number }[]>;
   countForSession(sessionId: string): Promise<number>;
   countAtDepth(sessionId: string, depth: number): Promise<number>;
@@ -78,16 +82,18 @@ export const dedupeKeyOf = (s: JobSpec) => `${s.kind}:${s.key}`;
 
 export type EnqueueOutcome = 'queued' | 'attached' | 'reused' | 'capped';
 
-export async function enqueue(store: JobStore, sessionId: string, spec: JobSpec, depth: number, now = Date.now()): Promise<EnqueueOutcome> {
+/** `nested` is true for follow-ups handed on by deliver(): their parent stays open until they are queued, so they need no delivering marker of their own. */
+export async function enqueue(store: JobStore, sessionId: string, spec: JobSpec, depth: number, now = Date.now(), nested = false): Promise<EnqueueOutcome> {
   if (depth > MAX_DEPTH) return 'capped';
   const dk = dedupeKeyOf(spec);
-  let job = await store.find(dk);
+  const look = store.lookup ? await store.lookup(dk, sessionId) : null;
+  let job = look ? look.job : await store.find(dk);
 
-  if (job && (await sessionsHas(store, job.id, sessionId))) {
+  if (job && (look ? look.inSession : await sessionsHas(store, job.id, sessionId))) {
     return job.status === 'done' || job.status === 'dead' ? 'reused' : 'attached';
   }
-  if ((await store.countForSession(sessionId)) >= MAX_JOBS_PER_SESSION) return 'capped';
-  if (depth >= 2 && (await store.countAtDepth(sessionId, 2)) >= MAX_DEEP_JOBS_PER_SESSION) return 'capped';
+  if ((look ? look.total : await store.countForSession(sessionId)) >= MAX_JOBS_PER_SESSION) return 'capped';
+  if (depth >= 2 && (look ? look.deep : await store.countAtDepth(sessionId, 2)) >= MAX_DEEP_JOBS_PER_SESSION) return 'capped';
 
   if (job?.status === 'dead' && now - (job.finishedAt ?? 0) < DEAD_RETRY_MS) return 'reused';
   let fresh = false;
@@ -102,12 +108,19 @@ export async function enqueue(store: JobStore, sessionId: string, spec: JobSpec,
     fresh = ins.created;
   }
   const cachedNow = job.status === 'done';
-  await store.attach(sessionId, job.id, depth, cachedNow);
   if (cachedNow) {
-    // The session counts as busy until every follow-up of this cached job has been queued.
-    try { await deliver(store, sessionId, job, job.result ?? { nodes: [], next: [] }, depth, true); } finally { await store.doneDelivering?.(sessionId, job.id); }
+    const result = job.result ?? { nodes: [], next: [] };
+    // The session counts as busy until every follow-up of this cached job has been queued (a nested job is covered by its parent).
+    const marked = !nested;
+    let pre = false;
+    if (store.attachDelivered) {
+      await store.attachDelivered(sessionId, job.id, depth, marked, result.nodes, eventOf(job, result));
+      pre = true;
+    } else await store.attach(sessionId, job.id, depth, marked);
+    try { await deliver(store, sessionId, job, result, depth, true, pre); } finally { if (marked) await store.doneDelivering?.(sessionId, job.id); }
     return 'reused';
   }
+  await store.attach(sessionId, job.id, depth, false);
   return fresh ? 'queued' : 'attached';
 }
 
@@ -115,19 +128,20 @@ async function sessionsHas(store: JobStore, jobId: string, sessionId: string) {
   return (await store.sessionsOf(jobId)).some((s) => s.sessionId === sessionId);
 }
 
-async function deliver(store: JobStore, sessionId: string, job: JobRow, result: JobResult, depth: number, cached: boolean) {
-  await store.addItems(sessionId, result.nodes);
+function eventOf(job: JobRow, result: JobResult): SessionEvent | null {
+  if (result.summary === '') return null;
+  return { agent: job.kind, status: 'done', message: singularCounts(result.summary ?? `${job.kind} finished: ${result.nodes.length} found`), url: result.url ?? null };
+}
+
+async function deliver(store: JobStore, sessionId: string, job: JobRow, result: JobResult, depth: number, cached: boolean, written = false) {
+  if (!written) await store.addItems(sessionId, result.nodes);
   if (depth === 0 && (job.kind === 'luma_event' || job.kind === 'devpost_hackathon') && store.userAddedEvents)
     await store.userAddedEvents(sessionId, result.nodes.filter((n) => n.kind === 'event').map((n) => n.id));
-  if (result.summary !== '') await store.addEvent(sessionId, {
-    agent: job.kind,
-    status: 'done',
-    message: singularCounts(result.summary ?? `${job.kind} finished: ${result.nodes.length} found`),
-    url: result.url ?? null,
-  });
+  const ev = eventOf(job, result);
+  if (ev && !written) await store.addEvent(sessionId, ev);
   // Cached jobs deliver their follow-ups right here, so run them side by side (the db limiter bounds the load).
   // A hackathon found on a deep project page is still worth reading (its organisers and judges), so it stays at the last depth.
-  await Promise.all(result.next.map((n) => enqueue(store, sessionId, n, n.kind === 'devpost_hackathon' ? Math.min(MAX_DEPTH, depth + (n.depthStep ?? 1)) : depth + (n.depthStep ?? 1))));
+  await Promise.all(result.next.map((n) => enqueue(store, sessionId, n, n.kind === 'devpost_hackathon' ? Math.min(MAX_DEPTH, depth + (n.depthStep ?? 1)) : depth + (n.depthStep ?? 1), undefined, true)));
 }
 
 export async function complete(store: JobStore, jobId: string, result: JobResult): Promise<void> {

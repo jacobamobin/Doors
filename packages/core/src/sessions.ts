@@ -48,17 +48,19 @@ export async function pickCandidate(sessionId: string, candidateId: string): Pro
     ? await upsertPerson({ name: s.name_input, confidence: 0.9 }, `rooms:session:${sessionId}`)
     : await upsertPerson({ name: cand.name, devpost: cand.devpost, github: cand.github, photoUrl: cand.photoUrl, headline: cand.headline, confidence: 0.95 }, cand.sources[0] ?? '');
   await Promise.all([
-    db`update sessions set person_id = ${person.id}, status = 'building' where id = ${sessionId}`,
+    db`update sessions set person_id = ${person.id}, status = 'picked' where id = ${sessionId}`,
     db`insert into session_items (session_id, kind, node_id) values (${sessionId}, 'person', ${person.id}) on conflict do nothing`,
     db`insert into agent_events (session_id, agent, status, message) values (${sessionId}, 'rooms', 'done', ${'Starting from ' + person.name})`,
   ]);
   // Respond now; queueing the first jobs and checking presence continue in the background.
   void (async () => {
     const jobs = store();
+    // Presence first: the event the user is at now is queued (depth 0) before any other job exists, so ready cannot flip without it.
+    await markPresence(sessionId, person.id, s.lat, s.lng, !!s.test);
     if (cand.devpost) await enqueue(jobs, sessionId, { kind: 'devpost_profile', key: cand.devpost.toLowerCase(), payload: { username: cand.devpost } }, 0);
     if (cand.github) await enqueue(jobs, sessionId, { kind: 'github_profile', key: cand.github.toLowerCase(), payload: { login: cand.github } }, 0);
-    await markPresence(sessionId, person.id, s.lat, s.lng, !!s.test);
-  })().catch((e) => console.error('pick follow-up failed (presence or first jobs)', sessionId, String(e)));
+    await db`update sessions set status = 'building' where id = ${sessionId}`;
+  })().catch(async (e) => { console.error('pick follow-up failed (presence or first jobs)', sessionId, String(e)); await sql()`update sessions set status = 'building' where id = ${sessionId}`; });
   return { personId: person.id };
 }
 
@@ -119,7 +121,7 @@ export async function sessionStatus(sessionId: string) {
       coalesce((select max(added_at) from session_items where session_id = ${sessionId}), 'epoch')))::float as quiet_s`;
   // ready: the owner's own profile, teammates and hackathons (depth 0-1) are in; later depth-2 results are quiet additions.
   // settled: nothing left to do at all. Both need a short quiet period so cached chains that are still delivering do not count.
-  const started = s?.person_id != null && (o.total as number) > 0 && (o.quiet_s as number) > 0.6;
+  const started = s?.person_id != null && s.status === 'building' && (o.total as number) > 0 && (o.quiet_s as number) > 0.6;
   return { status: (s?.status as string) ?? 'unknown', pending: o.pending as number, running: o.running as number, done: o.done as number, dead: o.dead as number,
     ready: started && o.open_shallow === 0, settled: started && o.open_all === 0, ...(await sessionTotals(sessionId)) };
 }
