@@ -50,12 +50,12 @@ describe('queue', () => {
     const depths = s.links.filter((l) => l.jobId === s.jobs[1].id).map((l) => [l.sessionId, l.depth]);
     expect(depths).toEqual([['A', 1], ['B', 2]]);
   });
-  test('depth 3 is capped', async () => expect(await enqueue(s, 'A', other, 3)).toBe('capped'));
-  test('151st job is capped', async () => {
-    for (let i = 0; i < 150; i++)
+  test('depth 4 is capped', async () => expect(await enqueue(s, 'A', other, 4)).toBe('capped'));
+  test('201st job is capped', async () => {
+    for (let i = 0; i < 200; i++)
       expect(await enqueue(s, 'A', { kind: 'web_page', key: `p${i}`, payload: {} }, 0)).toBe('queued');
-    expect(await enqueue(s, 'A', { kind: 'web_page', key: 'p150', payload: {} }, 0)).toBe('capped');
-    expect(s.jobs.length).toBe(150);
+    expect(await enqueue(s, 'A', { kind: 'web_page', key: 'p200', payload: {} }, 0)).toBe('capped');
+    expect(s.jobs.length).toBe(200);
   });
   test('third failure is dead and the session carries on', async () => {
     await enqueue(s, 'A', spec, 0);
