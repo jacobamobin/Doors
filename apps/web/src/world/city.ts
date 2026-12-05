@@ -110,7 +110,7 @@ export class CityLayer {
     const glowM = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, depthTest: false }); // a ground decal: from the city view's height 0.4 above the ground is lost in the depth buffer
     // by uv, not positionLocal: on an instanced mesh positionLocal already carries the instance's scale
     const rr = uv().sub(0.5).length().mul(2);
-    glowM.opacityNode = smoothstep(1, 0, rr).pow(1.4).mul(0.2).mul(this.fade);
+    glowM.opacityNode = smoothstep(1, 0, rr).pow(1.4).mul(0.27).mul(this.fade);
     this.glows = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 32).rotateX(-Math.PI / 2), glowM, MAX);
     for (const im of [this.glows, this.stalks, this.beads]) {
       im.count = 0;
@@ -225,7 +225,8 @@ export class CityLayer {
       if (c.a < 0.02 || (this.wide && c.out)) continue;
       const k = c.shown.length;
       const u = 1 / pxPerUnit(camPos.distanceTo(this.v.set(c.px, 0, c.pz)));
-      const g = GLOW_PX(k) * u * c.a;
+      // from the whole-GTA height the glows grow a little, so where things happen reads at a glance
+      const g = GLOW_PX(k) * u * c.a * (1 + 0.6 * Math.min(1, Math.max(0, (camPos.y - 40000) / 120000)));
       this.m.compose(this.v.set(c.px, 0.4, c.pz), this.q, this.s.set(g, 1, g));
       this.glows.setMatrixAt(n, this.m);
       // yours: the accent, as your rooms are; upcoming: a warm glow; past: a quieter grey

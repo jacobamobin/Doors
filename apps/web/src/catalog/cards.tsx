@@ -9,6 +9,7 @@ import { Avatar, SourceLink } from '@/ui/Avatar';
 import { grabbable } from '@/ui/drag';
 import { MessagePreview } from './MessagePreview';
 import type { Draft } from './draft';
+import { LinkIcons, metaLine } from '@/ui/PersonMeta';
 
 const fmt = (iso: string | null, o: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', year: 'numeric' }) => (iso ? new Date(iso).toLocaleDateString('en-CA', o) : '');
 const P = (id: string): NodeRef => ({ kind: 'person', id });
@@ -171,8 +172,8 @@ export function IntroCard({ personId, why, history, path, draft: given }: { pers
       <div className="ih">
         <Avatar name={p.name} photoUrl={p.photoUrl} size={64} refNode={P(personId)} kind={known ? 'known' : undefined} onClick={() => { select(P(personId)); world()?.flyTo(P(personId)); }} />
         <div className="bd">
-          <div className="nm3" title={p.name}>{p.name}</div>
-          {(p.publicRole ?? p.headline) && <div className="rl" title={p.publicRole ?? p.headline ?? ''}>{p.publicRole ?? p.headline}</div>}
+          <div className="nm3" title={p.name}>{p.name}<LinkIcons p={p} max={4} /></div>
+          {metaLine(p) && <div className="rl" title={metaLine(p)}>{metaLine(p)}</div>}
         </div>
       </div>
       {say && !draft && <div className="iwhy">{say}</div>}
