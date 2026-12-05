@@ -8,6 +8,7 @@ import { Avatar } from './Avatar';
 import { hereNowEvent } from './HereNow';
 import { world } from '@/world/instance';
 import { eventOnNow } from '@/catalog/local';
+import { turnLocationOn } from './location';
 
 const short = (s: string, n = 28) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
 
@@ -200,11 +201,16 @@ export function AskBar() {
     : chips.length
       ? []
       : starters;
+  // nothing on right now (location off, no event link yet): say how to add where you are
+  const noNow = !!graph && !hereNowEvent(graph) && !eventOnNow(graph);
+  const [locBusy, setLocBusy] = useState(false);
+  const [linkHint, setLinkHint] = useState(false);
   const submit = (q?: string) => {
     const query = (q ?? text).trim() || (chips.length ? placeholder : '');
     if (!query) return;
     ask(query);
     setText('');
+    setLinkHint(false);
   };
   return (
     <div className={`askwrap reveal ${show ? '' : 'off'} ${answered ? 'beside' : ''}`}>
@@ -218,6 +224,14 @@ export function AskBar() {
           ))}
           {searching && <div className="hit wait" aria-live="polite"><i className="mk-pl" /><span className="skel" /><small>Searching places…</small></div>}
           {!searching && !hits.length && <div className="hit none" aria-live="polite"><small>No people, rooms or places match “{text.trim()}”. Press Enter to ask anyway.</small></div>}
+        </div>
+      )}
+      {phase === 'ready' && suggestions.length > 0 && !showHits && noNow && view === 'map' && (
+        <div className="nownote" role="note">
+          <button type="button" className="lnk" disabled={locBusy} onClick={async () => { setLocBusy(true); try { await turnLocationOn(); } finally { setLocBusy(false); } }}>{locBusy ? 'Finding you…' : 'Turn on location'}</button>
+          {' or '}
+          <button type="button" className="lnk" onClick={() => { setLinkHint(true); setText(''); inputRef.current?.focus(); }}>paste your event link</button>
+          {' to add where you are now'}
         </div>
       )}
       {phase === 'ready' && suggestions.length > 0 && !showHits && (
@@ -252,7 +266,7 @@ export function AskBar() {
             else if (e.key === 'Escape') setClosed(true);
             else if (hits.length && (e.key === 'Tab' || (e.key === 'Enter' && sel > 0))) { e.preventDefault(); choose(hits[sel]); }
           }}
-          onBlur={() => setClosed(true)} onFocus={() => setClosed(false)} placeholder={view === 'network' && !chips.length ? 'Type to filter everyone you know' : placeholder} aria-label="Ask Rooms" />
+          onBlur={() => setClosed(true)} onFocus={() => setClosed(false)} placeholder={view === 'network' && !chips.length ? 'Type to filter everyone you know' : linkHint && !chips.length ? 'Paste a Luma or Devpost link for the event you are at' : placeholder} aria-label="Ask Rooms" />
         <button className="go" type="submit" aria-label="Ask">
           <svg width="17" height="17" viewBox="0 0 16 16" fill="none"><path d="M3 8h9M8.5 4.5 12 8l-3.5 3.5" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </button>
