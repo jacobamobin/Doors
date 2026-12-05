@@ -26,3 +26,16 @@ describe('team-up answer', () => {
     expect(ensureLead([{ type: 'text', text: 'hi' }], g)).toHaveLength(1);
   });
 });
+
+import { upcomingOnly } from './cityq';
+describe('coming-up filter (clock fixed at Dec 5 2026)', () => {
+  const now = Date.parse('2026-12-05T17:00:00Z');
+  const e = (name: string, startsAt: string, endsAt: string | null) => ({ name, startsAt, endsAt });
+  test('drops past and month-long runs, keeps on-now short events, sorts ascending', () => {
+    const out = upcomingOnly([
+      e('Future late', '2027-02-01T14:00:00Z', null), e('Past', '2026-10-17T14:00:00Z', '2026-11-01T14:00:00Z'), e('Long run', '2026-07-01T04:00:00Z', '2027-06-01T21:00:00Z'),
+      e('On now', '2026-12-05T01:00:00Z', '2026-12-07T01:00:00Z'), e('Future soon', '2026-12-12T14:00:00Z', null),
+    ], now);
+    expect(out.map((x) => x.name)).toEqual(['On now', 'Future soon', 'Future late']);
+  });
+});
