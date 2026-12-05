@@ -1,4 +1,4 @@
-// Usage: tsx --env-file=.env scripts/posts-discover.mts [--series=6] [--minutes=8] [--only=hackthevalley] [--region=toronto|ontario|all] [--kind=hackathon|tech]
+// Usage: tsx --env-file=.env scripts/posts-discover.mts [--series=6] [--minutes=8] [--only=hackthevalley] [--region=toronto|ontario|all] [--kind=hackathon|tech] [--years=2023] [--live]
 // Finds public posts about hackathons (and later other tech events) through web search only, in priority order: the three Stan events,
 // Jacob's hackathons, then the largest Toronto-area hackathons from 2024-2026. Per event series it:
 //  1. records the official Instagram / X / TikTok / LinkedIn / YouTube accounts linked from the event's own pages, its Luma hosts and
@@ -16,17 +16,29 @@ import { handleFromHit, normalizePostUrl, normHandle, postKey, postTime, stripCh
 const arg = (k: string, d: string) => process.argv.find((a) => a.startsWith(`--${k}=`))?.split('=')[1] ?? d;
 const maxSeries = Number(arg('series', '6')), minutes = Number(arg('minutes', '8')), only = arg('only', ''), region = arg('region', 'toronto'), kind = arg('kind', 'hackathon');
 const deadline = Date.now() + minutes * 60_000;
+// --live: only the Stan series, searched again for posts from the last 48 hours (cached per 30-minute bucket), never marked done.
+const live = process.argv.includes('--live');
+// --years=2023 runs the earlier year once 2024-2026 is done (default 2024-2026).
+const [y0, y1] = arg('years', '2024-2026').split('-').map(Number), from = `${y0}-01-01`, to = `${(y1 || y0) + 1}-01-01`;
+const STAN_URLS = ['https://luma.com/hackaistan', 'https://soon-hackathon.devpost.com', 'https://soon-hackathon-f26.devpost.com', 'https://hackai-to.devpost.com', 'https://hackai-toronto.devpost.com'];
+// The organiser and sponsor accounts of the Stan events, from their own pages and bios (Stan, the HackAI brand, the hosts, SOON).
+const STAN_SEED: { platform: SocialPlatform; handle: string }[] = [
+  { platform: 'instagram', handle: 'stanforcreators' }, { platform: 'instagram', handle: 'stanleybystan' }, { platform: 'instagram', handle: 'hackaitoronto' },
+  { platform: 'instagram', handle: 'jaychopra_' }, { platform: 'x', handle: 'jaychopra_' }, { platform: 'x', handle: 'stanleybystan' },
+  { platform: 'linkedin', handle: 'stanwithme' }, { platform: 'tiktok', handle: 'stanforcreators' },
+];
+const SOON_SEED: { platform: SocialPlatform; handle: string }[] = [{ platform: 'instagram', handle: 'soon.hackathon' }, { platform: 'linkedin', handle: 'uoft-soon' }];
 
 type Ev = { id: string; name: string; url: string; starts_at: Date | null; attendee_count: number | null; city: boolean; hosts: { name: string }[]; jacob: boolean; stan: boolean };
 const box = region === 'toronto' ? [43.3, 44.2, -80.1, -78.7] : region === 'ontario' ? [42.0, 46.5, -83.5, -74.3] : [-90, 90, -180, 180];
 const rows = await db<Ev[]>`
   select e.id, e.name, e.url, e.starts_at, e.attendee_count, e.city, e.hosts,
     e.id in (select ed.dst_id from edges ed join people pe on pe.id = ed.src_id where lower(pe.devpost) = 'jacobamobin' and ed.kind = 'attended') as jacob,
-    e.url in ('https://luma.com/hackaistan', 'https://soon-hackathon.devpost.com/', 'https://soon-hackathon-f26.devpost.com/', 'https://hackai-to.devpost.com/') as stan
-  from events e where e.merged_into is null and e.starts_at >= '2024-01-01' and e.starts_at < '2027-01-01'
+    rtrim(e.url, '/') = any(${STAN_URLS}) as stan
+  from events e where e.merged_into is null and e.starts_at >= ${from} and e.starts_at < ${to}
     and (${kind} = 'tech' and e.kind <> 'hackathon' and e.city or ${kind} = 'hackathon' and e.kind = 'hackathon')
     and (e.lat between ${box[0]} and ${box[1]} and e.lng between ${box[2]} and ${box[3]}
-      or e.url in ('https://luma.com/hackaistan', 'https://soon-hackathon.devpost.com/', 'https://soon-hackathon-f26.devpost.com/', 'https://hackai-to.devpost.com/'))`;
+      or rtrim(e.url, '/') = any(${STAN_URLS}))`;
 
 // The same listing stored twice (with and without a trailing slash): keep the city row, the one the app lists.
 const byUrl = new Map<string, Ev>();
@@ -45,7 +57,7 @@ const rank = (es: Ev[]) => (es.some((e) => e.stan) ? 0 : es.some((e) => e.jacob)
 const order = [...series.entries()].sort((a, b) => rank(a[1]) - rank(b[1]) || Math.max(...b[1].map((e) => e.attendee_count ?? 0)) - Math.max(...a[1].map((e) => e.attendee_count ?? 0)));
 const st = state() as ReturnType<typeof state> & { discoverDone?: Record<string, string> };
 st.discoverDone ??= {};
-const todo = order.filter(([k]) => (only ? k.includes(only) : !st.discoverDone![`${kind}:${k}`])).slice(0, maxSeries);
+const todo = order.filter(([k, es]) => (live ? es.some((e) => e.stan) && (!only || k.includes(only)) : only ? k.includes(only) : !st.discoverDone![`${kind}:${k}`])).slice(0, maxSeries);
 log(`${order.length} series, ${order.filter(([k]) => st.discoverDone![`${kind}:${k}`]).length} done; this batch: ${todo.map(([k]) => k).join(', ')}; credits used ${await creditsUsed()}`);
 
 const like = (h: string, key: string) => {
@@ -74,6 +86,7 @@ for (const [key, eds] of todo) {
     if (ig) addAcc({ platform: 'instagram', handle: ig, url: profileUrl('instagram', ig), source: 'luma host' });
     if (x) addAcc({ platform: 'x', handle: x, url: profileUrl('x', x), source: 'luma host' });
   }
+  if (eds.some((e) => e.stan)) for (const a of key.startsWith('soon') ? SOON_SEED : STAN_SEED) addAcc({ ...a, url: profileUrl(a.platform, a.handle), source: 'organiser' });
 
   // 2. Searches (cached; a repeated query costs nothing).
   const years = [...new Set(eds.map((e) => e.starts_at?.getUTCFullYear()).filter(Boolean))].slice(-2);
@@ -87,11 +100,24 @@ for (const [key, eds] of todo) {
     ...(eds.some((e) => e.stan) ? ['site:instagram.com "HackAI" Stan Toronto', 'site:instagram.com "SOON Hackathon"', 'site:instagram.com stanforcreators hackathon'] : []),
     `site:tiktok.com "${base}"`, `site:x.com "${base}"`, `site:linkedin.com/posts "${base}"`, `site:youtube.com "${base}"`,
   ];
+  // Live: the event is on now, so ask for the last 48 hours only (one cache entry per 30 minutes).
+  const now = eds.some((e) => e.starts_at && Math.abs(+e.starts_at - Date.now()) < 7 * 86_400_000);
+  const opts = live && now ? { tbs: 'qdr:h48', bucket: new Date(Math.floor(Date.now() / 1_800_000) * 1_800_000).toISOString() } : {};
+  if (live) {
+    queries.length = 0;
+    const terms = key.startsWith('soon') ? '("SOON Hackathon" OR "#soonhackathon" OR "soon.hackathon")' : '("HackAI" OR "Hack AI" OR stanhq OR "#hackai")';
+    const at = [...accounts.values()].filter((a) => a.source === 'organiser' || a.source === 'luma host').map((a) => `"@${a.handle}"`);
+    for (const site of ['instagram.com', 'x.com', 'linkedin.com/posts', 'tiktok.com']) {
+      queries.push(`site:${site} ${terms}`);
+      if (!key.startsWith('soon')) queries.push(`site:${site} "build in public" Stan`);
+      if (at.length) queries.push(`site:${site} (${[...new Set(at)].join(' OR ')})`);
+    }
+  }
   const hits: { q: string; h: Hit }[] = [];
   let paid = 0;
   try {
     for (const q of [...new Set(queries)]) {
-      const r = await search(q, 10);
+      const r = await search(q, 10, opts);
       if (!r.cached) paid++;
       for (const h of r.hits) hits.push({ q, h });
     }
@@ -163,7 +189,7 @@ for (const [key, eds] of todo) {
   await db`update events e set post_count = (select count(*) from event_posts p where (p.event_id = e.id or p.event_id in (select id from events m where m.merged_into = e.id)) and not p.hidden)
     where e.id = any(${eds.map((e) => e.id)}::uuid[])`;
   log(`   accounts ${accounts.size} (${[...accounts.values()].map((a) => `${a.platform}:@${a.handle}`).slice(0, 6).join(' ')}), searches ${queries.length} (${paid} paid), hits ${hits.length}, new posts ${added}, judged ${JSON.stringify(tally)}, linked ${l.linked}, presence +${edges}`);
-  if (!stopped) { st.discoverDone![`${kind}:${key}`] = new Date().toISOString(); const cur = state(); saveState({ ...cur, discoverDone: st.discoverDone } as never); }
+  if (!stopped && !live) { st.discoverDone![`${kind}:${key}`] = new Date().toISOString(); const cur = state(); saveState({ ...cur, discoverDone: st.discoverDone } as never); }
 }
 const [t] = await db`select count(*) filter (where not hidden)::int as visible, count(*)::int as total, (select count(distinct event_id)::int from event_posts where not hidden) as events from event_posts`;
 log(`totals ${JSON.stringify(t)}; credits used ${await creditsUsed()}`);
