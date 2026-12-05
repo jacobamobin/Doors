@@ -116,12 +116,14 @@ export const useRooms = create<RoomsState>((set, get) => {
     });
   };
 
-  // Drain the reveal queue: at least 8 per second, faster when it is long, so a cached name still
+  // Drain the reveal queue: at least 18 per second, faster when it is long, so a cached name still
   // finishes quickly and a 2,000-person graph arrives as a swarm rather than a 4-minute trickle.
   let credit = 0;
   clock.onTick((dt) => {
     if (!queue.length) return;
-    const rate = Math.min(400, Math.max(14, queue.length / 3));
+    // a long queue means the stream is already far ahead: catch up faster; once the server says ready,
+    // land the rest within about a second so ready follows the server's beat instead of our pacing
+    const rate = firmReady ? Math.max(80, queue.length * 2.5) : Math.min(400, Math.max(18, queue.length / 1.6));
     credit += dt * rate;
     if (credit < 1) return;
     const { revealed } = get();
