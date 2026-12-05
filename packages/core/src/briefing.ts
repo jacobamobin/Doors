@@ -1,7 +1,8 @@
 // The companion's opening briefing: the doors this person can open right now, found in code from
 // their graph (no model), and the agenda: one ranked list of events with a reason per row.
 import { sql } from './sql';
-import { sessionSwarm, swarmLine } from './swarm';
+import { sessionSwarm, swarmLine, type Swarm } from './swarm';
+import { sessionReadiness } from './sessions';
 import { loadGraph, HERE_NOW } from './db';
 import { computeDoor, knows } from './graph';
 import { listPasses, type PassOut } from './streetpass';
@@ -11,7 +12,8 @@ import type { Block } from './blocks';
 import type { Graph, NodeRef, Event } from './types';
 
 export type DoorKind = 'event' | 'person' | 'company' | 'niche' | 'pass';
-export type DoorTier = 'known' | 'oneHop' | 'outside';
+/** 'met': a StreetPass pass (you crossed paths in person); its own label, "You met". */
+export type DoorTier = 'known' | 'oneHop' | 'outside' | 'met';
 /** One door the companion offers. `ask` is the question that opens it (send it to /api/chat); `action` is the button label. */
 export interface Door {
   id: string;
@@ -33,10 +35,16 @@ export interface Door {
   slot: Slot;
 }
 export interface Briefing {
+  /** Always true on a briefing: one is never computed before the session's graph is ready. */
+  ready: true;
+  /** The swarm has drained: the doors will not change any more unless the person adds something. */
+  settled: boolean;
   lead: string; doors: Door[]; blocks: Block[]; chips: { label: string; ask: string }[];
-  /** What the agent swarm did, from the session's real jobs: "138 agents read 16 sources and found ...". */
+  /** What the agent swarm did, from the session's real jobs: "138 agents read 16 sources and found ...". Same numbers as GET /swarm totals. */
   stats: string | null;
 }
+/** Before the session is ready (person picked, first agents done) there is no briefing yet: the UI keeps "Finding your doors" and asks again. */
+export interface BriefingNotReady { ready: false; settled: false }
 
 /**
  * Ranking: reachability, then timeliness. The room you are standing in comes first (on now, and you
@@ -49,7 +57,7 @@ export type Slot = (typeof SLOT_ORDER)[number];
 export const MAX_DOORS = 6;
 
 const firstName = (n: string) => n.split(' ')[0];
-const TIER_RANK: Record<DoorTier, number> = { known: 0, oneHop: 1, outside: 2 };
+const TIER_RANK: Record<DoorTier, number> = { known: 0, met: 1, oneHop: 1, outside: 2 };
 
 /** Orders candidate doors by slot (reachability, then timeliness) and keeps at most one per slot and at most six. */
 export function rankDoors(cands: Door[]): Door[] {
@@ -68,9 +76,11 @@ export function briefingLead(n: number): string {
   return n ? `I found ${n} door${n === 1 ? '' : 's'} you can open right now.` : 'I have not found a door you can open yet. Ask me about a person, an event or a company.';
 }
 
-export function briefingOf(doors: Door[], stats: string | null = null): Briefing {
+export function briefingOf(doors: Door[], stats: string | null = null, settled = false): Briefing {
   const lead = briefingLead(doors.length);
   return {
+    ready: true,
+    settled,
     lead,
     doors,
     blocks: [{ type: 'text', text: lead }, ...(doors.length ? [{ type: 'doors' as const, doors }] : [])],
@@ -144,12 +154,11 @@ const PASS_RANK = { 'hung out': 2, talked: 1, brief: 0 } as const;
 const passWhen = (at: string, now: number) => torontoDate(at) === torontoDate(new Date(now).toISOString()) ? 'Today'
   : new Intl.DateTimeFormat('en-US', { timeZone: 'America/Toronto', month: 'short', day: 'numeric' }).format(new Date(at));
 export function passDoor(g: Graph, passes: PassOut[], now = Date.now()): Door | null {
-  const known = knows(g);
   const recent = (x: PassOut) => now - Date.parse(x.lastAt ?? x.firstAt) < 3 * 86400_000;
   const p = passes.filter((x) => x.strength !== 'brief').sort((a, b) => Number(recent(b)) - Number(recent(a)) || PASS_RANK[b.strength] - PASS_RANK[a.strength] || b.minutes - a.minutes)[0];
   if (!p) return null;
   const where = p.eventName ?? p.placeName ?? 'nearby';
-  return { id: `pass:${p.personId}`, slot: 'pass', kind: 'pass', title: p.name, tier: known.has(p.personId) ? 'known' : 'outside', ref: { kind: 'person', id: p.personId }, sample: p.demo, when: passWhen(p.firstAt, now),
+  return { id: `pass:${p.personId}`, slot: 'pass', kind: 'pass', title: p.name, tier: 'met', ref: { kind: 'person', id: p.personId }, sample: p.demo, when: passWhen(p.firstAt, now),
     why: `You ${p.strength === 'hung out' ? 'hung out' : 'talked'} at ${where} for about ${Math.max(1, Math.round(p.minutes))} min${p.demo ? ' (sample pass)' : ''}.`,
     ask: `Draft a follow-up to ${p.name}`, action: `Follow up with ${firstName(p.name)}` };
 }
@@ -171,16 +180,18 @@ function upcomingDoor(g: Graph, now: number, skip: string | null): Door | null {
 // ---------------------------------------------------------------- the company slot (one query)
 
 /** A company with a real route in: someone you know, or a teammate's teammate, works there. Never a company with only outside people. */
-async function companyDoor(g: Graph, skipPlaceNames: string[]): Promise<Door | null> {
+type CompanyRow = { id: string; name: string; person_id: string; title: string | null };
+const companyRowsOf = (ids: string[]) => sql()<CompanyRow[]>`
+    select c.id, c.name, cp.person_id, cp.title from company_people cp join companies c on c.id = cp.company_id
+    where cp.person_id = any(${ids}::uuid[]) and not c.hidden`;
+async function companyDoor(g: Graph, skipPlaceNames: string[], rowsOf: (ids: string[]) => Promise<CompanyRow[]> = companyRowsOf): Promise<Door | null> {
   const known = knows(g);
   const mates = (id: string) => g.edges.filter((x) => x.kind === 'teammate' && (x.src.id === id || x.dst.id === id)).map((x) => ({ other: x.src.id === id ? x.dst.id : x.src.id, evidence: x.evidence }));
   const bridgeOf = new Map<string, { id: string; evidence: string }>();
   for (const k of known) for (const t of mates(k)) if (t.other !== g.meId && !known.has(t.other) && !bridgeOf.has(t.other)) bridgeOf.set(t.other, { id: k, evidence: t.evidence });
   const ids = [...known, ...bridgeOf.keys()];
   if (!ids.length) return null;
-  const rows = await sql()<{ id: string; name: string; person_id: string; title: string | null }[]>`
-    select c.id, c.name, cp.person_id, cp.title from company_people cp join companies c on c.id = cp.company_id
-    where cp.person_id = any(${ids}::uuid[]) and not c.hidden`;
+  const rows = await rowsOf(ids);
   const skip = skipPlaceNames.map((n) => n.toLowerCase().replace(/\s+hq$/, ''));
   const by = new Map<string, { name: string; known: string[]; hop: string[]; titles: Map<string, string | null> }>();
   for (const r of rows) {
@@ -205,31 +216,64 @@ async function companyDoor(g: Graph, skipPlaceNames: string[]): Promise<Door | n
 
 // ---------------------------------------------------------------- briefing and agenda
 
-export async function computeBriefing(g: Graph, now = Date.now(), stats: string | null = null): Promise<Briefing> {
+/** Where a briefing reads from; tests pass their own. */
+export interface BriefingDeps {
+  /** Whether the session is ready (cheap: job counts only), asked first so a building session's polls stay light. */
+  ready(sessionId: string): Promise<boolean>;
+  /** The session's swarm: ready/settled and the totals the stats line is written from (one source for both). */
+  swarm(sessionId: string): Promise<Swarm>;
+  graph(sessionId: string, fresh: boolean): Promise<Graph>;
+  passes(personId: string): Promise<PassOut[]>;
+  companies(personIds: string[]): Promise<CompanyRow[]>;
+  now(): number;
+}
+const DEFAULT_DEPS: BriefingDeps = {
+  ready: (id) => sessionReadiness(id).then((r) => r.ready),
+  swarm: (id) => sessionSwarm(id),
+  graph: (id, fresh) => loadGraph(id, { fresh }),
+  passes: (pid) => listPasses(pid, { demo: true }),
+  companies: companyRowsOf,
+  now: () => Date.now(),
+};
+
+export async function computeBriefing(g: Graph, now = Date.now(), stats: string | null = null, deps: Pick<BriefingDeps, 'passes' | 'companies'> = DEFAULT_DEPS, settled = false): Promise<Briefing> {
   const nd = nowDoor(g, now);
   const skip = nd ? nd.ref.id : null;
   const venue = skip ? g.places[g.events[skip]?.placeId ?? '']?.name : undefined;
   const [passes, co] = await Promise.all([
-    g.meId ? listPasses(g.meId, { demo: true }).catch(() => [] as PassOut[]) : Promise.resolve([] as PassOut[]),
-    companyDoor(g, venue ? [venue] : []).catch(() => null),
+    g.meId ? deps.passes(g.meId).catch(() => [] as PassOut[]) : Promise.resolve([] as PassOut[]),
+    companyDoor(g, venue ? [venue] : [], deps.companies).catch(() => null),
   ]);
   const doors = rankDoors([nd, introDoor(g), hackathonDoor(g, now, skip), passDoor(g, passes, now), co, upcomingDoor(g, now, skip)].filter((d): d is Door => !!d));
-  return briefingOf(doors, stats);
+  return briefingOf(doors, stats, settled);
 }
 
-const cache = new Map<string, { at: number; p: Promise<Briefing>; v?: Briefing }>();
-const TTL_MS = 60_000;
-/** The briefing for a session, computed once a minute at most (the chat reads the cached copy for its next-door chips). */
-export function briefingFor(sessionId: string): Promise<Briefing> {
+/**
+ * One briefing per session and per state of its swarm. The key changes whenever an agent finishes or
+ * the swarm settles, so the doors are recomputed as the graph grows; nothing is cached or served before
+ * the session is ready (a fresh session's first seconds would otherwise give "1 door" for a minute).
+ */
+const cache = new Map<string, { key: string; p: Promise<Briefing>; v?: Briefing }>();
+const swarmKey = (s: Swarm) => [s.settled ? 'settled' : 'building', s.totals.agents, s.totals.done + s.totals.cached + s.totals.failed, s.totals.people, s.totals.events].join('|');
+
+export async function briefingFor(sessionId: string, deps: BriefingDeps = DEFAULT_DEPS): Promise<Briefing | BriefingNotReady> {
+  if (!(await deps.ready(sessionId))) return { ready: false, settled: false };
+  const sw = await deps.swarm(sessionId);
+  if (!sw.ready) return { ready: false, settled: false };
+  const key = swarmKey(sw);
   const c = cache.get(sessionId);
-  if (c && Date.now() - c.at < TTL_MS) return c.p;
-  const entry: { at: number; p: Promise<Briefing>; v?: Briefing } = { at: Date.now(), p: Promise.all([loadGraph(sessionId), sessionSwarm(sessionId).catch(() => null)]).then(([g, sw]) => computeBriefing(g, Date.now(), sw ? swarmLine(sw.totals) : null)) };
-  entry.p.then((v) => { entry.v = v; }, () => cache.delete(sessionId));
+  if (c && c.key === key) return c.p;
+  const entry: { key: string; p: Promise<Briefing>; v?: Briefing } = {
+    key,
+    // A new swarm state means the graph grew: read it fresh, never from the few-second graph cache, which may predate ready.
+    p: deps.graph(sessionId, true).then((g) => computeBriefing(g, deps.now(), swarmLine(sw.totals), deps, sw.settled)),
+  };
+  entry.p.then((v) => { entry.v = v; }, () => { if (cache.get(sessionId) === entry) cache.delete(sessionId); });
   cache.set(sessionId, entry);
   if (cache.size > 500) cache.delete(cache.keys().next().value!);
   return entry.p;
 }
-/** The cached briefing if it is ready (never waits). */
+/** The latest briefing computed for a ready session, if any (never waits). */
 export const cachedBriefing = (sessionId: string): Briefing | null => cache.get(sessionId)?.v ?? null;
 
 /** Chips for the end of an answer: the next door (not the one just asked about), phrased as actions. */
