@@ -693,3 +693,16 @@ html.demo nextjs-portal, html.demo [data-dev-only] { display: none !important; }
 .s-gm .fld { padding: 4px 12px; }
 .s-gm .body { line-height: 1.36; padding: 6px 12px 8px; }
 .loc-btn.on { color: var(--accent-ink); }
+
+/* round 4: a door answer fits its card with no inner scroll (key 1 then key 2 at 1440x900).
+   One-line rows (full evidence on hover via title), and the finished trail steps step aside. */
+.c-door .drow { padding: 5px 8px; }
+.c-door .drow .evd { white-space: nowrap; align-items: center; }
+.c-door .drow .evd .evt { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; -webkit-line-clamp: none; line-clamp: none; }
+.c-door .tier { margin-top: 8px; }
+.card:has(.c-door) .trail.done { display: none; }
+/* nothing on now: a quiet line above the starters on how to add where you are */
+.nownote { margin-bottom: 8px; font-size: var(--t-sm); color: var(--muted); text-align: center; animation: sgin 0.5s 0.95s both; }
+.nownote .lnk { font: inherit; color: var(--ink); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-decoration-color: rgba(20,20,30,0.25); text-underline-offset: 2px; }
+.nownote .lnk:hover { text-decoration-color: currentColor; }
+.nownote .lnk:disabled { cursor: default; color: var(--muted); }
