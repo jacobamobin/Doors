@@ -101,37 +101,59 @@ function attendeeCounts(g: Graph): Map<string, number> {
   return c;
 }
 
+const isBig = (counts: Map<string, number>, evId: string) => (counts.get(evId) ?? 0) >= SMALL_EVENT_MAX;
+
 /**
- * People the owner actually knows: a teammate edge, two or more shared events, a confirmed link, here-now at the same event, or a host
- * of a small event (under SMALL_EVENT_MAX attendees) the owner attended. Attending the same big event is only "shared a room".
+ * People the owner actually knows, each with the reason: a teammate edge ("Built X together"), a confirmed link, here-now at the same
+ * event, host of a small event the owner attended, or two or more shared SMALL events (under SMALL_EVENT_MAX attendees, never a Devpost
+ * hackathon). Sharing big hackathons is only "crossed paths" (see crossedPaths) and never makes someone known.
  */
-export function knows(input: Graph): Set<string> {
+export function knowsWhy(input: Graph): Map<string, string> {
   const g = visible(input);
   const idx = new Index(g);
   const counts = attendeeCounts(g);
-  const out = new Set<string>();
-  for (const e of idx.teammates.get(g.meId) ?? []) out.add(e.src.id === g.meId ? e.dst.id : e.src.id);
-  const shared = new Map<string, number>();
+  const out = new Map<string, string>();
+  const put = (id: string, why: string) => { if (id !== g.meId && !out.has(id)) out.set(id, why); };
+  for (const e of idx.teammates.get(g.meId) ?? []) put(e.src.id === g.meId ? e.dst.id : e.src.id, e.evidence);
+  for (const e of g.edges) {
+    if (!e.confirmed || e.src.kind !== 'person' || e.dst.kind !== 'person') continue;
+    if (e.src.id === g.meId) put(e.dst.id, e.evidence || 'Confirmed connection'); else if (e.dst.id === g.meId) put(e.src.id, e.evidence || 'Confirmed connection');
+  }
+  const hereAt = new Map<string, Set<string>>();
+  for (const e of g.edges) if (e.evidence === HERE && e.src.kind === 'person' && e.dst.kind === 'event') hereAt.set(e.dst.id, (hereAt.get(e.dst.id) ?? new Set()).add(e.src.id));
+  for (const [evId, ids] of hereAt) if (ids.has(g.meId) && !isBig(counts, evId)) for (const id of ids) put(id, `Here now at ${g.events[evId]?.name ?? 'the same event'}`);
+  const shared = new Map<string, string[]>();
   for (const ev of idx.eventsOf.get(g.meId) ?? []) {
+    if (isBig(counts, ev)) continue;
     for (const [pid, e] of idx.atEvent.get(ev)!) {
       if (pid === g.meId) continue;
       // Presence seen only in a public post is a big room: it never counts towards knowing someone.
       if (isPostPresence(e) || isPostPresence(idx.atEvent.get(ev)!.get(g.meId)!)) continue;
-      shared.set(pid, (shared.get(pid) ?? 0) + 1);
-      if (e.kind === 'hosted' && (counts.get(ev) ?? 0) < SMALL_EVENT_MAX) out.add(pid);
+      const name = g.events[ev]?.name ?? 'an event';
+      if (e.kind === 'hosted') put(pid, `Hosted ${name}, which you attended`);
+      shared.set(pid, [...(shared.get(pid) ?? []), name]);
     }
   }
-  for (const [pid, n] of shared) if (n >= 2) out.add(pid);
-  // Here now at the same event (several edges can exist per person and event, so look at all of them).
-  const hereAt = new Map<string, Set<string>>();
-  for (const e of g.edges) if (e.evidence === HERE && e.src.kind === 'person' && e.dst.kind === 'event') hereAt.set(e.dst.id, (hereAt.get(e.dst.id) ?? new Set()).add(e.src.id));
-  for (const ids of hereAt.values()) if (ids.has(g.meId)) for (const id of ids) out.add(id);
-  for (const e of g.edges) {
-    if (!e.confirmed || e.src.kind !== 'person' || e.dst.kind !== 'person') continue;
-    if (e.src.id === g.meId) out.add(e.dst.id); else if (e.dst.id === g.meId) out.add(e.src.id);
+  for (const [pid, names] of shared) if (names.length >= 2) put(pid, `Both at ${names.slice(0, 2).join(' and ')}`);
+  return new Map([...out].filter(([id]) => id in g.people));
+}
+
+export function knows(input: Graph): Set<string> { return new Set(knowsWhy(input).keys()); }
+
+/** People who were at two or more of the same BIG events (hackathons) as the owner: a weak signal that ranks, never a tie. */
+export function crossedPaths(input: Graph): Map<string, number> {
+  const g = visible(input);
+  const idx = new Index(g);
+  const counts = attendeeCounts(g);
+  const n = new Map<string, number>();
+  for (const ev of idx.eventsOf.get(g.meId) ?? []) {
+    if (!isBig(counts, ev)) continue;
+    for (const [pid, e] of idx.atEvent.get(ev)!) {
+      if (pid === g.meId || isPostPresence(e) || isPostPresence(idx.atEvent.get(ev)!.get(g.meId)!)) continue;
+      n.set(pid, (n.get(pid) ?? 0) + 1);
+    }
   }
-  out.delete(g.meId);
-  return new Set([...out].filter((id) => id in g.people));
+  return new Map([...n].filter(([id, c]) => c >= 2 && id in g.people));
 }
 
 /** Evidence of a close link between two people: teammates, or both at a small event (not a big room). */
@@ -221,7 +243,10 @@ const byScore = (a: DoorRow, b: DoorRow) => b.score - a.score || a.personId.loca
 export function computeDoor(input: Graph, target: NodeRef): DoorAnswer {
   const g = visible(input);
   const idx = new Index(g);
-  const known = knows(g);
+  const why = knowsWhy(g);
+  const known = new Set(why.keys());
+  const crossed = crossedPaths(g);
+  const cross = (id: string): Ev[] => { const c = crossed.get(id); return c ? [{ text: `Crossed paths at ${c} hackathons`, sourceUrl: '', w: 0.3 * c }] : []; };
   const counts = attendeeCounts(g);
   const tied = ties(idx, target);
   tied.delete(g.meId);
@@ -229,7 +254,7 @@ export function computeDoor(input: Graph, target: NodeRef): DoorAnswer {
   for (const [pid, evs] of tied) {
     if (!(pid in g.people)) continue;
     if (known.has(pid)) {
-      answer.known.push({ personId: pid, via: null, evidence: strip(evs), score: total(evs) });
+      answer.known.push({ personId: pid, via: null, evidence: strip([{ text: why.get(pid)!, sourceUrl: evs[0]?.sourceUrl ?? '', w: 0 }, ...evs]), score: total(evs) + 1 });
       continue;
     }
     let via: string | null = null;
@@ -240,11 +265,12 @@ export function computeDoor(input: Graph, target: NodeRef): DoorAnswer {
       if (shared.length && total(shared) > total(viaEv)) { via = k; viaEv = shared; }
     }
     if (via) {
-      const all = [...evs, ...viaEv];
+      const all = [...evs, ...viaEv, ...cross(pid)];
       answer.oneHop.push({ personId: pid, via, evidence: strip(all), score: total(all) });
     } else if (g.people[pid].publicRole) {
       const path = pathIn(idx, g.meId, pid, 3);
-      answer.outside.push({ personId: pid, via: path ? path[0].personId : null, evidence: strip(evs), score: total(evs) });
+      const ev2 = [...evs, ...cross(pid)];
+      answer.outside.push({ personId: pid, via: path && known.has(path[0].personId) ? path[0].personId : null, evidence: strip(ev2), score: total(ev2) });
     }
   }
   answer.known.sort(byScore);

@@ -113,7 +113,13 @@ export async function upsertPerson(incoming: Partial<Person> & { name: string },
  * The same real event often has a Luma page and a Devpost page. When a new url has a start time and a location, an existing event
  * starting within 36 hours and sitting within about 1 km with the same first six letters of name is the same event (geocoded addresses are only roughly placed): it gets the new facts instead of a second row.
  */
+/** One spelling per event page: lower-case host, no query or fragment, no trailing slash. */
+export function normEventUrl(raw: string): string {
+  try { const u = new URL(raw.trim()); u.hash = ''; u.search = ''; u.hostname = u.hostname.toLowerCase(); return u.toString().replace(/\/+$/, ''); } catch { return raw.trim().replace(/\/+$/, ''); }
+}
+
 export async function upsertEvent(e: Omit<Event, 'id'>): Promise<Event> {
+  e = { ...e, url: normEventUrl(e.url) };
   const db = sql();
   if (e.startsAt) {
     const [same] = await db`select * from events where url <> ${e.url}
