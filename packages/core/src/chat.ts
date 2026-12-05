@@ -15,6 +15,8 @@ import { enqueue } from './queue';
 import { addEventUrl } from './sessions';
 import { classifyUserEventUrl } from './luma';
 import type { Graph, NodeRef } from './types';
+import { socialAnswer } from './chatsocial';
+import { POST_PRESENCE } from './social';
 
 export type Emit = (event: 'step' | 'answer' | 'done', data: unknown) => void;
 
@@ -142,8 +144,8 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
       const rank = { host: 0, judge: 1, participant: 2, guest: 2 } as const;
       const shown = list.attendees.filter((x) => x.personId in g.people && x.personId !== g.meId)
         .sort((x, y) => rank[x.role] - rank[y.role] || (tier.get(x.personId) ?? 2) - (tier.get(y.personId) ?? 2)).slice(0, 12);
-      const why = (x: (typeof shown)[number]) => (x.role === 'host' ? `Hosts ${ev.name}` : x.role === 'judge' ? `Judge at ${ev.name}` : x.role === 'guest' ? `Public guest of ${ev.name}` : `Has a project at ${ev.name}`) + (tier.get(x.personId) === 0 ? '; someone you know' : tier.get(x.personId) === 1 ? '; one hop away' : '');
-      const parts = [count('host') ? `${count('host')} host${count('host') === 1 ? '' : 's'}` : '', count('judge') ? `${count('judge')} judge${count('judge') === 1 ? '' : 's'}` : '', count('participant') + count('guest') ? `${count('participant') + count('guest')} with a project or on the public guest list` : ''].filter(Boolean);
+      const why = (x: (typeof shown)[number]) => (x.role === 'host' ? `Hosts ${ev.name}` : x.role === 'judge' ? `Judge at ${ev.name}` : x.role === 'guest' ? (POST_PRESENCE.test(x.evidence) ? x.evidence : `Public guest of ${ev.name}`) : `Has a project at ${ev.name}`) + (tier.get(x.personId) === 0 ? '; someone you know' : tier.get(x.personId) === 1 ? '; one hop away' : '');
+      const parts = [count('host') ? `${count('host')} host${count('host') === 1 ? '' : 's'}` : '', count('judge') ? `${count('judge')} judge${count('judge') === 1 ? '' : 's'}` : '', count('participant') + count('guest') ? `${count('participant') + count('guest')} with a project, on the public guest list${list.attendees.some((x) => POST_PRESENCE.test(x.evidence)) ? ' or in a public post' : ''}` : ''].filter(Boolean);
       const reg = list.registeredCount ? ` ${list.registeredCount} are registered in total; the full registration list is not public.` : '';
       const answer: Answer = list.total
         ? { blocks: [{ type: 'text', text: `${list.total} ${list.total === 1 ? 'person is' : 'people are'} tied to ${ev.name} publicly: ${parts.join(', ')}.${reg}` }, ...(shown.length ? [{ type: 'people' as const, title: `At ${ev.name}`, people: shown.map((x) => ({ personId: x.personId, reason: why(x), sourceUrl: x.source })) }] : [])], followUps: [`Who can get me into ${ev.name}?`, `Who should I team up with at ${ev.name}?`, "What's on in Toronto this week?"] }
@@ -151,6 +153,10 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
       emit('answer', answer); emit('done', {}); return;
     }
   }
+
+  // Posts by or with a person, and who posts most from an event: stored public posts and their handle links, no model.
+  const social = await socialAnswer(g, text, step).catch(() => null);
+  if (social) { emit('answer', social); emit('done', {}); return; }
 
   // "What are people posting from HackAI?": public posts stored for the event, no model.
   const pq = /\b(?:posting|posted|sharing|filming|reels?|videos?|posts?|instagram|tiktok)\b[^?]*?\b(?:from|at|about|of|for)\s+(.+?)\s*[?.!]*$/i.exec(text);
@@ -160,7 +166,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
     const ev = inG ? { id: inG.id, name: inG.name } : (await findEventsByWords(words, 1).catch(() => []))[0];
     if (ev) {
       step({ tool: 'event_posts', label: `Finding public posts about ${ev.name}`, nodes: inG ? [{ kind: 'event', id: ev.id }] : [] });
-      const posts = await listPosts(ev.id);
+      const posts = await listPosts(ev.id, 30, /\b(?:organi[sz]ers?|official|hosts?)\b/i.test(text) ? 'organisers' : 'all');
       const answer: Answer = posts.length
         ? { blocks: [{ type: 'text', text: `${posts.length} public post${posts.length === 1 ? '' : 's'} about ${ev.name}.` }, { type: 'posts', eventId: ev.id, eventName: ev.name, posts }], followUps: [`Who is at ${ev.name}?`, "What's on in Toronto this week?", 'Who should I meet next?'] }
         : { blocks: [{ type: 'text', text: `I haven't found public posts about ${ev.name} yet.` }], followUps: [`Who is at ${ev.name}?`, "What's on in Toronto this week?"] };

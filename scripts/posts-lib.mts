@@ -345,12 +345,12 @@ export { isPostPresence };
 /** "Hack the Valley 11" -> "hackthevalley": the series name without edition numbers, years or roman numerals. */
 export function seriesKey(name: string): string {
   return name.toLowerCase().replace(/\(.*?\)/g, ' ').split(/[\s:|·–—-]+/)
-    .filter((w) => w && !/^(?:\d+(?:\.\d+)?|v\d+|'?\d{2}|20\d\d|[ivx]{1,5}|edition|annual|the\s*\d+(?:st|nd|rd|th))$/.test(w) && !/^\d+(?:st|nd|rd|th)$/.test(w))
+    .filter((w) => w && !/^(?:\d+(?:\.\d+)?|v\d+|'?\d{2}|20\d\d|[ivx]{1,5}|edition|annual|january|february|march|april|may|june|july|august|september|october|november|december|spring|summer|fall|winter|autumn)$/.test(w) && !/^\d+(?:st|nd|rd|th)$/.test(w))
     .join('').replace(/[^a-z0-9]/g, '');
 }
 /** "Hack the Valley 11" -> "Hack the Valley" for search queries. */
 export function seriesName(name: string): string {
-  return name.replace(/\(.*?\)/g, ' ').replace(/\b(?:20\d\d|\d+(?:\.\d+)?|v\d+|[IVX]{1,5})\b(?!\w)/g, ' ').replace(/[:|·–—-]+\s*$/g, '').replace(/\s+/g, ' ').trim();
+  return name.replace(/\(.*?\)/g, ' ').replace(/\s[-–—:|·]\s*(?:January|February|March|April|May|June|July|August|September|October|November|December)\b/gi, ' ').replace(/\b(?:20\d\d|\d+(?:\.\d+)?|v\d+|[IVX]{1,5}|Fall|Spring|Summer|Winter)\b(?!\w)/g, ' ').replace(/[:|·–—-]+\s*$/g, '').replace(/\s+/g, ' ').trim();
 }
 
 const PLATFORM_ACCOUNTS = new Set(['devpost', 'devposthacks', 'luma', 'lumahq', 'luma_hq', 'mlh', 'mlhacks', 'majorleaguehacking', 'instagram', 'twitter', 'x', 'tiktok', 'linkedin', 'youtube',
@@ -380,3 +380,34 @@ export async function accountsFromPages(eventUrl: string): Promise<{ platform: S
 }
 export const profileUrl = (platform: SocialPlatform, h: string) =>
   platform === 'instagram' ? `https://www.instagram.com/${h}/` : platform === 'x' ? `https://x.com/${h}` : platform === 'tiktok' ? `https://www.tiktok.com/@${h}` : platform === 'linkedin' ? `https://www.linkedin.com/company/${h}/` : `https://www.youtube.com/@${h}`;
+
+// ---------------------------------------------------------------- relevance: which edition of a series a post is about
+
+import { extract, z } from '../packages/core/src/index';
+export interface Edition { id: string; name: string; startsAt: string | null; hosts: string[] }
+export interface JudgeIn { i: number; platform: string; text: string; url: string; postedAt: string | null }
+/**
+ * Qwen picks the edition each post is about (index into `editions`), -2 for an earlier edition we do not list, or -1 for not about this
+ * series / too vague. The post's own time then has the last word: a post made more than 150 days before or 90 days after an edition
+ * starts is not about that edition.
+ */
+export async function judgeEditions(series: string, editions: Edition[], posts: JudgeIn[], handles: string[]): Promise<{ edition: number; verdict: 'keep' | 'earlier' | 'drop' }[]> {
+  const list = editions.map((e, k) => `[${k}] ${e.name} (starts ${e.startsAt?.slice(0, 10) ?? 'unknown'}${e.hosts.length ? `, hosts ${e.hosts.slice(0, 3).join(', ')}` : ''})`).join('\n');
+  const out = await qwen.run(() => extract(z.object({ results: z.array(z.object({ i: z.number(), edition: z.number() })) }),
+    `You check whether public social posts are about the event series "${series}". Its editions:\n${list}\nIts official accounts: ${handles.join(', ') || 'unknown'}.\n` +
+    `For each numbered post return the index of the edition it is about. Return -2 if it is clearly about this series but an earlier edition not listed. Return -1 if it is about something else (another event, a generic hackathon post, an unrelated topic) or too vague to tell. ` +
+    `A post counts when its text names the event (or its official account or hashtag) — the posting date tells you which edition. Return {"results":[{"i":number,"edition":number}]} with one entry per post.`,
+    posts.map((p) => `${p.i}. [${p.platform}] posted ${p.postedAt?.slice(0, 10) ?? 'date unknown'}: ${p.text.replace(/\s+/g, ' ').slice(0, 400)} (${p.url})`).join('\n')));
+  return posts.map((p) => {
+    let ed = out.results.find((r) => r.i === p.i)?.edition ?? -1;
+    if (ed === -1) return { edition: -1, verdict: 'drop' as const };
+    const t = p.postedAt ? Date.parse(p.postedAt) : NaN;
+    const fits = (k: number) => { const s = Date.parse(editions[k]?.startsAt ?? ''); return !Number.isFinite(t) || !Number.isFinite(s) || (t >= s - 150 * 86400_000 && t <= s + 90 * 86400_000); };
+    if (ed >= 0 && ed < editions.length && fits(ed)) return { edition: ed, verdict: 'keep' as const };
+    // The model's edition does not fit the post's date: take the edition whose window holds the date, if any.
+    const byTime = editions.map((_, k) => k).filter(fits).sort((a, b) => Math.abs(Date.parse(editions[a].startsAt ?? '') - t) - Math.abs(Date.parse(editions[b].startsAt ?? '') - t))[0];
+    if (byTime !== undefined && Number.isFinite(t)) return { edition: byTime, verdict: 'keep' as const };
+    ed = -2;
+    return { edition: ed, verdict: 'earlier' as const };
+  });
+}

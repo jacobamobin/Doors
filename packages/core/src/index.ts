@@ -26,3 +26,4 @@ export * from './cityq';
 export * from './postclean';
 export * from './social';
 export * from './socialdb';
+export * from './chatsocial';
