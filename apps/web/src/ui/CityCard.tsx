@@ -131,7 +131,7 @@ export function CityCard() {
       {(e.placeName || e.area) && <div className="sub">{[e.placeName, e.area].filter(Boolean).join(' · ')}</div>}
       <div className="cc-facts">
         {e.hosts.length > 0 && <span>Hosted by {e.hosts.map((h, i) => <span key={h.name + i}>{i ? ', ' : ''}{h.url ? <a href={h.url} target="_blank" rel="noreferrer">{h.name}</a> : h.name}</span>)}</span>}
-        {e.attendeeCount != null && <span>{e.attendeeCount.toLocaleString('en-CA')} going</span>}
+        {e.attendeeCount != null && <span>{e.attendeeCount.toLocaleString('en-CA')} {e.countLabel ?? 'going'}</span>}
       </div>
       {e.tags.length > 0 && <div className="cc-tags">{e.tags.slice(0, 6).map((t) => <span key={t} className="tag">{t}</span>)}</div>}
       <div className="cc-acts">

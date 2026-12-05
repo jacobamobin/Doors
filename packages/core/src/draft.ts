@@ -167,7 +167,7 @@ function template(a: DraftArgs, r: Roles): { subject: string | null; body: strin
     else if (ch === 'instagram') body = fit(cap, `Hey ${rf}, it's ${sf} 🙂 ${cap1(ask)} ${howShort ? `You and ${af} ${howShort}, and ` : ''}${mineShort ? `you and I ${mineShort}, so you're the right person to ask.` : howShort ? "so you're the right person to ask." : ''}`.replace(/,? and (?=you and I)/, ', and ').trim(), `Hey ${rf}, it's ${sf} 🙂 ${cap1(ask)} ${howShort ? `You and ${af} ${howShort}, so you're the right person to ask.` : ''}`.trim(), `Hey ${rf}, it's ${sf} 🙂 ${cap1(ask)}`);
     else {
       subject = `Intro to ${about.name}${door ? ` (${door})` : ''}?`;
-      body = [`Hi ${rf},`, '', `I'd love your help with an introduction: ${ask}${door ? ` I'm looking at ${door} and ${about.name} is someone I'd like to hear from.` : ''}`, how ? `You and ${af} ${how}, which is why you're the person I'm asking.` : '', mine ? `You and I ${mine}, so I hope it's a fair ask.` : '', 'I put a two-line blurb below you can forward.', '', 'Thanks,', sf].filter((x, i, arr) => x !== '' || (arr[i - 1] !== '' && i > 0)).join('\n');
+      body = [`Hi ${rf},`, '', `I'd love your help with an introduction: ${ask}${door ? ` I'm looking at ${door} and would like to hear from ${about.name} about it.` : ''}`, how ? `You and ${af} ${how}, which is why you're the person I'm asking.` : '', mine ? `You and I ${mine}, so I hope it's a fair ask.` : '', 'I put a two-line blurb below you can forward.', '', 'Thanks,', sf].filter((x, i, arr) => x !== '' || (arr[i - 1] !== '' && i > 0)).join('\n');
     }
   } else {
     const why = whyLine(r);
@@ -193,7 +193,7 @@ function template(a: DraftArgs, r: Roles): { subject: string | null; body: strin
   return { subject, body, blurb };
 }
 
-const FILLER = /so i figured|figured i'?d ask|figured i would ask|i figured/i;
+const FILLER = /so i figured|figured i'?d ask|figured i would ask|i figured|which is how i know|how i know your name/i;
 const BAD_ROLE = /\bthe (?:recipient|sender)\b|the person (?:making|doing) (?:this|the) intro|\bwith them\b|\bthe intro person\b|\bthe person (?:receiving|reading)\b|\b(?:with|to|for) you\b/i;
 const FEELING = /thinking about|been thinking|how much fun|miss(?:ed)? |would love|hope you|on my mind|good run|fun build|comes to mind|was fun|great to|fun time|good times|memor|nostalg|what you(?:'re| are) (?:working|up)/i;
 
@@ -215,6 +215,12 @@ export function roleProblem(a: DraftArgs, body: string, blurb: string): string |
   const items = [...allItems(facts.meTo), ...allItems(facts.toAbout), ...allItems(facts.meAbout)].map((x) => x.toLowerCase());
   for (const sn of sentencesOf(body)) if (FILLER.test(sn) && !items.some((x) => sn.toLowerCase().includes(x))) return 'filler';
   if (FEELING.test(body) || FEELING.test(blurb)) return 'invented feeling';
+  // A project named in the text must be one the pair really shares (the model also sees other people's projects in the evidence).
+  const allowed = [...allItems(facts.meTo), ...allItems(facts.toAbout), ...allItems(facts.meAbout)].map((x) => x.toLowerCase());
+  for (const ev of a.evidence) for (const t of ev.matchAll(/"([^"]{3,})"/g)) {
+    const title = t[1].toLowerCase();
+    if (!allowed.includes(title) && (lowB.includes(title) || lowBl.includes(title))) return `project "${t[1]}" is not shared by the people named`;
+  }
   // Greeting: the first name after hey/hi/hello must be the recipient's.
   const g = body.match(/^\s*(?:hey|hi|hello|yo|dear)\b[\s,!]*([\p{L}][\p{L}'’-]*)/iu);
   if (g) {
@@ -274,7 +280,7 @@ export async function draftMessage(a: DraftArgs, model: ModelCall = defaultModel
     'Being at the same event is not building something together; never claim shared work, plans or feelings not in the facts (no "been thinking about", "how fun", "would love"). No small talk about what they are up to.',
     voice[a.channel],
     chat ? 'No subject line.' : '',
-    'Never use he, she, him, her, his or hers for anyone: use the first name ("with Isabella", never "with her"). Never assert anything about the recipient or target that is not a labelled fact: no "you know X well", "you\'re great at", "I\'ve heard", "I love", "big fan". Never say anyone has agreed or is passing the intro along; this is a request.',
+    'Never use he, she, him, her, his or hers for anyone: use the first name ("with Isabella", never "with her"). Never assert anything about the recipient or target that is not a labelled fact: no "you know X well", "you\'re great at", "I\'ve heard", "I love", "big fan". Write only in first person from the sender ("I", "we"); never narrate "Jacob and Ricky were both at..." about the sender and recipient, and never explain how you know their name. Never say anyone has agreed or is passing the intro along; this is a request.',
     'Reply as JSON: {"subject": string|null, "body": string, "blurb": string}. This is a draft; never claim it was sent.',
   ].filter(Boolean).join(' ');
   const user = JSON.stringify({
