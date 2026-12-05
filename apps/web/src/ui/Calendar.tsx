@@ -146,7 +146,7 @@ export function Calendar() {
               {found && past && !prevPast && <div className="ag-div" role="separator">Past</div>}
               <button className={`ag ${past ? 'past' : ''} ${openId === e.id ? 'on' : ''} ${e.mine ? 'mine' : ''}`} onClick={() => pick(e)}>
                 <span className="ag-t"><b>{found ? s.toLocaleDateString('en-CA', { month: 'short', day: 'numeric' }) : sel.week ? s.toLocaleDateString('en-CA', { weekday: 'short', day: 'numeric' }) : ''}</b>{found && otherYear ? s.getFullYear() : timeOf(e)}</span>
-                <span className="ag-bd"><b>{e.name}</b><small>{e.placeName ?? 'Venue to be announced'}{e.area ? ` · ${e.area}` : ''}{e.attendeeCount != null ? ` · ${e.attendeeCount} going` : ''}{e.postCount > 0 ? ` · ${e.postCount} posts` : ''}</small></span>
+                <span className="ag-bd"><b>{e.name}</b><small>{e.placeName ?? 'Venue to be announced'}{e.area ? ` · ${e.area}` : ''}{e.attendeeCount != null ? ` · ${e.attendeeCount} ${e.countLabel ?? 'going'}` : ''}{e.postCount > 0 ? ` · ${e.postCount} posts` : ''}</small></span>
               </button>
             </Fragment>
           );

@@ -42,7 +42,7 @@ export function CityBlock({ block }: { block: object }) {
       {list.slice(0, 12).map((e) => (
         <button key={e.id} className="ag" onClick={() => open(e)}>
           <span className="ag-t"><b>{new Date(e.startsAt).toLocaleDateString('en-CA', { weekday: 'short', day: 'numeric' })}</b>{timeOf(e)}</span>
-          <span className="ag-bd"><b>{e.name}</b><small>{e.placeName ?? 'Venue to be announced'}{e.area ? ` · ${e.area}` : ''}{e.attendeeCount != null ? ` · ${e.attendeeCount} going` : ''}</small></span>
+          <span className="ag-bd"><b>{e.name}</b><small>{e.placeName ?? 'Venue to be announced'}{e.area ? ` · ${e.area}` : ''}{e.attendeeCount != null ? ` · ${e.attendeeCount} ${e.countLabel ?? 'going'}` : ''}</small></span>
         </button>
       ))}
     </div>

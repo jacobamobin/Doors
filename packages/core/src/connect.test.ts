@@ -47,3 +47,22 @@ describe('the asker is the bridge', () => {
     expect(c.text).toBe('Ethan Chac and Aathithya Ananth both built with you: Pocket GPT with Ethan, Bin Buddy with Aathithya.');
   });
 });
+
+import { introBlocks } from './chat';
+import { strongPathBetween } from './graph';
+describe('intro card request shape', () => {
+  const g: Graph = {
+    meId: 'me', places: {}, events: {},
+    people: Object.fromEntries([p('me', 'Jacob Mobin'), p('aat', 'Aathithya Ananth'), p('vu', 'David Vu')].map((x) => [x.id, x])),
+    edges: [e('1', 'me', 'aat', 'Built "Bin Buddy" together'), e('2', 'aat', 'vu', 'Built "JustAStartUp" together')],
+  };
+  test('the intro block is about the target and its path starts with the bridge', () => {
+    const r = strongPathBetween(g, 'me', 'vu')!;
+    const blocks = introBlocks(g, g.people.vu, r.steps, r.strength);
+    const intro = blocks.find((b) => b.type === 'intro') as { personId: string; path: { personId: string }[] };
+    expect(intro.personId).toBe('vu');
+    expect(intro.path[0].personId).toBe('aat');
+    // IntroCard: bridge = path[0], button asks the bridge (toId) about the card's person (aboutId); they must differ.
+    expect(intro.path[0].personId).not.toBe(intro.personId);
+  });
+});
