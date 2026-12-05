@@ -616,3 +616,11 @@ html.demo nextjs-portal, html.demo [data-dev-only] { display: none !important; }
 .iface.you small { color: var(--accent-ink); font-weight: 600; }
 /* newest answer on top, anchored under the Sources pill: it only ever grows downward */
 .answers { flex-direction: column; }
+
+/* ---------- wow pass ---------- */
+.crowd-badge { position: absolute; left: 0; top: 0; translate: -50% -50%; height: 24px; padding: 0 9px; border-radius: var(--r-pill); font-size: var(--t-xs); font-weight: 600; font-variant-numeric: tabular-nums; color: var(--accent-ink); background: rgba(255,255,255,0.86); -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter); box-shadow: var(--glass-edge), inset 0 0 0 1px rgba(var(--acc), 0.25), var(--shadow-xs); transition: opacity 0.35s, scale var(--spring-snap-ms) var(--spring-snap); cursor: pointer; }
+.crowd-badge:hover { scale: 1.08; background: #fff; }
+.ready-bloom { position: absolute; left: 0; top: 0; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(circle, rgba(var(--acc), 0.0) 38%, rgba(var(--acc), 0.28) 52%, rgba(var(--acc), 0) 70%);
+  animation: bloom 1.8s var(--ease-out) forwards; }
+@keyframes bloom { from { scale: 0.2; opacity: 0; } 15% { opacity: 1; } to { scale: 9; opacity: 0; } }

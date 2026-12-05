@@ -283,8 +283,37 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     }
   }
 
+  /**
+   * Each room gets breathing space: a new pillar that would stand within ROOM metres of one already
+   * standing walks round the user at the same distance (then a ring further out) to the first clear,
+   * dry spot. Existing pillars never move.
+   */
+  const ROOM = 260;
+  function roomFor(spot: Spot): Spot {
+    const taken = [...markers.values()].filter((m) => m.kind === 'event').map((m) => m.spot);
+    const clear = (x: number, z: number) => !wet(x, z) && taken.every((t) => Math.hypot(t.x - x, t.z - z) >= ROOM);
+    if (clear(spot.x, spot.z)) return spot;
+    const r0 = Math.max(160, Math.hypot(spot.x, spot.z)), a0 = Math.atan2(spot.z, spot.x);
+    for (let ring = 0; ring < 6; ring++) {
+      const r = r0 + ring * ROOM * 0.8;
+      const step = ROOM / r;
+      for (let k = 1; k < 40; k++) {
+        const a = a0 + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * step * 0.5;
+        const x = Math.cos(a) * r, z = Math.sin(a) * r;
+        if (clear(x, z)) return { ...spot, x, z };
+      }
+    }
+    return spot;
+  }
+
   /* ---------- layout from the store ---------- */
   type Seat = { home: string | null; k: number; shown: boolean };
+  /** two full hexagonal rings (6 + 12): neat, and the badge carries the rest */
+  const FACES = 18;
+  /** per room: people standing there, and how many wait behind the badge */
+  const crowdOf = new Map<string, { n: number; hidden: number }>();
+  const badges = new Map<string, HTMLButtonElement>();
+  let wasClose = false;
   let seatOf = new Map<string, Seat>();
   let nextSeat = new Map<string | null, number>();
   const arcOf = new Map<string, number>();
@@ -359,7 +388,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       const t = eventTime(g, e.id);
       if (!m) {
         const sub = [fmtDate(e.startsAt), spot.far ? `${Math.round(spot.far / 1000)} km away` : null].filter(Boolean).join(' · ');
-        m = makeMarker('event', e.id, spot, t > upcomingCut, e.name, sub);
+        m = makeMarker('event', e.id, roomFor(spot), t > upcomingCut, e.name, sub);
         m.revealedAt = s.revealed.get(e.id) ?? now;
         markers.set(e.id, m);
       }
@@ -421,18 +450,27 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       for (const st of seats.values()) nextSeat.set(st.home, Math.max(nextSeat.get(st.home) ?? 0, st.k + 1));
     } else if (frozen) for (const [id, st] of seats) seatOf.set(id, st);
 
+    // each room shows its first FACES people (known first); the rest wait behind a "+N" badge until
+    // the room is opened, asked about, or the camera comes close
+    crowdOf.clear();
+    const close = rig.current().distance < 950;
     for (const [id, st] of seats) {
       const base = st.home ? markers.get(st.home)!.spot : { x: 0, z: 0 };
+      const capped = !!st.home && st.k >= FACES && !close && !focus.has(st.home) && !focus.has(id);
+      if (st.home && st.shown) { const c = crowdOf.get(st.home) ?? { n: 0, hidden: 0 }; c.n++; if (capped) c.hidden++; crowdOf.set(st.home, c); }
       const [dx, dz] = st.home ? ringSlot(st.k, spacing, (st.home.length * 1.7) % Math.PI) : ringSlot(st.k + 6, spacing, 0.3);
       const x = base.x + dx, z = base.z + dz;
       const P = g.people[id];
       // after ready, newcomers fade in where they will stay instead of flying in
-      const p = spriteFor(id, P.name, P.photoUrl, frozen ? x : base.x, frozen ? z : base.z);
+      // while the world builds, faces stream out of you into their room; after ready they fade in in place
+      const fresh = !sprites.has(id);
+      const p = spriteFor(id, P.name, P.photoUrl, frozen ? x : 0, frozen ? z : 0);
+      if (fresh && !frozen) { p.y = PERSON_Y + 6; p.vy = 90 + (st.k % 5) * 12; }
       p.tx = x; p.tz = z; p.ty = PERSON_Y;
       p.ts = 1;
       const firstT = Math.min(...[...(ix.attended.get(id) ?? [])].map((e) => eventTime(g, e)).filter(Number.isFinite), Infinity);
       const before = !Number.isFinite(cursor) || firstT <= cursor;
-      p.ta = !st.shown && !focus.has(id) ? 0 : !before ? 0.1 : dimming && !focus.has(id) ? 0.22 : 1;
+      p.ta = (!st.shown || capped) && !focus.has(id) ? 0 : !before ? 0.1 : dimming && !focus.has(id) ? 0.22 : 1;
       p.ring = (sel && sel.kind === 'person' && sel.id === id) || hl?.nodes.some((n) => n.id === id) ? 2 : known.has(id) ? 1 : 0;
     }
     if (netOn) {
@@ -496,6 +534,20 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         if (!mine || !s.revealed.has(mine.id) || !(e.kind === 'attended' || e.kind === 'teammate')) continue;
         specs.push({ key: `b:${refKey(mine)}`, from: () => posOf(me), to: () => posOf(mine), strength: e.kind === 'teammate' ? 'strong' : 'weak', evidence: e.evidence, sourceUrl: e.sourceUrl });
       }
+      // then the web: teammates link up as both faces land in their rooms
+      const seen = new Set<string>();
+      let web = 0;
+      for (const e of g.edges) {
+        if (web >= 70) break;
+        if (e.kind !== 'teammate' || e.src.id === g.meId || e.dst.id === g.meId) continue;
+        const a = sprites.get(e.src.id), b = sprites.get(e.dst.id);
+        if (!a || !b || a.ta < 0.5 || b.ta < 0.5) continue;
+        const k = e.src.id < e.dst.id ? e.src.id + e.dst.id : e.dst.id + e.src.id;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        web++;
+        specs.push({ key: `w:${k}`, from: () => posOf(e.src), to: () => posOf(e.dst), strength: 'net', evidence: e.evidence, sourceUrl: e.sourceUrl });
+      }
     }
     arcs.set(specs, now);
   }
@@ -547,7 +599,24 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       rig.fly({ target: new THREE.Vector3(0, 0, 0), distance: 2300, tilt: 0.78, heading: 0.35 }, 2.2);
     }
     if (phase === 'building') rig.fly({ target: new THREE.Vector3(0, 0, -60), distance: 1900, tilt: 0.86, heading: 0.3 }, 2.5);
-    if (phase === 'ready') flyHome();
+    if (phase === 'ready') {
+      flyHome();
+      // the landing: a soft bloom from you, and a spark to every room
+      const c = project(v3.set(0, PERSON_Y, 0));
+      if (c.ok) {
+        const bloom = document.createElement('div');
+        bloom.className = 'ready-bloom';
+        bloom.style.transform = `translate3d(${c.x.toFixed(1)}px, ${c.y.toFixed(1)}px, 0)`;
+        dom.labels.appendChild(bloom);
+        setTimeout(() => bloom.remove(), 2000);
+      }
+      let i = 0;
+      for (const m of markers.values()) {
+        if (m.kind !== 'event' || m.ta < 0.5) continue;
+        particles.emit(new THREE.Vector3(0, PERSON_Y + 6, 0), new THREE.Vector3(m.spot.x, 0, m.spot.z), clock.now + (i++ % 12) * 0.05, 1.2);
+        m.vr += 1.6; // each pillar answers with a small bounce
+      }
+    }
   }
 
   /**
@@ -773,6 +842,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   const unTick = clock.onTick((dt, now) => {
     const ws = wantSpacing();
     if (!netOn && !rig.flying && Math.abs(ws - spacing) / spacing > 0.08) { spacing = ws; layoutDirty = true; }
+    { const close = rig.current().distance < 950; if (close !== wasClose) { wasClose = close; layoutDirty = true; } }
     if (layoutDirty) relayout();
     // ripple: the wave front moves out from the user at ~420 m/s once the build starts
     if (rippleStart != null) ripple.value = (now - rippleStart) * 420;
@@ -823,7 +893,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       }
     }
     youRing.scale.setScalar(30 + Math.sin(now * 1.8) * 2);
-    { const ph = rooms().phase; rig.drift = ph === 'enter' || ph === 'candidates' ? 0.035 : ph === 'ready' && !rooms().selected && !rooms().highlight && rooms().view === 'map' ? 0.008 : 0; }
+    { const ph = rooms().phase; rig.drift = ph === 'enter' || ph === 'candidates' ? 0.035 : ph === 'building' ? 0.012 : ph === 'ready' && !rooms().selected && !rooms().highlight && rooms().view === 'map' ? 0.008 : 0; }
     { const ph = rooms().phase; const want = ph === 'building' ? 1 : ph === 'candidates' ? 0.55 : 0; scan.value += (want - scan.value) * Math.min(1, dt * 1.5); }
     cityFade.value += ((rooms().view === 'network' ? 1 : 0) - cityFade.value) * Math.min(1, dt * 3);
     rig.update(dt);
@@ -891,6 +961,29 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         if (c.pri >= 1e4) { c.m.label.style.transform = `translate3d(${c.x.toFixed(1)}px, ${Math.max(c.y, TOP + h + 12).toFixed(1)}px, 0)`; c.m.label.style.opacity = '1'; }
         else c.m.label.style.opacity = '0';
       }
+    }
+    // "+N" badges under rooms that hold more people than they show
+    for (const [ev, c] of crowdOf) {
+      const m = markers.get(ev);
+      let b = badges.get(ev);
+      const want = !netOn && c.hidden > 0 && !!m && m.onScreen && m.alpha > 0.5;
+      if (!want) { if (b) b.style.opacity = '0', b.style.pointerEvents = 'none'; continue; }
+      if (!b) {
+        b = document.createElement('button');
+        b.className = 'crowd-badge';
+        b.addEventListener('pointerdown', (e) => e.stopPropagation());
+        b.addEventListener('click', () => { const r = { kind: 'event' as const, id: ev }; rooms().select(r); api.flyTo(r); });
+        dom.labels.appendChild(b);
+        badges.set(ev, b);
+      }
+      const ctr = project(v3.set(m!.spot.x, PERSON_Y, m!.spot.z));
+      const side = project(v3.set(m!.spot.x + spacing, PERSON_Y, m!.spot.z));
+      const px = Math.hypot(side.x - ctr.x, side.y - ctr.y);
+      b.textContent = `+${c.hidden}`;
+      b.title = `${c.n} people were here. Show everyone`;
+      b.style.transform = `translate3d(${ctr.x.toFixed(1)}px, ${(ctr.y + px * 2 + 22).toFixed(1)}px, 0)`;
+      b.style.opacity = String(Math.min(1, m!.alpha));
+      b.style.pointerEvents = 'auto';
     }
     if (tagFor) {
       const p = sprites.get(tagFor);

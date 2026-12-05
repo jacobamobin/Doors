@@ -1,9 +1,9 @@
 'use client';
-import { useEffect, useMemo, useState } from 'react';
-import { isFixture } from '@/state/api';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { isDemo, isFixture } from '@/state/api';
 import type { Graph, NodeRef } from '@rooms/core';
 import { useRooms } from '@/state/store';
-import { eventTime, nodeName } from '@/state/graph';
+import { eventTime, indexGraph, knows, nodeName } from '@/state/graph';
 import { Avatar } from './Avatar';
 import { hereNowEvent } from './HereNow';
 
@@ -30,6 +30,30 @@ function suggestFrom(g: Graph | null): string[] {
   if (evs.some(({ t }) => t > now)) out.push("What's coming up?");
   else if (out.length < 3) out.push('Who have I built the most with?');
   return out.slice(0, 3);
+}
+
+/**
+ * `?demo=1` rehearsal aid: keys 1-6 put these in the ask bar (never sent), drawn from the graph so
+ * they always have an answer. Hidden from the UI.
+ */
+function demoQuestions(g: Graph | null): string[] {
+  if (!g) return [];
+  const base = suggestFrom(g);
+  const ix = indexGraph(g);
+  const known = knows(g, ix);
+  // someone a teammate built with, whom you have not met: the intro question
+  let far: string | null = null;
+  for (const k of known) for (const m of ix.mates.get(k)?.keys() ?? []) if (!far && m !== g.meId && !known.has(m) && g.people[m]) far = g.people[m].name;
+  const pl = Object.values(g.places).find((p) => !/company|office|startup|employer/i.test(p.kind));
+  const all = [
+    base[0] ?? 'Who should I team with?',
+    base.find((q) => /hired at|get me into/.test(q)) ?? 'Who can get me hired at Shopify?',
+    'Who have I built the most with?',
+    far ? `How do I get introduced to ${far}?` : 'Who should I meet next?',
+    "What's coming up?",
+    pl ? `Who can get me into ${pl.name}?` : 'Who do I know near here?',
+  ];
+  return all;
 }
 
 type Hit = { key: string; label: string; sub: string; ref?: NodeRef; ask?: string };
@@ -80,6 +104,23 @@ export function AskBar() {
   const origin = useRooms((s) => s.origin);
   const [sel, setSel] = useState(0);
   const [closed, setClosed] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!isDemo()) return;
+    const k = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.metaKey || e.ctrlKey || e.altKey) return;
+      const n = Number(e.key);
+      if (!(n >= 1 && n <= 6) || useRooms.getState().phase !== 'ready') return;
+      const q = demoQuestions(useRooms.getState().graph)[n - 1];
+      if (!q) return;
+      e.preventDefault();
+      setText(q);
+      setClosed(true);
+      requestAnimationFrame(() => { const el = inputRef.current; if (el) { el.focus(); el.setSelectionRange(q.length, q.length); } });
+    };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, []);
   const hits = useTypeahead(text, graph, origin, phase === 'ready' && view === 'map' && !/^https?:/i.test(text.trim()));
   const showHits = hits.length > 0 && !closed;
   const choose = (h: Hit) => {
@@ -127,7 +168,7 @@ export function AskBar() {
       {phase === 'ready' && suggestions.length > 0 && !showHits && (
         <div className="sugg" key={readyAt ?? 0}>
           {suggestions.map((s, i) => (
-            <button key={s} className={`sg glass ${i === 0 ? 'glow' : ''}`} style={{ animationDelay: `${i * 80}ms` }} onClick={() => submit(s)}>{s}</button>
+            <button key={s} className={`sg glass ${i === 0 ? 'glow' : ''}`} style={{ animationDelay: `${700 + i * 90}ms` }} onClick={() => submit(s)}>{s}</button>
           ))}
         </div>
       )}
@@ -148,7 +189,7 @@ export function AskBar() {
             })}
           </div>
         )}
-        <input value={text} onChange={(e) => { setText(e.target.value); setSel(0); setClosed(false); if (view === 'network') setFilter(e.target.value); }}
+        <input ref={inputRef} value={text} onChange={(e) => { setText(e.target.value); setSel(0); setClosed(false); if (view === 'network') setFilter(e.target.value); }}
           onKeyDown={(e) => {
             if (!showHits) return;
             if (e.key === 'ArrowDown') { e.preventDefault(); setSel((sel + 1) % hits.length); }

@@ -47,7 +47,13 @@ export function groupsOf(g: Graph, ix: Index): { groups: Group[]; of: Map<string
     }
     const gid = best ?? 'others';
     of.set(id, gid);
-    if (!labels.has(gid)) labels.set(gid, gid === 'others' ? 'Others' : gid.startsWith('ev:') ? g.events[gid.slice(3)]?.name ?? 'A hackathon' : g.places[gid.slice(3)]?.name ?? 'A company');
+    if (!labels.has(gid)) labels.set(gid, gid === 'others' ? 'No shared room yet' : gid.startsWith('ev:') ? g.events[gid.slice(3)]?.name ?? 'A hackathon' : g.places[gid.slice(3)]?.name ?? 'A company');
+  }
+  // people with no room of their own join a teammate's group; only the truly unplaced remain
+  for (const [id, gid] of of) {
+    if (gid !== 'others') continue;
+    const mate = g.edges.find((e) => e.kind === 'teammate' && (e.src.id === id || e.dst.id === id) && of.get(e.src.id === id ? e.dst.id : e.src.id) && of.get(e.src.id === id ? e.dst.id : e.src.id) !== 'others');
+    if (mate) of.set(id, of.get(mate.src.id === id ? mate.dst.id : mate.src.id)!);
   }
   const groups = new Map<string, Group>();
   for (const [id, gid] of of) (groups.get(gid) ?? groups.set(gid, { id: gid, label: labels.get(gid)!, members: [] }).get(gid)!).members.push(id);
