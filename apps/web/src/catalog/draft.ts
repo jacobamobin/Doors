@@ -47,7 +47,7 @@ export function draftLocal(a: { g: Graph; to: string; about: string | null; targ
     : about
     ? `${goal} and saw you know ${first(about.name)}. Would you be up for introducing us?`
     : `${goal}. Would you be open to a quick chat or pointing me to the right person?`;
-  const shared = h.events.length ? ` We've shared ${h.events.length} room${h.events.length === 1 ? '' : 's'}${h.totalHours ? `, about ${Math.round(h.totalHours)} hours` : ''}.` : '';
+  const shared = h.events.length ? ` We've shared ${h.events.length} room${h.events.length === 1 ? '' : 's'}${h.totalLabel ? `, ${h.totalLabel}` : ''}.` : '';
   const together = h.events.length ? ` We've shared ${h.events.length} room${h.events.length === 1 ? '' : 's'}${h.lastSeen ? `, most recently ${h.lastSeen.name}` : ''}.` : '';
   const blurb = `${me.name} is a builder in Toronto.${together} ${first(me.name)} would love ${about ? `an intro to ${first(about.name)} about ${a.targetName}` : `to talk about ${a.targetName}`}. OK if I connect you two?`;
   if (a.channel === 'gmail') {

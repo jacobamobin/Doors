@@ -56,7 +56,9 @@ export interface StreamHandlers {
 }
 
 export interface RoomsApi {
-  createSession(input: { name: string; lat: number; lng: number; acceptedTerms: boolean }): Promise<{ sessionId: string }>;
+  createSession(input: { name: string; lat?: number; lng?: number; acceptedTerms: boolean }): Promise<{ sessionId: string }>;
+  /** location on ({lat, lng}) or off (coordinates and here-now forgotten for this session) */
+  setLocation?(id: string, loc: { lat: number; lng: number } | null): Promise<void>;
   candidates(sessionId: string): Promise<{ status: 'pending' | 'ready'; candidates: Candidate[] }>;
   pick(sessionId: string, candidateId: string): Promise<void>;
   graph(sessionId: string): Promise<Graph>;
@@ -72,6 +74,9 @@ async function json<T>(res: Response): Promise<T> {
 const live: RoomsApi = {
   async createSession(input) {
     return json(await fetch('/api/sessions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) }));
+  },
+  async setLocation(id, loc) {
+    await json(await fetch(`/api/sessions/${id}/location`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(loc ?? { off: true }) }));
   },
   async candidates(id) {
     return json(await fetch(`/api/sessions/${id}/candidates`));

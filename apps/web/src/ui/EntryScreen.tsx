@@ -38,7 +38,7 @@ export function EntryScreen() {
     }
     setBusy(true);
     const loc = useLoc ? await locate() : STAN_HQ;
-    await start(name, loc);
+    await start(name, loc, useLoc);
     setBusy(false);
   };
   return (

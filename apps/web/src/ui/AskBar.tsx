@@ -7,8 +7,20 @@ import { eventTime, indexGraph, knows, nodeName } from '@/state/graph';
 import { Avatar } from './Avatar';
 import { hereNowEvent } from './HereNow';
 import { world } from '@/world/instance';
+import { eventOnNow } from '@/catalog/local';
 
 const short = (s: string, n = 28) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
+
+/** The team-up room: where you are right now, else the event on right now, else one named "HackAI". */
+function teamUpEvent(g: Graph) {
+  const here = hereNowEvent(g);
+  if (here && g.events[here]) return g.events[here];
+  const on = eventOnNow(g);
+  if (on) return on;
+  return Object.values(g.events).filter((e) => /hack\s*ai/i.test(e.name)).sort((a, b) => (b.startsAt ?? '').localeCompare(a.startsAt ?? ''))[0] ?? null;
+}
+/** The rehearsed door, which shows all three tiers (known, one hop, judges). */
+const doorEvent = (g: Graph) => Object.values(g.events).find((e) => /^\s*hack\s+the\s+valley\s+x\s*$/i.test(e.name)) ?? Object.values(g.events).find((e) => /hack\s+the\s+valley\s+x\b/i.test(e.name)) ?? null;
 
 /** Three starting questions drawn from this person's own graph, never from a fixed script. */
 function suggestFrom(g: Graph | null): string[] {
@@ -16,15 +28,17 @@ function suggestFrom(g: Graph | null): string[] {
   const out: string[] = [];
   const now = Date.now();
   const evs = Object.values(g.events).map((e) => ({ e, t: eventTime(g, e.id) }));
-  // where they are right now comes first; else their most recent hackathon
-  const here = hereNowEvent(g);
-  const hack = here ? { e: g.events[here] } : evs.filter(({ e, t }) => e.kind === 'hackathon' && t <= now + 864e5).sort((a, b) => b.t - a.t)[0];
-  if (hack) out.push(`Who should I team with at ${short(hack.e.name)}?`);
+  // where they are right now comes first (else a HackAI event, else their most recent hackathon)
+  const team = teamUpEvent(g);
+  const hack = team ? { e: team } : evs.filter(({ e, t }) => e.kind === 'hackathon' && t <= now + 864e5).sort((a, b) => b.t - a.t)[0];
+  if (hack) out.push(`Who should I team with at ${team ? hack.e.name : short(hack.e.name)}?`);
   // a door: the place with the most public ties (people who work there or hold a role)
+  const htv = doorEvent(g);
+  if (htv) out.push(`Who can get me into ${htv.name}?`);
   const ties = new Map<string, number>();
   for (const ed of g.edges) if ((ed.kind === 'works_at' || ed.kind === 'role_at') && ed.dst.kind === 'place') ties.set(ed.dst.id, (ties.get(ed.dst.id) ?? 0) + 1);
   const door = [...ties].sort((a, b) => b[1] - a[1])[0];
-  if (door && g.places[door[0]]) {
+  if (!htv && door && g.places[door[0]]) {
     const pl = g.places[door[0]];
     out.push(/company|office|startup|employer/i.test(pl.kind) ? `Who can get me hired at ${short(pl.name)}?` : `Who can get me into ${short(pl.name)}?`);
   }
@@ -54,17 +68,19 @@ function demoQuestions(g: Graph | null): string[] {
   const venue = mine.map((e) => (e.placeId ? g.places[e.placeId] : null)).find((p) => p && p.name.length <= 40) ?? null;
   const company = Object.values(g.places).find((p) => /company|office|startup|employer/i.test(p.kind));
   // the rehearsed door: Hack the Valley X shows all three tiers (known, one hop, judges)
-  const htv = Object.values(g.events).find((e) => /hack the valley x\b/i.test(e.name));
+  const htv = doorEvent(g);
+  const hired = company ? `Who can get me hired at ${company.name}?` : null;
   const door = (htv ? `Who can get me into ${htv.name}?` : null) ?? base.find((q) => /hired at|get me into/.test(q)) ?? (company ? `Who can get me hired at ${company.name}?` : venue ? `Who can get me into ${venue.name}?` : 'Who do I know near here?');
   const two = [...known].filter((id) => g.people[id]).slice(0, 2);
-  // key 1 is always the team-up question for where you are right now (the full name, never shortened)
-  const here = hereNowEvent(g);
+  // key 1: the team-up question for where you are right now, else a HackAI event (full name)
+  const team = teamUpEvent(g);
   const all = [
-    here && g.events[here] ? `Who should I team with at ${g.events[here].name}?` : base[0] ?? 'Who should I team with?',
+    team ? `Who should I team with at ${team.name}?` : base[0] ?? 'Who should I team with?',
     door,
     'Who have I built the most with?',
     far ? `How do I get introduced to ${far}?` : 'Who should I meet next?',
-    "What's coming up?",
+    // with the rehearsed door on key 2, the company door moves here
+    htv && hired ? hired : "What's coming up?",
     two.length === 2 ? `How do ${g.people[two[0]].name.split(' ')[0]} and ${g.people[two[1]].name.split(' ')[0]} connect?` : 'Who do I know near here?',
   ];
   return all;
@@ -123,7 +139,8 @@ export function AskBar() {
   const view = useRooms((s) => s.view);
   const setFilter = useRooms((s) => s.setFilter);
   const addChip = useRooms((s) => s.addChip);
-  const origin = useRooms((s) => s.origin);
+  // coordinates go with a place search only when the user shared their location
+  const origin = useRooms((s) => (s.located ? s.origin : null));
   const [sel, setSel] = useState(0);
   const [closed, setClosed] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -131,13 +148,15 @@ export function AskBar() {
     if (!isDemo()) return;
     const k = (e: KeyboardEvent) => {
       // the ask bar keeps focus after an answer, so an empty ask bar takes the keys too
-      const typing = (e.target instanceof HTMLInputElement && !(e.target === inputRef.current && !e.target.value)) || e.target instanceof HTMLTextAreaElement;
-      if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target;
+      const typing = (t instanceof HTMLInputElement && !(t === inputRef.current && t.value.trim() === '')) || t instanceof HTMLTextAreaElement || (t instanceof HTMLElement && t.isContentEditable);
+      if (typing || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
       const n = Number(e.key);
       if (!(n >= 1 && n <= 6) || useRooms.getState().phase !== 'ready') return;
       const q = demoQuestions(useRooms.getState().graph)[n - 1];
       if (!q) return;
       e.preventDefault();
+      e.stopPropagation();
       setText(q);
       setClosed(true);
       // focus now, so an Enter pressed straight after lands in the input; the caret goes to the end
@@ -145,8 +164,9 @@ export function AskBar() {
       inputRef.current?.focus();
       requestAnimationFrame(() => { const el = inputRef.current; if (el) { el.focus(); el.setSelectionRange(q.length, q.length); } });
     };
-    window.addEventListener('keydown', k);
-    return () => window.removeEventListener('keydown', k);
+    // capture phase: decided before the focused ask bar can take the digit as text
+    window.addEventListener('keydown', k, true);
+    return () => window.removeEventListener('keydown', k, true);
   }, []);
   const { hits, searching, typed } = useTypeahead(text, graph, origin, phase === 'ready' && view === 'map' && !/^https?:/i.test(text.trim()));
   // the list opens as soon as a name is being typed: own-map matches, then a shimmer row while the web

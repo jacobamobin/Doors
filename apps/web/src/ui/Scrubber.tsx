@@ -125,7 +125,7 @@ export function Scrubber() {
           {cursor != null && <circle className="handle" cx={cx} cy={B} r={5} />}
         </svg>
       </div>
-      <span className="scrub-date">{cursor == null ? 'Now' : new Date(cursor).toLocaleDateString('en-CA', { month: 'short', year: 'numeric' })}</span>
+      <button type="button" className="scrub-date" onClick={() => setTime(null)} title={cursor == null ? 'Showing now' : 'Back to now'} aria-label={cursor == null ? 'Showing now' : 'Back to now'}>{cursor == null ? 'Now' : new Date(cursor).toLocaleDateString('en-CA', { month: 'short', year: 'numeric' })}</button>
       <button className="btn" onClick={() => replay(t0, setTime)}>Replay</button>
     </>
   );

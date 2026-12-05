@@ -27,6 +27,8 @@ export interface RoomsState {
   phase: Phase;
   name: string;
   origin: { lat: number; lng: number } | null;
+  /** the user shared their location: off means no coordinates leave the page and no here-now */
+  located: boolean;
   sessionId: string | null;
   candidates: Candidate[] | null;
   pickedEmpty: boolean;
@@ -53,7 +55,9 @@ export interface RoomsState {
   builtAt: number | null;
   readyAt: number | null;
 
-  start(name: string, loc: { lat: number; lng: number }): Promise<void>;
+  start(name: string, loc: { lat: number; lng: number }, located?: boolean): Promise<void>;
+  /** turn location sharing on or off for the running session */
+  setLocated(on: boolean, loc?: { lat: number; lng: number }): Promise<void>;
   pick(candidateId: string): Promise<void>;
   /** Reopen a session from the URL (?s=<id>) after a reload or Back. */
   resume(id: string): Promise<void>;
@@ -84,6 +88,9 @@ let buildDone: boolean | null = null;
 let firmReady = false;
 let hasReady = false;
 let readySyncing = false;
+/** when the server's ready last turned on (null while it is off): a ready that flaps off again right
+ * after a pick (before the build's jobs are queued) must not end the build */
+let readySince: number | null = null;
 let answerId = 1;
 
 export const useRooms = create<RoomsState>((set, get) => {
@@ -157,6 +164,8 @@ export const useRooms = create<RoomsState>((set, get) => {
       status: (st) => {
         // the server's own ready beat (depth 0-1 done) wins; anything after it is a quiet addition
         if (st.ready != null) hasReady = true;
+        if (st.ready) readySince ??= clock.now;
+        else if (st.ready === false) { readySince = null; firmReady = false; }
         // the ready beat lands with the graph the stream sends alongside it; if that never comes,
         // fetch it after a short grace
         if (st.ready && !firmReady && !readySyncing) {
@@ -181,7 +190,7 @@ export const useRooms = create<RoomsState>((set, get) => {
         // done when the server says the queue is empty (or, without status, after 5 s of quiet),
         // the reveal queue has drained, and the build has been on screen a few seconds
         const settled = buildDone ?? quietFor > 5;
-        const beat = hasReady ? firmReady : settled && quietFor > 1.5;
+        const beat = hasReady ? firmReady && readySince != null && clock.now - readySince > 1.2 : settled && quietFor > 1.5;
         if ((beat && !queue.length && elapsed > 3) || elapsed > 90) goReady();
         else clock.after(0.5, check);
       };
@@ -199,6 +208,7 @@ export const useRooms = create<RoomsState>((set, get) => {
     phase: 'enter',
     name: '',
     origin: null,
+    located: false,
     sessionId: null,
     candidates: null,
     pickedEmpty: false,
@@ -222,13 +232,15 @@ export const useRooms = create<RoomsState>((set, get) => {
     builtAt: null,
     readyAt: null,
 
-    async start(name, loc) {
-      set({ name: name.trim(), origin: loc, phase: 'candidates', candidates: null, error: null });
+    async start(name, loc, located = true) {
+      set({ name: name.trim(), origin: loc, located, phase: 'candidates', candidates: null, error: null });
       try {
         const a = await api();
-        const { sessionId } = await a.createSession({ name: name.trim(), lat: loc.lat, lng: loc.lng, acceptedTerms: true });
+        const { sessionId } = await a.createSession({ name: name.trim(), ...(located ? { lat: loc.lat, lng: loc.lng } : {}), acceptedTerms: true });
         set({ sessionId });
-        remember(sessionId, loc);
+        remember(sessionId, loc, located);
+        // off is explicit on the server too, so no earlier coordinates or here-now linger
+        if (!located) a.setLocation?.(sessionId, null).catch(() => {});
         openStream(a, sessionId);
         // one look now (a cached name is ready at once); after that the stream delivers them. The
         // fixture has no candidates event, so it keeps polling.
@@ -255,6 +267,7 @@ export const useRooms = create<RoomsState>((set, get) => {
       buildDone = null;
       firmReady = false;
       hasReady = false;
+      readySince = null;
       const a = await api();
       // the stream starts at once; the pick reply can be slow while the server queues the first jobs
       a.pick(id, candidateId)
@@ -264,16 +277,31 @@ export const useRooms = create<RoomsState>((set, get) => {
       watchBuild(empty);
     },
 
+    async setLocated(on, loc) {
+      const id = get().sessionId;
+      set({ located: on, ...(on && loc ? { origin: loc } : {}) });
+      if (id) {
+        try { sessionStorage.setItem('rooms:loc:' + id, JSON.stringify({ ...(get().origin ?? {}), located: on })); } catch { /* private mode */ }
+        const a = await api();
+        await a.setLocation?.(id, on ? (loc ?? get().origin) : null).catch(() => {});
+        if (!on) {
+          // the server drops its here-now edges; drop them here at once
+          const g = get().graph;
+          if (g) set({ graph: { ...g, edges: g.edges.filter((e) => !(e.kind === 'attended' && e.evidence === "You're here now")) } });
+        }
+      }
+    },
+
     async resume(id) {
       const a = await api();
-      let loc: { lat: number; lng: number } | null = null;
+      let loc: { lat: number; lng: number; located?: boolean } | null = null;
       try { loc = JSON.parse(sessionStorage.getItem('rooms:loc:' + id) ?? 'null'); } catch { /* none */ }
       try {
         const raw = await a.graph(id);
         if (!raw?.meId || !raw.people[raw.meId]) throw new Error('no world yet');
-        set({ sessionId: id, name: raw.people[raw.meId].name, origin: loc ?? { lat: 43.6453, lng: -79.3806 }, phase: 'building', builtAt: clock.now, pickedEmpty: false });
+        set({ sessionId: id, name: raw.people[raw.meId].name, origin: loc ? { lat: loc.lat, lng: loc.lng } : { lat: 43.6453, lng: -79.3806 }, located: loc?.located ?? true, phase: 'building', builtAt: clock.now, pickedEmpty: false });
         lastAgentAt = clock.now;
-        buildDone = null; firmReady = false; hasReady = false;
+        buildDone = null; firmReady = false; hasReady = false; readySince = null;
         openStream(a, id);
         await refetch();
         // a world you have already watched build comes back whole
@@ -372,9 +400,9 @@ export const useRooms = create<RoomsState>((set, get) => {
 export const rooms = () => useRooms.getState();
 
 /** The session lives in the URL so reload and Back reopen the same world (not in fixture mode). */
-function remember(id: string, loc: { lat: number; lng: number }) {
+function remember(id: string, loc: { lat: number; lng: number }, located: boolean) {
   if (isFixture() || typeof window === 'undefined') return;
-  try { sessionStorage.setItem('rooms:loc:' + id, JSON.stringify(loc)); } catch { /* private mode */ }
+  try { sessionStorage.setItem('rooms:loc:' + id, JSON.stringify({ ...loc, located })); } catch { /* private mode */ }
   const u = new URL(window.location.href);
   u.searchParams.set('s', id);
   window.history.replaceState(null, '', u);

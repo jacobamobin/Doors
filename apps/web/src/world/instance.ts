@@ -9,7 +9,8 @@ export interface WorldApi {
   /** A brief spring pop on each node, with a spark from me to it: "the agent is looking here". */
   pulse(nodes: NodeRef[]): void;
   /** Fly to show every node, leaving `rightPx` of the screen free for the answer column. */
-  frame(nodes: NodeRef[], rightPx?: number): void;
+  /** fromMe false: a route between two others, framed without you */
+  frame(nodes: NodeRef[], rightPx?: number, fromMe?: boolean): void;
   pick(x: number, y: number): NodeRef | null;
   screenOf(n: NodeRef): { x: number; y: number } | null;
   viewBounds(): { south: number; west: number; north: number; east: number };

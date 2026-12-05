@@ -34,7 +34,8 @@ export function HereNow() {
     return () => clearTimeout(t);
   }, [id]);
   const mapView = useRooms((s) => s.view === 'map');
-  const show = !!ev && (phase === 'building' || phase === 'ready') && !answered && mapView;
+  const located = useRooms((s) => s.located);
+  const show = !!ev && (phase === 'building' || phase === 'ready') && !answered && mapView && located;
   return (
     <div className={`herenow glass glass-strong ${show ? 'on' : ''}`} role="status">
       {ev && (
