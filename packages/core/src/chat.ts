@@ -5,7 +5,7 @@ import { buildDoorResponse, bestSource, inGraph, type Answer, type Block, type S
 import { sql } from './sql';
 import { loadGraph, projectsOf, HERE_NOW } from './db';
 import { eventDetails, hackathonsOfPerson, techUsers, topJudges } from './hackq';
-import { routeOf, CONNECT_RE, DOOR_RE, TEAM_RE, COMING_UP_RE, BUILT_MOST_RE } from './route';
+import { routeOf, INTRO_RE, CONNECT_RE, DOOR_RE, TEAM_RE, COMING_UP_RE, BUILT_MOST_RE } from './route';
 import { parseCityQuestion, torontoDate, torontoDateTime } from './cityq';
 import { findEventsByWords, listAttendees, listCityEvents, listPosts } from './citydb';
 import { draftMessage, draftFacts, momentsBetween, pickChannel, type Channel, type Draft } from './draft';
@@ -126,18 +126,40 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
       const cur = by.get(other) ?? { titles: new Set<string>(), url: e.sourceUrl };
       cur.titles.add(title); by.set(other, cur);
     }
-    const ranked = [...by].sort((x, y) => y[1].titles.size - x[1].titles.size || (g.people[x[0]]?.name ?? '').localeCompare(g.people[y[0]]?.name ?? '')).slice(0, 5);
+    // Real shared projects first, then real shared events (both counted from the graph), then name.
+    const evCount = new Map([...by.keys()].map((id) => [id, sharedHistory(g, g.meId, id).events.length] as const));
+    const ranked = [...by].sort((x, y) => y[1].titles.size - x[1].titles.size || (evCount.get(y[0]) ?? 0) - (evCount.get(x[0]) ?? 0) || (g.people[x[0]]?.name ?? '').localeCompare(g.people[y[0]]?.name ?? '')).slice(0, 5);
     if (ranked.length) {
       step({ tool: 'shared_history', label: 'Counting the projects you built with each teammate', nodes: ranked.map(([id]) => ({ kind: 'person' as const, id })) });
-      const n = (t: Set<string>) => `${t.size} project${t.size === 1 ? '' : 's'}`;
+      const n = (t: Set<string>, id: string) => `${t.size} project${t.size === 1 ? '' : 's'}${evCount.get(id) ? `, ${evCount.get(id)} event${evCount.get(id) === 1 ? '' : 's'} together` : ''}`;
       const answer: Answer = {
         blocks: [
-          { type: 'text', text: `You have built the most with ${ranked.slice(0, 3).map(([id, v]) => `${g.people[id].name} (${n(v.titles)})`).join(', ')}.` },
-          { type: 'people', title: 'Built the most with', people: ranked.map(([id, v]) => ({ personId: id, reason: `Built ${[...v.titles].slice(0, 4).map((t) => `"${t}"`).join(', ')} together`, sourceUrl: v.url })) },
+          { type: 'text', text: `You have built the most with ${ranked.slice(0, 3).map(([id, v]) => `${g.people[id].name} (${n(v.titles, id)})`).join('; ')}.` },
+          { type: 'people', title: 'Built the most with', people: ranked.map(([id, v]) => ({ personId: id, reason: `Built ${[...v.titles].slice(0, 4).map((t) => `"${t}"`).join(', ')} together${evCount.get(id) ? `; ${evCount.get(id)} event${evCount.get(id) === 1 ? '' : 's'} together` : ''}`, sourceUrl: v.url })) },
         ],
         followUps: [`How do ${firstName(g.people[ranked[0][0]].name)} and I connect?`, 'Who should I meet next?'],
       };
       emit('answer', answer); emit('done', {}); return;
+    }
+  }
+
+  // "How do I get introduced to X?": the strongest route (teammates first) in code, with the bridge as the intro card; the draft goes to the bridge.
+  const introQ = INTRO_RE.test(text) ? /(?:introduced|intro'?d|introduce me) to\s+(.+?)\s*[?.!]*$/i.exec(text) : null;
+  if (introQ) {
+    const target = findPersonLoose(g, introQ[1]);
+    const c = target ? describeConnection(g, g.meId, target.id) : null;
+    if (target && c) {
+      step({ tool: 'path_between', label: `Finding the best route to ${firstName(target.name)}`, nodes: [{ kind: 'person', id: g.meId }, ...c.steps.map((s) => ({ kind: 'person' as const, id: s.personId }))] });
+      const via = c.steps.length > 1 ? g.people[c.steps[0].personId] : null;
+      const blocks: Block[] = [];
+      if (via) {
+        const link = c.steps[0].evidence.replace(/[.!?]+$/, '');
+        const hop = c.steps[1].evidence.replace(/[.!?]+$/, '');
+        blocks.push({ type: 'text', text: `Ask ${via.name}: ${link}, and ${firstName(via.name)} and ${firstName(target.name)}: ${hop}.${c.strength === 'crowd' ? ' This route is weak: it only rests on being in the same large event.' : ''}` });
+        blocks.push({ type: 'path', toId: target.id, steps: c.steps });
+        blocks.push({ type: 'intro', personId: via.id, why: `${via.name} is the bridge to ${target.name}.`, history: sharedHistory(g, g.meId, via.id), path: c.steps });
+      } else blocks.push({ type: 'text', text: `You are directly linked to ${target.name}: ${c.steps[0].evidence.replace(/[.!?]+$/, '')}, so no introduction is needed.` }, { type: 'path', toId: target.id, steps: c.steps });
+      emit('answer', { blocks, followUps: via ? [`Draft a message to ${via.name} asking for an intro to ${target.name}`, `How do ${firstName(via.name)} and ${firstName(target.name)} connect?`] : [`Draft a message to ${target.name}`] } satisfies Answer); emit('done', {}); return;
     }
   }
 
