@@ -2,7 +2,7 @@
 /** The city calendar: a month grid, filter chips and a search, over an agenda for the chosen day or
  *  week. The same events as the map layer; picking one flies the map there and opens its card. */
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { useCity, type CityEvent } from '@/state/city';
+import { timeOf, useCity, type CityEvent } from '@/state/city';
 import { world } from '@/world/instance';
 
 const DAY = 864e5;
@@ -90,7 +90,7 @@ export function Calendar() {
     <div className={`cal glass glass-strong ${on ? '' : 'off'}`} aria-hidden={!on}>
       <div className="cal-hd">
         <div className="title">Toronto events</div>
-        <button className="x" aria-label="Close calendar" onClick={() => setCalendar(false)}>
+        <button type="button" className="x" aria-label="Close calendar" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); setCalendar(false); }}>
           <svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
         </button>
       </div>
@@ -141,13 +141,12 @@ export function Calendar() {
           const prevPast = i > 0 && (agenda[i - 1].endsAt ? Date.parse(agenda[i - 1].endsAt!) : Date.parse(agenda[i - 1].startsAt) + DAY) < Date.now();
           // the year only when it is not this one
           const otherYear = s.getFullYear() !== new Date().getFullYear();
-          const midnight = s.getHours() === 0 && s.getMinutes() === 0;
           return (
             <Fragment key={e.id}>
               {found && past && !prevPast && <div className="ag-div" role="separator">Past</div>}
               <button className={`ag ${past ? 'past' : ''} ${openId === e.id ? 'on' : ''} ${e.mine ? 'mine' : ''}`} onClick={() => pick(e)}>
-                <span className="ag-t"><b>{found ? s.toLocaleDateString('en-CA', { month: 'short', day: 'numeric' }) : sel.week ? s.toLocaleDateString('en-CA', { weekday: 'short', day: 'numeric' }) : ''}</b>{found && otherYear ? s.getFullYear() : midnight ? 'All day' : s.toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit' })}</span>
-                <span className="ag-bd"><b>{e.name}</b><small>{e.placeName ?? 'Venue to be announced'}{e.attendeeCount != null ? ` · ${e.attendeeCount} going` : ''}{e.postCount > 0 ? ` · ${e.postCount} posts` : ''}</small></span>
+                <span className="ag-t"><b>{found ? s.toLocaleDateString('en-CA', { month: 'short', day: 'numeric' }) : sel.week ? s.toLocaleDateString('en-CA', { weekday: 'short', day: 'numeric' }) : ''}</b>{found && otherYear ? s.getFullYear() : timeOf(e)}</span>
+                <span className="ag-bd"><b>{e.name}</b><small>{e.placeName ?? 'Venue to be announced'}{e.area ? ` · ${e.area}` : ''}{e.attendeeCount != null ? ` · ${e.attendeeCount} going` : ''}{e.postCount > 0 ? ` · ${e.postCount} posts` : ''}</small></span>
               </button>
             </Fragment>
           );

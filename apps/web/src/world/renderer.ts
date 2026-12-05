@@ -722,7 +722,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
    * Fly so every point lands inside the inset rectangle, solved by projecting with the real camera
    * model (perspective and tilt included) rather than a flat estimate.
    */
-  function fit(pts: THREE.Vector3[], ins: { l: number; t: number; r: number; b: number }, o: { heading?: number; tilt?: number; k?: number; minD?: number; maxD?: number } = {}) {
+  function fit(pts: THREE.Vector3[], ins: { l: number; t: number; r: number; b: number }, o: { heading?: number; tilt?: number; k?: number; minD?: number; maxD?: number; dur?: number } = {}) {
     if (!pts.length) return;
     const cur = rig.current();
     const heading = o.heading ?? cur.heading, tilt = o.tilt ?? Math.min(cur.tilt, 0.8);
@@ -757,7 +757,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       target.z += -Math.sin(heading) * dx + Math.cos(heading) * dy;
       d = Math.min(maxD, Math.max(minD, d * (0.15 + 0.85 * sc)));
     }
-    rig.fly({ target, distance: d, tilt, heading }, o.k ?? 3.2);
+    if (o.dur) rig.glide({ target, distance: d, tilt, heading }, o.dur);
+    else rig.fly({ target, distance: d, tilt, heading }, o.k ?? 3.2);
   }
 
   /** Home: me, my rooms (pillar tops and labels included) and the people standing round them. */
@@ -844,6 +845,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
    * Turning it off puts every room back exactly where it stood.
    */
   const homeSpots = new Map<string, Spot>();
+  /** the camera's shot when the city view opened: turning it off goes back there exactly */
+  let homeShot: ReturnType<typeof rig.current> | null = null;
   const homeAnchors = new Map<string, { x: number; z: number }>();
   function setView(on: boolean) {
     if (on === cityView) return;
@@ -852,6 +855,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     cityLayer.wide = on;
     const g = rooms().graph;
     if (on) {
+      homeShot = rig.destination();
       homeSpots.clear(); homeAnchors.clear();
       for (const [id, m] of markers) homeSpots.set(id, m.spot);
       for (const [id, a] of anchorOf) homeAnchors.set(id, a);
@@ -870,7 +874,13 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     }
     cityDirty = true;
     layoutDirty = true;
-    if (on) frameCity(); else if (!netOn) flyHome();
+    if (on) frameCity();
+    else if (!netOn) {
+      // back to exactly where the camera stood before (or headed, if it was still landing)
+      if (homeShot && !rooms().selected && !rooms().answers.length) rig.glide(homeShot, 1.4);
+      else flyHome();
+      homeShot = null;
+    }
   }
   /** Hold the visible city: you, your rooms and every venue inside the city's reach. */
   function frameCity() {
@@ -878,7 +888,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (cityDirty) syncCity();
     const pts = [new THREE.Vector3(0, PERSON_Y, 0), ...cityLayer.framePoints()];
     for (const m of markers.values()) if (m.ta >= 0.5 && m.kind === 'event') pts.push(new THREE.Vector3(m.spot.x, 0, m.spot.z));
-    fit(pts, insets(), { heading: HOME_HEADING, tilt: 0.72, k: 2.6, minD: 1800, maxD: 11000 });
+    // one eased move of about a second and a half, then the camera holds still until the user acts
+    fit(pts, insets(), { heading: HOME_HEADING, tilt: 0.72, minD: 1800, maxD: 11000, dur: 1.4 });
   }
 
   function flyHome(dimmedToo = false, right = 0) {
@@ -971,14 +982,23 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   };
   const onDown = (e: PointerEvent) => {
     if (e.button !== 0) return;
+    // the city's own badges, labels and chips handle their clicks: the map must not also act on them
+    if ((e.target as Element | null)?.closest?.('.cl, .cl-n, .cl-edge')) { down = null; return; }
     const hit = pick(e.clientX, e.clientY);
     const cc = hit ? null : cityAt(e.clientX, e.clientY);
     down = { x: e.clientX, y: e.clientY, hit, id: e.pointerId, city: cc?.shown[0] ?? null };
+    if (cc) {
+      // a bead takes the press (no map pan starts under it) and answers at once
+      cityLayer.press(cc.key);
+      e.stopPropagation();
+      e.preventDefault();
+    }
     if (hit) {
       e.stopPropagation(); // the map controls never see a grab
       e.preventDefault();
     }
   };
+  let cityLeave = 0;
   const onMove = (e: PointerEvent) => {
     if (down?.hit && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) {
       const hit = down.hit;
@@ -990,11 +1010,15 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       return;
     }
     if (e.buttons) return;
+    if ((e.target as Element | null)?.closest?.('.cl, .cl-n, .cl-edge')) return; // they keep their own hover
     const hit = pick(e.clientX, e.clientY);
     const cc = hit ? null : cityAt(e.clientX, e.clientY);
     host.style.cursor = hit ? 'grab' : cc ? 'pointer' : '';
     rooms().hover(hit);
-    useCity.getState().hover(cc?.key ?? null);
+    // a short grace before a city hover lets go, so the pointer can cross the gap to its label
+    if (cityLeave) { clearTimeout(cityLeave); cityLeave = 0; }
+    if (cc || hit) useCity.getState().hover(cc?.key ?? null);
+    else if (useCity.getState().hovered) cityLeave = window.setTimeout(() => { cityLeave = 0; if (!host.querySelector('.cl:hover, .cl-n:hover')) useCity.getState().hover(null); }, 240);
   };
   const onUp = (e: PointerEvent) => {
     if (!down || e.pointerId !== down.id) return;
@@ -1072,7 +1096,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (!netOn && !rig.flying && Math.abs(ws - spacing) / spacing > 0.08) { spacing = ws; layoutDirty = true; }
     // while the world builds, and just after it lands untouched, keep every room in the free area
     { const ph = rooms().phase, st = rooms();
-      const watch = ph === 'building' || (ph === 'ready' && st.readyAt != null && now - st.readyAt < 25 && rig.touchedAt < readyWall && !st.selected && !st.highlight && !st.answers.length && st.view === 'map');
+      // never while the city view is open: it frames itself once and then holds still
+      const watch = !cityView && !(useCity.getState().on && ph === 'ready') && (ph === 'building' || (ph === 'ready' && st.readyAt != null && now - st.readyAt < 25 && rig.touchedAt < readyWall && !st.selected && !st.highlight && !st.answers.length && st.view === 'map'));
       if (watch && !rig.flying && now - lastFrameAt > 1.6 && !inFrame()) { lastFrameAt = now; flyHome(); } }
     // for the first seconds in the network view, refit whenever the settling groups drift out of frame
     if (netOn && !rig.flying && rig.touchedAt < netWall && performance.now() - netWall < 10000 && performance.now() - netFitAt > 900 && !netInFrame()) frameNetwork();
@@ -1140,7 +1165,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (cityDirty) syncCity();
     const cityOn = useCity.getState().on && rooms().view === 'map' && (rooms().phase === 'ready' || rooms().phase === 'building');
     cityLayer.setOn(cityOn);
-    setView(cityOn && rooms().phase === 'ready' && !netOn);
+    // wait for the event list so the view frames once, not again when the venues arrive
+    { const cs = useCity.getState().status; setView(cityOn && rooms().phase === 'ready' && !netOn && (cs === 'ready' || cs === 'error')); }
     cityLayer.tick(dt, camera.position, (d) => H / (fov() * Math.max(1, d)));
     rig.update(dt);
     if (rig.flying) arcs.hideTip();

@@ -28,6 +28,13 @@ export interface CityEvent {
   mine: boolean;
   /** the event's cover image, when the listing has one */
   coverUrl?: string | null;
+  /** a date-only listing */
+  allDay?: boolean;
+  /** where it is when not in Toronto (e.g. "Waterloo"); null in the city */
+  area?: string | null;
+  hackathon?: boolean;
+  /** "You're registered", "On now · you're registered" or "You were there", for your own events */
+  mineLabel?: string | null;
 }
 
 export type Platform = 'instagram' | 'x' | 'tiktok' | 'linkedin' | 'youtube';
@@ -44,8 +51,8 @@ export interface Post {
 
 export type CityKind = 'hackathon' | 'meetup' | 'workshop' | 'other';
 /** A rough kind from tags and name, for the filter chips. */
-export function kindOf(e: Pick<CityEvent, 'name' | 'tags'>): CityKind {
-  if (e.tags.includes('hackathon')) return 'hackathon';
+export function kindOf(e: Pick<CityEvent, 'name' | 'tags' | 'hackathon'>): CityKind {
+  if (e.hackathon || e.tags.includes('hackathon')) return 'hackathon';
   if (e.tags.includes('meetup')) return 'meetup';
   const s = `${e.tags.join(' ')} ${e.name}`.toLowerCase();
   if (/hack(athon|\b)|hacks\b|datathon|buildathon|game jam/.test(s)) return 'hackathon';
@@ -137,9 +144,8 @@ export const useCity = create<CityState>((set, get) => ({
   },
   setOn(on) {
     set({ on, ...(on ? {} : { open: null }) });
-    // without the layer the scrubber stops at now again
-    const tc = useRooms.getState().timeCursor;
-    if (!on && tc != null && tc > Date.now()) useRooms.getState().setTime(null);
+    // without the layer the map is back at now
+    if (!on && useRooms.getState().timeCursor != null) useRooms.getState().setTime(null);
     setParam('city', on);
     if (on) void get().load();
   },
@@ -188,6 +194,20 @@ export const useCity = create<CityState>((set, get) => ({
 }));
 
 export const city = () => useCity.getState();
+
+/** A listing with only a date arrives as midnight: such an event is "All day", never "12:00 a.m.". */
+export function isAllDay(e: { startsAt: string; endsAt: string | null; allDay?: boolean }): boolean {
+  if (e.allDay) return true;
+  const s = new Date(e.startsAt);
+  if (s.getHours() !== 0 || s.getMinutes() !== 0) return false;
+  if (!e.endsAt) return true;
+  const en = new Date(e.endsAt);
+  return (en.getHours() === 0 && en.getMinutes() === 0) || (en.getHours() === 23 && en.getMinutes() === 59);
+}
+/** The start time to show, or "All day". */
+export function timeOf(e: { startsAt: string; endsAt: string | null; allDay?: boolean }): string {
+  return isAllDay(e) ? 'All day' : new Date(e.startsAt).toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit' });
+}
 
 /** A url compared loosely: no scheme, no www, no query or trailing slash, lu.ma read as luma.com. */
 export function urlKey(u: string): string {
