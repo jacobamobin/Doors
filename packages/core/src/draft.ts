@@ -92,7 +92,8 @@ export function callName(p: Person): string | null {
 
 const firstOf = (p: Person) => callName(p) ?? p.name;
 const clause = (f: PairFacts, withEvents = true): string => {
-  const parts = [...f.projects.map((t) => `built ${t} together`), ...(withEvents && f.events.length ? [`were both at ${f.events.join(' and ')}`] : [])];
+  // A shared project is the real tie; big-event co-attendance is only added when there is no project.
+  const parts = [...f.projects.map((t) => `built ${t} together`), ...(withEvents && f.events.length && !f.projects.length ? [`were both at ${f.events.join(' and ')}`] : [])];
   return parts.join(' and ');
 };
 const sentence = (x: string, y: string, f: PairFacts): string => { const c = clause(f); return c ? `${x} and ${y} ${c}` : ''; };

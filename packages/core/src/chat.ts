@@ -1,6 +1,7 @@
 import type OpenAI from 'openai';
 import { z } from 'zod';
 import { isJunkTitle } from './city';
+import { twoSentences, scrubRedacted } from './text';
 import { buildDoorResponse, bestSource, inGraph, type Answer, type Block, type Step } from './blocks';
 import { sql } from './sql';
 import { loadGraph, projectsOf, HERE_NOW } from './db';
@@ -44,7 +45,7 @@ const modelBlock = z.discriminatedUnion('type', [
 const answerArgs = z.object({ blocks: z.array(z.unknown()), followUps: z.array(z.string()).nullish() });
 
 const firstName = (n: string) => n.split(' ')[0];
-const twoSentences = (t: string) => (t.match(/[^.!?]+[.!?]+(\s|$)|[^.!?]+$/g) ?? [t]).slice(0, 2).join('').trim();
+
 
 const TOOLS: OpenAI.Chat.ChatCompletionTool[] = [
   fn('find_people', 'Find people in the graph by name, headline or public role.', { query: { type: 'string' } }, ['query']),
@@ -97,7 +98,9 @@ function systemPrompt(g: Graph, chips: NodeRef[]): string {
 
 export const CHAT_DEADLINE_MS = 25_000;
 
-export async function runChat(a: { sessionId: string; text: string; chips: NodeRef[]; signal?: AbortSignal }, emit: Emit): Promise<void> {
+export async function runChat(a: { sessionId: string; text: string; chips: NodeRef[]; signal?: AbortSignal }, emitRaw: Emit): Promise<void> {
+  // Redacted placeholder titles never reach the user, whatever code or model wrote the text.
+  const emit: Emit = (ev, d) => emitRaw(ev, ev === 'answer' ? scrubRedacted(d) : d);
   const step = (s: Step) => emit('step', s);
   step({ tool: 'graph', label: 'Reading your graph', nodes: [] });
   const g = await loadGraph(a.sessionId);

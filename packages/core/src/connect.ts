@@ -1,4 +1,4 @@
-import { strongPathBetween, type PathStep, type PathStrength } from './graph';
+import { knowsWhy, strongPathBetween, type PathStep, type PathStrength } from './graph';
 import type { Graph, Person } from './types';
 
 const tok = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1);
@@ -12,7 +12,15 @@ export function findPersonLoose(g: Graph, phrase: string): Person | null {
     return want.every((w) => have.has(w) || [...have].some((h) => h.startsWith(w) && w.length >= 4));
   });
   const exact = hits.filter((p) => p.id !== g.meId);
-  return exact.length === 1 ? exact[0] : null;
+  if (exact.length <= 1) return exact[0] ?? null;
+  // Several people match ("Ethan"): prefer the asker's teammates, then people they know, and take it only when one is clearly first.
+  const knownWhy = knowsWhy(g);
+  const mates = new Set<string>();
+  for (const e of g.edges) if (e.kind === 'teammate' && (e.src.id === g.meId || e.dst.id === g.meId)) mates.add(e.src.id === g.meId ? e.dst.id : e.src.id);
+  const score = (p: Person) => (mates.has(p.id) ? 2 : knownWhy.has(p.id) ? 1 : 0);
+  const best = Math.max(...exact.map(score));
+  const top = exact.filter((p) => score(p) === best);
+  return best > 0 && top.length === 1 ? top[0] : null;
 }
 
 export interface Connection { text: string; steps: PathStep[]; strength: PathStrength }
@@ -21,7 +29,11 @@ export interface Connection { text: string; steps: PathStep[]; strength: PathStr
 export function describeConnection(g: Graph, aId: string, bId: string): Connection | null {
   const a = g.people[aId], b = g.people[bId];
   if (!a || !b || aId === bId) return null;
-  const found = strongPathBetween(g, aId, bId);
+  // Prefer a route that does not run through the asker, unless that route is weaker than the one through them.
+  const rank = { teammates: 0, close: 1, crowd: 2 } as const;
+  const direct = strongPathBetween(g, aId, bId);
+  const around = g.meId !== aId && g.meId !== bId ? strongPathBetween(g, aId, bId, 3, g.meId) : null;
+  const found = around && direct && rank[around.strength] <= rank[direct.strength] ? around : direct;
   if (!found || !found.steps.length) return null;
   const { steps, strength } = found;
   const first = (id: string) => g.people[id]?.name ?? 'someone';

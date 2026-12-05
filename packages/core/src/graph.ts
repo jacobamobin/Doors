@@ -199,17 +199,18 @@ export type PathStrength = 'teammates' | 'close' | 'crowd';
  * The route to prefer for an introduction: teammate links first (shortest such chain), then teammate or small-event or confirmed ties,
  * and only when neither exists any co-attendance of a big event, flagged as 'crowd'.
  */
-export function strongPathBetween(input: Graph, from: string, to: string, maxHops = 3): { steps: PathStep[]; strength: PathStrength } | null {
+export function strongPathBetween(input: Graph, from: string, to: string, maxHops = 3, avoid?: string): { steps: PathStep[]; strength: PathStrength } | null {
   const g = visible(input);
   const idx = new Index(g);
   const counts = attendeeCounts(g);
   const team = (a: string, b: string) => (idx.teammates.get(a) ?? []).some((e) => e.src.id === b || e.dst.id === b);
+  const ok = (f: (a: string, b: string) => boolean) => (a: string, b: string) => b !== avoid && f(a, b);
   const closeOk = (a: string, b: string) => team(a, b) || closeEvidence(idx, counts, a, b).length > 0;
-  const steps1 = pathIn(idx, from, to, maxHops, team);
+  const steps1 = pathIn(idx, from, to, maxHops, ok(team));
   if (steps1) return { steps: steps1, strength: 'teammates' };
-  const steps2 = pathIn(idx, from, to, maxHops, closeOk);
+  const steps2 = pathIn(idx, from, to, maxHops, ok(closeOk));
   if (steps2) return { steps: steps2, strength: 'close' };
-  const steps3 = pathIn(idx, from, to, maxHops);
+  const steps3 = pathIn(idx, from, to, maxHops, ok(() => true));
   return steps3 ? { steps: steps3, strength: 'crowd' } : null;
 }
 
@@ -281,10 +282,17 @@ export function computeDoor(input: Graph, target: NodeRef): DoorAnswer {
     for (const k of [...known].sort()) {
       if (k === pid) continue;
       const shared = closeEvidence(idx, counts, k, pid);
-      if (shared.length && total(shared) > total(viaEv)) { via = k; viaEv = shared; }
+      const strength = (x: Ev[]) => total(x) + (x.some((v) => !v.text.startsWith('Both ')) ? 10 : 0);
+      if (shared.length && strength(shared) > strength(viaEv)) { via = k; viaEv = shared; }
     }
     if (via) {
-      const all = [...evs, ...viaEv, ...cross(pid)];
+      // Say plainly how this person is linked to the via person, and when that link is a different event from the door.
+      const vName = g.people[via].name;
+      const doorName = target.kind === 'event' ? g.events[target.id]?.name : null;
+      const viaLines: Ev[] = viaEv.map((v) => v.text.startsWith('Both at ')
+        ? { ...v, text: `${v.text} with ${vName}${doorName && v.text !== `Both at ${doorName}` ? ` (a different event from ${doorName})` : ''}` }
+        : { ...v, text: `With ${vName}: ${v.text.charAt(0).toLowerCase()}${v.text.slice(1)}` });
+      const all = [...viaLines, ...evs, ...cross(pid)];
       answer.oneHop.push({ personId: pid, via, evidence: strip(all), score: total(all) });
     } else if (g.people[pid].publicRole) {
       const path = pathIn(idx, g.meId, pid, 3);
