@@ -8,6 +8,7 @@ import { isAllDay, kindOf, urlKey, useCity, type CityEvent } from '@/state/city'
 import { world } from '@/world/instance';
 import { CoverHero, PostsSection } from './Posts';
 import { AttendeesSection } from './Attendees';
+import { HackathonSection, hasDetails } from './Hackathon';
 
 const KIND: Record<string, string> = { hackathon: 'Hackathon', meetup: 'Meetup', workshop: 'Workshop', other: 'Event' };
 
@@ -99,8 +100,9 @@ export function CityCard() {
   const upcoming = Date.parse(e.endsAt ?? e.startsAt) + (e.endsAt ? 0 : 864e5) >= Date.now();
   const site = e.source === 'luma' ? 'Luma' : 'Devpost';
   const inGraph = inGraphNow;
+  const rich = hasDetails(e);
   return (
-    <div className={`conn-card city-card glass glass-strong card below ${open ? '' : 'off'}`} key={e.id}>
+    <div className={`conn-card city-card glass glass-strong card below ${rich ? 'hk-card' : ''} ${open ? '' : 'off'}`} key={e.id}>
       <button className="x" aria-label="Close" onClick={() => openEvent(null)}>
         <svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
       </button>
@@ -120,9 +122,13 @@ export function CityCard() {
         <a className="hchip" href={e.url} target="_blank" rel="noreferrer">Open on {site}<span className="ext">↗</span></a>
         {!inGraph && !e.mine && <WhoHint e={e} />}
       </div>
-      <AttendeesSection eventId={e.id} attendeeCount={e.attendeeCount} />
-      <PostsSection eventId={e.id} count={e.postCount} cover={e.coverUrl ?? null} />
-      {others.length > 0 && (
+      {rich ? <HackathonSection e={e} /> : (
+        <>
+          <AttendeesSection eventId={e.id} attendeeCount={e.attendeeCount} />
+          <PostsSection eventId={e.id} count={e.postCount} cover={e.coverUrl ?? null} />
+        </>
+      )}
+      {!rich && others.length > 0 && (
         <>
           <div className="sect">Also at this venue · {others.length}</div>
           {others.slice(-6).reverse().map((o) => (
