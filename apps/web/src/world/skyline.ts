@@ -14,7 +14,7 @@ import * as THREE from 'three/webgpu';
 import { ShapeUtils, Vector2 } from 'three';
 import { attribute, cameraPosition, clamp, color, float, fract, max, mix, normalLocal, positionLocal, positionWorld, smoothstep, step, uniform, vec3 } from 'three/tsl';
 import { cityFade, rim } from './buildings';
-import { night, windows } from './light';
+import { facade, night, windows } from './light';
 import { toLocal, type LatLng } from './projection';
 
 interface Data { box: { s: number; w: number; n: number; e: number }; b: number[][] }
@@ -257,7 +257,7 @@ function material() {
   const glass = float(1).sub(band.mul(near).mul(0.07));
   // high things catch a little more light: the skyline reads against the haze
   const lift = mix(float(0.97), float(1.03), smoothstep(20, 200, y));
-  mat.colorNode = mix(wall, roof, isRoof).mul(ao).mul(glass).mul(lift);
+  mat.colorNode = facade(y, h, normalLocal, sd).mul(glass).mul(lift);
   // after dark: lit windows on everything with floors
   mat.emissiveNode = windows(y, normalLocal, sd, step(7, h));
   return mat;

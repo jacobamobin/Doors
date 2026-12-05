@@ -8,6 +8,26 @@
 import { color, cos, dot, float, floor, fract, length, mix, positionWorld, cameraPosition, sin, smoothstep, step, uniform, vec2 } from 'three/tsl';
 
 export const night = uniform(0);
+
+/** the sun's side on the ground plane (x, z), normalised: matches the sun at (-900, 1600, 700) */
+const SUN_XZ = vec2(-0.79, 0.61);
+/**
+ * Warm mid-tone building colour with clear faces: walls a greige that darkens a little with height
+ * (towers read against the low-rise), the sun side lighter than the shade side, pale roofs and a
+ * darker foot. `y` is the height on the wall (m), `h` the building's height, `n` its normal (local).
+ */
+export function facade(y, h, n, seed) {
+  const low = mix(color('#cfc7bb'), color('#d6cfc4'), seed.abs());
+  const tower = mix(color('#b9b1a6'), color('#c2bab0'), seed.abs());
+  const wall = mix(low, tower, smoothstep(25, 140, h));
+  const roof = mix(color('#ebe5db'), color('#e2dbd0'), smoothstep(25, 140, h));
+  const up = smoothstep(0.5, 0.9, n.y);
+  const side = dot(n.xz, SUN_XZ).mul(0.5).add(0.5);
+  const face = mix(float(0.8), float(1.05), side);
+  // a darker foot: contact shade over the first floors
+  const ao = mix(float(0.72), float(1), smoothstep(0, 9, y));
+  return mix(wall.mul(face).mul(ao), roof, up);
+}
 /** 0 until dusk, 1 at full night */
 export const dark = smoothstep(0.45, 1, night);
 /** an unlit layer's colour after dark */
