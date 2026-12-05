@@ -42,7 +42,7 @@ export class CameraRig {
     c.minDistance = 120;
     c.maxDistance = 7000; // fit() never asks for more (a flight past it would never land)
     c.zoomToCursor = true;
-    c.zoomSpeed = 0.9;
+    c.zoomSpeed = 2.6; // a mouse notch (100) is about 13%: five notches roughly halve the distance
     c.rotateSpeed = 0.5;
     c.addEventListener('start', () => { this.flight = null; this.tween = null; this.touchedAt = performance.now(); this.everTouched = true; this.active = true; this.startTilt = this.current().tilt; });
     // a pitch the user set by hand is theirs: nothing eases it again until the view mode changes

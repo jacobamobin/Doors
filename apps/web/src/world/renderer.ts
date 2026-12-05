@@ -51,6 +51,8 @@ interface Marker {
   id: string;
   /** the door an answer is about, in the city view: a tall, wide beam of light */
   beacon?: boolean;
+  /** 0..1 eased toward the beacon look: a solid orange column, not a fading beam */
+  solid: ReturnType<typeof uniform>;
   kind: 'event' | 'place';
   spot: Spot;
   group: THREE.Group;
@@ -283,7 +285,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   });
   mapUi.setMode(viewMode);
   mapUi.setVisible(false);
-  let mapUiOn = false;
+  let mapUiOn = false, dockAt = 0;
   function setViewMode(m: ViewMode) {
     if (m === viewMode) return;
     viewMode = m;
@@ -325,18 +327,20 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     const group = new THREE.Group();
     group.position.set(spot.x, 0, spot.z);
     const opacity = uniform(0);
+    const solid = uniform(0);
     if (kind === 'event') {
       const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide });
       const y = positionLocal.y;
-      m.colorNode = upcoming ? color('#ffffff') : color(ACCENT);
-      m.opacityNode = float(1).sub(y).pow(1.35).mul(upcoming ? 0.95 : 0.72).mul(opacity).add(smoothstep(0.985, 1, y).mul(0));
+      m.colorNode = mix(upcoming ? color('#ffffff') : color(ACCENT), color(ACCENT), solid);
+      // a beacon is a solid column of the accent, lightening a little toward its top
+      m.opacityNode = mix(float(1).sub(y).pow(1.35).mul(upcoming ? 0.95 : 0.72), mix(float(0.92), float(0.6), y), solid).mul(opacity);
       // the door's light blooms (see `glow`): strongest at its foot, fading up the beam
       m.mrtNode = mrt({ emissive: vec4((upcoming ? color('#ffffff') : color(ACCENT)).mul(float(1).sub(y).pow(2).mul(opacity).mul(0.55)), 1) });
       const beam = new THREE.Mesh(pillarGeo, m);
       beam.scale.set(7, 1, 7);
       beam.renderOrder = 3;
       const capM = new THREE.MeshLambertNodeMaterial({ transparent: true });
-      capM.colorNode = upcoming ? color('#ffffff') : color(ACCENT);
+      capM.colorNode = mix(upcoming ? color('#ffffff') : color(ACCENT), color(ACCENT), solid);
       capM.emissiveNode = upcoming ? vec3(0.25, 0.25, 0.25) : vec3(ACCENT.r * 0.45, ACCENT.g * 0.45, ACCENT.b * 0.45);
       capM.opacityNode = opacity;
       const cap = new THREE.Mesh(capGeo, capM);
@@ -371,7 +375,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     s.textContent = sub;
     label.append(b, s);
     dom.labels.appendChild(label);
-    return { id, kind, spot, group, alpha: 0, ta: 0, lk: 1, rise: 0, vr: 0, tr: 0, height: 80, label, opacity, sx: 0, sy: 0, topY: 0, onScreen: false, revealedAt: clock.now };
+    return { id, kind, spot, group, solid, alpha: 0, ta: 0, lk: 1, rise: 0, vr: 0, tr: 0, height: 80, label, opacity, sx: 0, sy: 0, topY: 0, onScreen: false, revealedAt: clock.now };
   }
 
   /* ---------- people ---------- */
@@ -392,7 +396,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   const dotClock = () => performance.now() / 1000;
   /** a face's diameter (px): a little smaller far out, a little larger close in, within bounds */
   let faceBase = 26;
-  const dotPx = (p: PersonSprite) => faceBase * (p.tier === 3 ? 1.3 : 1) * (1 + p.em * 0.22) * (1 + p.lift * 0.18);
+  const dotPx = (p: PersonSprite) => faceBase * (p.tier === 3 ? 1.3 : 1) * (p.tda > 0.05 && p.da < 0.95 ? 1 - 0.22 * Math.min(1, (1 - p.da) / 0.7) : 1) * (1 + p.em * 0.22) * (1 + p.lift * 0.18);
   let births = 0;
   const bearV = new THREE.Vector3();
   /** a face's arrival: from the panel's edge, where the agents work, along a lifted arc to its place */
@@ -465,7 +469,9 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       // people you know or can reach stack when their faces would touch; outside people fold into a
       // nearby stack from further away until you are close in, so the map stays a few clean stacks
       const far = d > 2200;
-      const R = faceBase * (p.tier === 0 && p.tem < 0.5 ? (far ? 5 : 1.4) : far ? 3 : 1.15);
+      // with an answer open, everyone it is not about steps back into a few quiet stacks at any zoom
+      const back = p.tda < 0.95 && p.tier !== 3;
+      const R = faceBase * (back ? 4.5 : p.tier === 0 && p.tem < 0.5 ? (far ? 5 : 1.4) : far ? 3 : 1.15);
       const gx = Math.floor(sx / 32), gy = Math.floor(sy / 32);
       let hit: (typeof stacks)[number] | null = null;
       const span = Math.ceil(R / 32);
@@ -551,12 +557,15 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       lastStack = now;
       let i = 0;
       for (const p of list) {
-        const a = p.da * p.so;
+        // a stepped-back face stays nearly opaque (a faded face over the map reads as a grey blob):
+        // it greys and shrinks instead; only a face leaving the map fades out
+        const dim = p.tda > 0.05 ? Math.min(1, Math.max(0, (1 - p.da) / 0.7)) : 0;
+        const a = (p.tda > 0.05 ? Math.min(1, p.da / p.tda) : p.da) * p.so * (1 - 0.12 * dim);
         if (a < 0.003 || p.hidden) continue;
         const d = dotPool[i] ?? (dotPool[i] = { x: 0, y: 0, z: 0, size: 0, tile: 0, a: 0, tier: 0, rank: 0, emph: 0, born: -1, bx: 0, by: 0, bz: 0 });
         i++;
         d.x = p.x + p.ox; d.y = Math.max(4, p.y + 6 + p.oy + p.lift * 6); d.z = p.z + p.oz; d.size = dotPx(p);
-        d.tile = p.tile; d.a = a; d.tier = p.tier; d.rank = p.rank;
+        d.tile = p.tile; d.a = a; d.dim = dim; d.tier = p.tier; d.rank = p.rank;
         d.emph = Math.max(p.em, p.lift); d.born = p.born; d.bx = p.bx; d.by = p.by; d.bz = p.bz;
         dotList.push(d);
       }
@@ -760,7 +769,9 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     }
     const hl = s.highlight;
     if (hl) for (const n of hl.nodes) focus.add(n.id);
-    const dimming = !!sel || !!hl;
+    // an answer about nodes this map does not hold (say a sample pass) must not grey out the whole map
+    const hlHere = !!hl && hl.nodes.some((n) => n.id === g.meId || !!g.people[n.id] || !!g.events[n.id] || !!g.places[n.id]);
+    const dimming = !!sel || hlHere;
 
     // events and places
     const upcomingCut = Date.now();
@@ -1059,6 +1070,20 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     waveWall = dotClock();
     for (const p of sprites.values()) if (p.born !== -2) p.born = -1;
   }
+  // until the UI calls setCovered, the swarm stage is watched directly: when it folds away after
+  // covering the map, that is the reveal
+  // (it is opaque over the map: while it stands, the map draws only now and then)
+  let stageSeen = false, stageUp = false;
+  const stageWatch = window.setInterval(() => {
+    if (wasCovered) return; // the UI says itself
+    const st = document.querySelector('.sw-stage');
+    const up = !!st && !st.classList.contains('folding');
+    if (up === stageUp) return;
+    stageUp = up;
+    setCovered(up);
+    if (up) stageSeen = true;
+    else if (stageSeen && !entered) entrance();
+  }, 120);
   function onPhase(phase: RoomsState['phase'], prev: RoomsState['phase']) {
     if (phase === 'candidates' && prev === 'enter') {
       rippleStart = clock.now;
@@ -1245,11 +1270,15 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     const from = me ?? c(pts);
     const goal = doors.length ? c(doors) : c(pts);
     const f = goal.clone().sub(from);
-    const heading = f.length() > 1500 ? Math.atan2(-f.x, -f.z) : HOME_HEADING;
-    const tilt = span > 15000 ? 0.92 : span > 6000 ? 1.02 : 1.12;
+    // a little off the line from you to the door, so the ties' arcs show their height and do not
+    // stack into one straight stroke; pitched enough that the horizon and the city's volume read
+    const heading = f.length() > 1500 ? Math.atan2(-f.x, -f.z) + 0.5 : HOME_HEADING;
+    const tilt = span > 6000 ? 1.15 : 1.12;
     // the door's beacon counts: its light should stand in the frame, not just its foot
     const all = pts.concat(doors.map((d) => d.clone().setY(span > 6000 ? 900 : 300)));
-    fit(all, ins, { heading, tilt, minD: 1800, maxD: 19000, k: 3.2, dur: 1.6 });
+    // the tie from you to each door arcs high over the city: its apex stays in the frame too
+    if (me) for (const d of doors) { const L = Math.hypot(d.x - me.x, d.z - me.z); if (L > 1500) all.push(new THREE.Vector3((d.x + me.x) / 2, arcLift(L) * 0.75, (d.z + me.z) / 2)); }
+    fit(all, ins, { heading, tilt, minD: 2600, maxD: 19000, k: 3.2, dur: 1.6 });
   }
   /** The most tilt the city view's controls allow at distance d (see the tick): tilted from the whole GTA, back toward the street close in. */
   const cityMaxTilt = (d: number) => { const t = Math.min(1, Math.max(0, (d - 70000) / (9000 - 70000))); return 0.5 + 0.72 * t * t * (3 - 2 * t); };
@@ -1688,10 +1717,11 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       if (m.kind === 'event') {
         const beam = m.group.children[0], cap = m.group.children[1];
         beam.scale.y = Math.max(0.01, m.height * m.rise);
-        const bw = m.beacon ? 18 : 7;
+        const bw = m.beacon ? Math.max(18, rig.current().distance * 0.0026) : 7;
         beam.scale.x += (bw - beam.scale.x) * Math.min(1, dt * 4); beam.scale.z = beam.scale.x;
         cap.position.y = m.height * m.rise;
-        cap.scale.setScalar((m.beacon ? 16 : 9) * Math.max(0.01, m.rise));
+        cap.scale.setScalar((m.beacon ? Math.max(16, rig.current().distance * 0.0042) : 9) * Math.max(0.01, m.rise));
+        m.solid.value = (m.solid.value as number) + ((m.beacon ? 1 : 0) - (m.solid.value as number)) * Math.min(1, dt * 4);
       } else {
         const d = m.group.getObjectByName('diamond')!;
         d.rotation.y = now * 0.6;
@@ -1723,6 +1753,12 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       const show = cityView && !netOn && rooms().view === 'map' && rooms().phase === 'ready';
       if (show !== mapUiOn) { mapUiOn = show; mapUi.setVisible(show); }
       if (show) mapUi.setBearing(rig.current().heading);
+      // the swarm's dock sits bottom right while agents work: stand above it
+      if (show && performance.now() - dockAt > 400) {
+        dockAt = performance.now();
+        const dock = document.querySelector('.sw-dock')?.getBoundingClientRect();
+        mapUi.setBottom(dock && dock.height > 0 ? window.innerHeight - dock.top + 10 : 34);
+      }
     }
     rig.controls.maxDistance = cityView ? 300000 : Math.max(7000, Math.min(300000, rig.current().distance + 1));
     { const ph = rooms().phase; const want = ph === 'building' ? 1 : ph === 'candidates' ? 0.55 : 0; scan.value += (want - scan.value) * Math.min(1, dt * 1.5); }
@@ -1732,6 +1768,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (cityDirty) syncCity();
     const cityOn = useCity.getState().on && rooms().view === 'map' && (rooms().phase === 'ready' || rooms().phase === 'building');
     cityLayer.setOn(cityOn);
+    cityLayer.onlyMine = !useCity.getState().open; // the city's beads only while one of its events is open
     // the layer is on by default: fetch its events once the world is up, whoever opened it
     if (cityOn && useCity.getState().status === 'idle') void useCity.getState().load();
     // wait for the event list so the view frames once, not again when the venues arrive
@@ -1941,6 +1978,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     },
     flyHome,
     setCovered(covered) {
+      if (stageUp) { stageUp = false; } // the UI's own call takes over from the watch
       setCovered(covered);
       if (covered) wasCovered = true;
       else if (wasCovered && !entered) entrance();
@@ -2034,6 +2072,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       clearRenderer(draw);
       arcs.dispose();
       mapUi.dispose();
+      window.clearInterval(stageWatch);
       rig.dispose();
       renderer.dispose();
       clearWorld(api);

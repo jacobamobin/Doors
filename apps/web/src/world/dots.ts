@@ -14,12 +14,14 @@
  * its place, then settles with a ripple. All of it runs in the shaders off one clock.
  */
 import * as THREE from 'three/webgpu';
-import { abs, atan, cameraPosition, clamp, float, floor, fract, Fn, If, Discard, instancedDynamicBufferAttribute, length, max, mix, mod, mrt, sin, smoothstep, step, texture, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
+import { abs, atan, cameraPosition, clamp, dot, float, floor, fract, Fn, If, Discard, instancedDynamicBufferAttribute, length, max, mix, mod, mrt, sin, smoothstep, step, texture, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
 import type { Atlas } from './atlas';
 import { ACCENT } from './buildings';
 
 export interface DotIn {
   x: number; y: number; z: number;
+  /** 0..1 stepped back (not in the answer): a smaller, quieter face, still a face */
+  dim?: number;
   /** diameter in px */
   size: number;
   /** portrait atlas tile */
@@ -112,12 +114,16 @@ export class DotLayer {
       const out = float(1).sub(step(0.5, tier));
       const rw = isMe.mul(0.2).add(known.mul(0.15)).add(hop.mul(0.13)).add(out.mul(0.06));
       const ringA = known.add(hop.mul(dash)).add(out.mul(0.55)).add(isMe);
-      const ring = smoothstep(0.99, 1.02, r).mul(smoothstep(rw.add(1.02), rw.add(0.99), r)).mul(ringA);
+      const ring = smoothstep(0.99, 1.02, r).mul(smoothstep(rw.add(1.02), rw.add(0.99), r)).mul(ringA).mul(float(1).sub(iCol.y.mul(0.55)));
       const ringCol = isMe.greaterThan(0.5).select(vec3(0.1, 0.09, 0.085), out.greaterThan(0.5).select(vec3(0.62, 0.6, 0.58), accent));
       // the face: photo inside a clean white rim
       const disc = smoothstep(1.0, 0.95, r);
       const inner = smoothstep(0.86, 0.82, r);
-      const face = mix(vec3(1, 1, 1), photo, inner);
+      // stepped back: the photo greys and lightens but stays a recognisable face; the ring quietens
+      const dim = iCol.y;
+      const grey = dot(photo, vec3(0.299, 0.587, 0.114));
+      const quiet = mix(photo, mix(vec3(grey), vec3(1, 1, 1), 0.3), dim.mul(0.75));
+      const face = mix(vec3(1, 1, 1), quiet, inner);
       // pulled forward: a soft accent glow behind the face
       const glowA = smoothstep(1.7, 1.0, r).mul(emph).mul(0.35);
       let rgb = mix(vec3(0.12, 0.1, 0.08), accent, glowA.div(max(sh.add(glowA), 0.001)));
@@ -169,7 +175,7 @@ export class DotLayer {
     for (let i = 0; i < n; i++) {
       const d = vis[i], o = i * 4;
       P[o] = d.x; P[o + 1] = d.y; P[o + 2] = d.z; P[o + 3] = d.size;
-      C[o] = d.tile; C[o + 1] = 0; C[o + 2] = 0; C[o + 3] = d.a;
+      C[o] = d.tile; C[o + 1] = d.dim ?? 0; C[o + 2] = 0; C[o + 3] = d.a;
       D[o] = d.tier; D[o + 1] = d.emph; D[o + 2] = d.born; D[o + 3] = 0;
       S[o] = d.bx; S[o + 1] = d.by; S[o + 2] = d.bz; S[o + 3] = 0;
     }
