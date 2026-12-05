@@ -24,6 +24,7 @@ import { classifyUserEventUrl } from './luma';
 import type { Graph, NodeRef, Person } from './types';
 import type { PathStep, PathStrength } from './graph';
 import { socialAnswer } from './chatsocial';
+import { streetPassAnswer } from './chatstreetpass';
 import { POST_PRESENCE } from './social';
 
 export type Emit = (event: 'step' | 'answer' | 'done', data: unknown) => void;
@@ -128,6 +129,10 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
       : { blocks: [{ type: 'text', text: 'That does not look like an event link.' }], followUps: [] };
     emit('answer', answer); emit('done', {}); return;
   }
+
+  // StreetPass: "Who did I meet today?", "Who did I cross paths with?", "Draft a follow-up to <name>" (the only answers that see sample passes).
+  const sp = await streetPassAnswer(g, text, step).catch((e) => { console.error('streetpass answer failed', String(e)); return null; });
+  if (sp) { emit('answer', sp); emit('done', {}); return; }
 
   // "Who have I built the most with?": teammate edges grouped by person, counted in code (no model, no invented figures).
   if (BUILT_MOST_RE.test(text) && !TEAM_RE.test(text)) {
