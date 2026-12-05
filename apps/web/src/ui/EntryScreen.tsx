@@ -42,6 +42,14 @@ export function EntryScreen() {
     await start(name, loc, useLoc);
     setBusy(false);
   };
+  // once the veil has faded, the form leaves the page (its text no longer sits hidden in the DOM)
+  const [gone, setGone] = useState(false);
+  useEffect(() => {
+    if (phase === 'enter') { setGone(false); return; }
+    const t = setTimeout(() => setGone(true), 1000);
+    return () => clearTimeout(t);
+  }, [phase]);
+  if (gone) return null;
   return (
     <div className={`veil ${phase === 'enter' ? '' : 'gone'}`}>
       <form className="entry glass glass-strong" onSubmit={(e) => { e.preventDefault(); go(); }} onKeyDown={(e) => { if (e.key === 'Enter' && !(e.target instanceof HTMLInputElement)) { e.preventDefault(); go(); } }}>

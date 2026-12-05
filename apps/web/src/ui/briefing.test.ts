@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Edge, Graph } from '@rooms/core';
-import { buildBriefing, loadBriefing, normalizeBriefing } from './briefing';
+import { buildBriefing, fetchBriefing, normalizeBriefing } from './briefing';
 
 const NOW = Date.parse('2026-12-05T18:00:00Z');
 const person = (id: string, name: string) => ({ id, name, photoUrl: null, headline: null, devpost: null, github: null, lumaId: null, x: null, instagram: null, email: null, site: null, publicRole: null, confidence: 1, hidden: false });
@@ -73,12 +73,14 @@ test('server briefing: bad fields are dropped, missing ones defaulted', () => {
   assert.equal(normalizeBriefing('nope'), null);
 });
 
-test('loadBriefing falls back on 404 and on network errors', async () => {
-  const g = graph();
+test('fetchBriefing: ready, still building, or failed', async () => {
   const notFound = (async () => new Response('no', { status: 404 })) as typeof fetch;
   const broken = (async () => { throw new Error('offline'); }) as typeof fetch;
-  assert.equal((await loadBriefing('s1', g, notFound)).source, 'local');
-  assert.equal((await loadBriefing('s1', g, broken)).source, 'local');
+  const building = (async () => Response.json({ ready: false })) as typeof fetch;
   const ok = (async () => Response.json({ lead: 'From the server', doors: [] })) as typeof fetch;
-  assert.equal((await loadBriefing('s1', g, ok)).lead, 'From the server');
+  assert.equal(await fetchBriefing('s1', notFound), null);
+  assert.equal(await fetchBriefing('s1', broken), null);
+  assert.equal(await fetchBriefing('s1', building), 'pending');
+  const b = await fetchBriefing('s1', ok);
+  assert.equal(b !== 'pending' && b?.lead, 'From the server');
 });
