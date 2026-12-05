@@ -83,7 +83,7 @@ export class NetworkLayout {
     const golden = Math.PI * (3 - Math.sqrt(5));
     let acc = 0;
     this.groups.forEach((gr, i) => {
-      const r = (Math.sqrt(acc) + 2.4) * spacing * 1.3; // the middle stays clear for me
+      const r = (Math.sqrt(acc) + 2) * spacing * 1.05; // the middle stays clear for me; packed to fit one screen
       acc += gr.members.length + 6;
       this.anchors.set(gr.id, { x: Math.cos(i * golden) * r, z: Math.sin(i * golden) * r });
     });

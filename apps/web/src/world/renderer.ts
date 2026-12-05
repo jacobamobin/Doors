@@ -225,7 +225,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     for (let i = 0; i < 200; i++) net.tick(); // settle first, so the frame fits where people will be
     const wasOn = netOn;
     netOn = true;
-    if (!wasOn) { frameNetwork(); clock.after(1.4, () => { if (netOn) frameNetwork(); }); }
+    if (!wasOn) { netWall = performance.now(); frameNetwork(); }
     for (const g of net.groups) {
       if (hulls.has(g.id)) continue;
       const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
@@ -239,10 +239,28 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     layoutDirty = true;
   }
   /** Fit the whole graph, top-down enough to read the clusters. */
-  function frameNetwork() {
+  const NET_INS = { l: 72, t: 176, r: 72, b: 136 };
+  let netWall = 0, netFitAt = 0;
+  function netPoints() {
     const pts: THREE.Vector3[] = [new THREE.Vector3(0, NET_Y, 0)];
     for (const id of sprites.keys()) { const np = net.pos(id); if (np) pts.push(new THREE.Vector3(np.x, NET_Y, np.z)); }
-    fit(pts, { l: 32, t: 130, r: 32, b: 170 }, { heading: HOME_HEADING, tilt: 0.42, k: 4, minD: 600, maxD: 5200 });
+    return pts;
+  }
+  /** the groups keep settling after the first fit: true while every face is inside the free area */
+  function netInFrame() {
+    camera.updateMatrixWorld();
+    for (const p of netPoints()) {
+      pv.copy(p).project(camera);
+      const x = ((pv.x + 1) / 2) * W, y = ((1 - pv.y) / 2) * H;
+      if (pv.z > 1 || x < NET_INS.l - 30 || x > W - NET_INS.r + 30 || y < NET_INS.t - 40 || y > H - NET_INS.b + 30) return false;
+    }
+    return true;
+  }
+  function frameNetwork() {
+    netFitAt = performance.now();
+    const pts = netPoints();
+    // group hulls reach ~40 px past their faces and carry a label above: clear the top bar, pills and ask bar
+    fit(pts, NET_INS, { heading: HOME_HEADING, tilt: 0.42, k: 4, minD: 600, maxD: 6800 });
   }
   function leaveNetwork() {
     netOn = false;
@@ -938,6 +956,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     { const ph = rooms().phase, st = rooms();
       const watch = ph === 'building' || (ph === 'ready' && st.readyAt != null && now - st.readyAt < 25 && rig.touchedAt < readyWall && !st.selected && !st.highlight && !st.answers.length && st.view === 'map');
       if (watch && !rig.flying && now - lastFrameAt > 1.6 && !inFrame()) { lastFrameAt = now; flyHome(); } }
+    // for the first seconds in the network view, refit whenever the settling groups drift out of frame
+    if (netOn && !rig.flying && rig.touchedAt < netWall && performance.now() - netWall < 10000 && performance.now() - netFitAt > 900 && !netInFrame()) frameNetwork();
     if (settleHome) {
       const st = rooms(), w = performance.now();
       if (!st.answers.length || st.view !== 'map' || rig.touchedAt > settledAt) settleHome = false;
@@ -996,6 +1016,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       }
     }
     youRing.scale.setScalar(30 + Math.sin(now * 1.8) * 2);
+    // the network view stands further back: keep its faces out of the haze
+    { const f = scene.fog as THREE.Fog; f.near = netOn ? 9000 : 3200; f.far = netOn ? 16000 : 9000; }
     { const ph = rooms().phase; rig.drift = ph === 'enter' || ph === 'candidates' ? 0.035 : ph === 'building' ? 0.012 : ph === 'ready' && !rooms().selected && !rooms().highlight && rooms().view === 'map' ? 0.008 : 0; }
     { const ph = rooms().phase; const want = ph === 'building' ? 1 : ph === 'candidates' ? 0.55 : 0; scan.value += (want - scan.value) * Math.min(1, dt * 1.5); }
     cityFade.value += ((rooms().view === 'network' ? 1 : 0) - cityFade.value) * Math.min(1, dt * 3);

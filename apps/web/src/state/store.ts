@@ -305,7 +305,9 @@ export const useRooms = create<RoomsState>((set, get) => {
       set({ timeCursor: t });
     },
     toggleView() {
-      set({ view: get().view === 'map' ? 'network' : 'map', filter: '', highlight: null, selected: null });
+      // the network view takes the whole screen: open answers close as it comes in
+      const toNet = get().view === 'map';
+      set({ view: toNet ? 'network' : 'map', filter: '', highlight: null, selected: null, ...(toNet ? { answers: [] } : {}) });
     },
     setFilter(f) {
       set({ filter: f });

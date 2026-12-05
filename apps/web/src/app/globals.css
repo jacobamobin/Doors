@@ -661,3 +661,4 @@ html.demo nextjs-portal, html.demo [data-dev-only] { display: none !important; }
 .hit.wait .skel { width: 120px; height: 10px; border-radius: 5px; flex: none; }
 .hit.none { cursor: default; height: auto; min-height: 36px; padding: 8px 10px; }
 .hit.none small { white-space: normal; }
+.scrub { touch-action: none; }
