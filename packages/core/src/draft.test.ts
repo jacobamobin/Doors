@@ -55,3 +55,42 @@ describe('draft facts', () => {
     expect(roleProblem(a, 'Hi Aathithya,\n\nWant to catch up? We built Bin Buddy together.\n\nJacob', 'Jacob Mobin built Bin Buddy with Aathithya.')).toBeNull();
   });
 });
+
+describe('draft: job at a company, by tie strength', () => {
+  const bad = async () => JSON.stringify({ body: 'Hey Isabella, we were great friends, I love your work.', blurb: 'They want a job.' });
+  const E = { projects: [], events: [] };
+  const job = (over: Partial<DraftArgs>): DraftArgs => ({ me, to, about: null, target: { kind: 'company', id: 'c' }, targetName: 'Shopify', evidence: [], channel: 'gmail', facts: { meTo: E, toAbout: E, meAbout: E }, ...over });
+
+  it('teammate: asks for a referral and cites the real project', async () => {
+    const a = job({ company: { tier: 'teammate' }, facts: { meTo: { projects: ['Bin Buddy'], events: [] }, toAbout: E, meAbout: E } });
+    const d = await draftMessage(a, bad);
+    expect(d.body).toContain('Hi Aathithya');
+    expect(d.body).toMatch(/refer me at Shopify/);
+    expect(d.body).toContain('Bin Buddy');
+    expect(d.subject).toMatch(/Shopify/);
+  });
+  it('acquaintance: lighter ask, only the shared event, no referral and no project claim', async () => {
+    const a = job({ company: { tier: 'acquaintance' }, facts: { meTo: { projects: [], events: ['SolutionHacks'] }, toAbout: E, meAbout: E } });
+    const d = await draftMessage(a, bad);
+    expect(d.body).toMatch(/what Shopify is like/);
+    expect(d.body).toContain('SolutionHacks');
+    expect(d.body).not.toMatch(/refer me|built/);
+  });
+  it('one hop: asks the bridge for an intro to the person at the company, naming how the bridge knows them', async () => {
+    const a = job({ about, company: { tier: 'oneHop' }, facts: { meTo: { projects: ['Bin Buddy'], events: [] }, toAbout: { projects: ['JustAStartUp'], events: [] }, meAbout: E } });
+    const d = await draftMessage(a, bad);
+    expect(d.body).toContain('Hi Aathithya');
+    expect(d.body).toContain('Isabella Zhong');
+    expect(d.body).toContain('Shopify');
+    expect(d.body).toContain('JustAStartUp');
+    expect(d.blurb).toContain('Shopify');
+  });
+  it('outside: a cold note with one public fact and no claimed relationship', async () => {
+    const a = job({ company: { tier: 'outside', fact: 'I saw on your public profile that you are a Software Engineer at Shopify' } });
+    const d = await draftMessage(a, bad);
+    expect(d.body).toContain('Hi Aathithya');
+    expect(d.body).toContain('Software Engineer at Shopify');
+    expect(d.body).not.toMatch(/\bwe\b|\bour\b|you and I/i);
+    expect(roleProblem(a, 'Hi Aathithya,\n\nWe built Bin Buddy together. I am interested in roles at Shopify.\n\nJacob', 'Jacob Mobin is interested in roles at Shopify.')).toBe('cold note claims a relationship');
+  });
+});

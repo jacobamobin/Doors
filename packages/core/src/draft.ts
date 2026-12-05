@@ -23,7 +23,10 @@ export interface DraftArgs {
   moments?: string[];
   /** Labelled facts per pair of people, from draftFacts(). */
   facts?: DraftFacts;
+  /** Set for a job-at-a-company door: how strong the tie to the recipient is, and one public fact about the recipient (outside tier). */
+  company?: { tier: CompanyTier; fact?: string | null };
 }
+export type CompanyTier = 'teammate' | 'acquaintance' | 'oneHop' | 'outside';
 
 /** Shared history between two specific people. */
 export interface PairFacts { projects: string[]; events: string[]; latest?: { name: string; date: string | null } | null }
@@ -107,16 +110,24 @@ function roles(a: DraftArgs) {
   const sf = a.me.name.trim().split(/\s+/)[0] ?? a.me.name;
   const rf = firstOf(a.to);
   const about = a.about && a.about.id !== a.to.id ? a.about : null;
-  const door = about ? (a.targetName && a.targetName !== about.name ? a.targetName : null) : (a.target.kind === 'event' || a.target.kind === 'place' ? a.targetName : null);
+  const door = about ? (a.targetName && a.targetName !== about.name ? a.targetName : null) : (a.target.kind === 'event' || a.target.kind === 'place' || a.target.kind === 'company' ? a.targetName : null);
   const doorKind = a.target.kind;
-  const why = door ? a.evidence.find((e) => e.toLowerCase().includes(door.toLowerCase())) ?? null : null;
-  return { facts, sf, rf, about, af: about ? firstOf(about) : null, door, doorKind, why };
+  const why = a.company?.tier === 'outside' ? a.company.fact ?? null : door ? a.evidence.find((e) => e.toLowerCase().includes(door.toLowerCase())) ?? null : null;
+  return { facts, sf, rf, about, af: about ? firstOf(about) : null, door, doorKind, why, company: a.company };
 }
 type Roles = ReturnType<typeof roles>;
 
 /** The one-line ask, by what kind of thing the door is. */
 function askLine(r: Roles, forBlurb: boolean): string {
-  const { sf, rf, about, af, door, doorKind } = r;
+  const { sf, rf, about, af, door } = r;
+  const doorKind = r.doorKind === 'company' ? 'place' : r.doorKind;
+  const tier = r.company?.tier;
+  if (door && !about && r.doorKind === 'company') {
+    if (forBlurb) return `${sf} is interested in roles at ${door}.`;
+    if (tier === 'teammate') return `could you refer me at ${door}, or tell me what the team is like?`;
+    if (tier === 'outside') return `I'm interested in roles at ${door}. Would you be open to telling me how the team hires?`;
+    return `could you tell me what ${door} is like, and who to talk to about a role?`;
+  }
   if (forBlurb) {
     if (door) return doorKind === 'place' ? `${sf} wants to learn about working at ${door}.` : `${sf} wants to hear how taking part in ${door} works.`;
     return about ? `${sf} wants to meet ${af}.` : `${sf} would like to catch up with ${rf}.`;
@@ -171,7 +182,7 @@ function template(a: DraftArgs, r: Roles): { subject: string | null; body: strin
     }
   } else {
     const why = whyLine(r);
-    const tail = mineShort ? `We ${mineShort}.` : '';
+    const tail = a.company?.tier === 'outside' ? '' : mineShort ? `We ${mineShort}.` : door && r.doorKind === 'company' && facts.meTo.events.length ? `We were both at ${facts.meTo.events.join(' and ')}.` : '';
     const last = facts.meTo.latest;
     const hello = last ? `We were both at ${last.name}${when(last.date) ? ` (${when(last.date)})` : ''}, ${a.channel === 'x' ? 'how are you?' : 'would be good to catch up.'}` : 'Would be good to catch up.';
     const core = door ? cap1(ask) : hello;
@@ -240,6 +251,9 @@ export function roleProblem(a: DraftArgs, body: string, blurb: string): string |
     if (a.channel === 'gmail' && !/blurb/i.test(body)) return 'email does not offer the blurb';
   } else {
     if (door && !lowB.includes(door.toLowerCase())) return 'door not named';
+    if (a.company?.tier === 'outside') {
+      if (/\bwe\b|\bour\b|\byou and i\b|\bwe've\b|\bremember\b|\bmet\b|\bknow each other\b/i.test(body)) return 'cold note claims a relationship';
+    }
     if (!door && facts.meTo.latest && !lowB.includes(facts.meTo.latest.name.toLowerCase())) return 'hello leaves out the latest shared event';
   }
   // Blurb: a shared project or event may only sit in a sentence with people it really belongs to.
@@ -281,13 +295,15 @@ export async function draftMessage(a: DraftArgs, model: ModelCall = defaultModel
     voice[a.channel],
     chat ? 'No subject line.' : '',
     'Never use he, she, him, her, his or hers for anyone: use the first name ("with Isabella", never "with her"). Never assert anything about the recipient or target that is not a labelled fact: no "you know X well", "you\'re great at", "I\'ve heard", "I love", "big fan". Write only in first person from the sender ("I", "we"); never narrate "Jacob and Ricky were both at..." about the sender and recipient, and never explain how you know their name. Never say anyone has agreed or is passing the intro along; this is a request.',
+    'When jobTier is set the sender wants a job at the door company. teammate: they built something together, so ask directly for a referral and what the team is like. acquaintance: they only shared an event, so keep it lighter: ask what the company is like and who to talk to. oneHop: ask the recipient to introduce the sender to introduceTo, saying how the recipient knows them. outside: a short cold note with no claimed relationship at all (no "we", no shared history); cite only whyThisPerson as the one public fact.',
     'Reply as JSON: {"subject": string|null, "body": string, "blurb": string}. This is a draft; never claim it was sent.',
   ].filter(Boolean).join(' ');
   const user = JSON.stringify({
     sender: { first: sf, full: a.me.name },
     recipient: { first: rf },
     introduceTo: about ? { first: af, full: about.name } : null,
-    door, doorKind: door ? (a.target.kind === 'place' ? 'company' : 'event') : null,
+    door, doorKind: door ? (a.target.kind === 'place' || a.target.kind === 'company' ? 'company' : 'event') : null,
+    jobTier: a.company?.tier ?? null,
     goal: askLine(r, false),
     senderAndRecipient: sentence(sf, rf, facts.meTo) || null,
     recipientAndTarget: about ? sentence(rf, af!, facts.toAbout) || null : null,

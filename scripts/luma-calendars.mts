@@ -1,8 +1,10 @@
-// Usage: tsx scripts/luma-calendars.mts [--dry]
+// Usage: tsx scripts/luma-calendars.mts [--dry] [--all]
+// --all: every Luma calendar already behind a visible stored GTA event (full public history), tech events only.
 // Reads the PUBLIC Luma calendar pages of chosen hosts (past and upcoming, no sign-in, at most 2 requests in flight) and stores their GTA events as city events.
 // Per calendar it reports: events found, GTA ones, new ones, and whether the public feed exposes past events. It never works around a subscriber-only feed.
-import { keepArea, isJunkTitle, parseLumaListing, linkPublicPeople, sql, tagsFor, upsertCityEvent, type LumaListing } from '../packages/core/src/index';
+import { classifyTech, keepArea, isJunkTitle, parseLumaListing, linkPublicPeople, sql, tagsFor, upsertCityEvent, type LumaListing } from '../packages/core/src/index';
 const dry = process.argv.includes('--dry');
+const all = process.argv.includes('--all');
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 const API = 'https://api.lu.ma';
 let inflight = 0; const q: (() => void)[] = [];
@@ -28,6 +30,7 @@ for (const s of SLUGS) {
   const c = j?.data?.calendar; if (c?.api_id) cals.set(c.api_id, { name: c.name, via: s });
 }
 const byName = await db`select distinct calendar_id, (array_agg(name))[1] as sample from events where calendar_id is not null and merged_into is null and (name ilike '%cursor%' or hosts::text ilike '%cursor%' or hosts::text ilike '%rootly%' or hosts::text ilike '%makers lounge%' or hosts::text ilike '%cscu%' or hosts::text ilike '%stan%') group by calendar_id`;
+if (all) for (const r of await db`select calendar_id, (array_agg(name))[1] as sample from events where calendar_id is not null and merged_into is null and city is not null and coalesce(city_hidden, false) = false group by calendar_id`) if (!cals.has(r.calendar_id)) cals.set(r.calendar_id, { name: `(all) ${r.sample}`, via: 'all' });
 for (const r of byName) if (!cals.has(r.calendar_id)) cals.set(r.calendar_id, { name: `(from stored event) ${r.sample}`, via: 'stored' });
 const placeCache = new Map<string, string>(), personCache = new Map<string, string>();
 const report: unknown[] = [];
@@ -47,7 +50,7 @@ for (const [id, { name, via }] of cals) {
       if (!next) break; cursor = next;
     }
   }
-  const gta = [...found.values()].filter((l) => l.lat != null && l.lng != null && !l.virtual && keepArea(l.lat, l.lng!, false) && !isJunkTitle(l.name));
+  const gta = [...found.values()].filter((l) => l.lat != null && l.lng != null && !l.virtual && keepArea(l.lat, l.lng!, false) && !isJunkTitle(l.name) && (!all || classifyTech(l) !== 'no'));
   const known = new Set((await db`select url from events where merged_into is null and url = any(${gta.map((l) => l.url)})`).map((r) => r.url as string));
   const fresh = gta.filter((l) => !known.has(l.url));
   if (!dry) for (const l of gta) {
