@@ -11,6 +11,7 @@ import { MessagePreview } from './MessagePreview';
 import { doorMode } from './local';
 import { ConfirmCard } from './ConfirmCard';
 import { CityBlock, PostsBlock } from './city';
+import { BarsBlock, CalloutBlock, ChipsBlock, CompareBlock, MinimapBlock, StatsBlock, StepsBlock, TimelineBlock } from './gen';
 import { PassesBlock } from './StreetPassBlock';
 
 /** Every node an answer mentions, in order, without repeats. */
@@ -24,6 +25,8 @@ function refsOf(blocks: Block[]): NodeRef[] {
     else if (b.type === 'schedule') b.items.forEach((it) => add({ kind: 'event', id: it.eventId }));
     else if (b.type === 'place') add({ kind: 'place', id: b.placeId });
     else if (b.type === 'flyTo') add(b.ref);
+    else if (b.type === 'minimap') b.refs.forEach(add);
+    else if (b.type === 'steps') b.steps.forEach((s) => add({ kind: 'person', id: s.personId }));
   }
   return out;
 }
@@ -57,7 +60,7 @@ function DraftBlock({ name, children }: { name: string | null; children: ReactNo
 }
 
 /** The catalogue: every block type an answer may use. Unknown types render nothing. */
-function BlockView({ block, query, cap }: { block: Block; query: string; cap: number }) {
+function BlockView({ block, query, cap, next }: { block: Block; query: string; cap: number; next?: Block }) {
   const g = useRooms((s) => s.graph);
   if (!g) return null;
   switch (block.type) {
@@ -81,6 +84,15 @@ function BlockView({ block, query, cap }: { block: Block; query: string; cap: nu
     case 'flyTo': return null;
     case 'posts': return <PostsBlock block={block} />;
     case 'cityEvents': return <CityBlock block={block} />;
+    // composable blocks; a stats strip right above a door card is that card's slim header
+    case 'stats': return <StatsBlock block={block} slim={next?.type === 'door'} />;
+    case 'timeline': return <TimelineBlock block={block} cap={cap} />;
+    case 'compare': return <CompareBlock block={block} />;
+    case 'chips': return <ChipsBlock block={block} />;
+    case 'bars': return <BarsBlock block={block} cap={cap} />;
+    case 'callout': return <CalloutBlock block={block} />;
+    case 'steps': return <StepsBlock block={block} query={query} />;
+    case 'minimap': return <MinimapBlock block={block} />;
     case 'passes': return <PassesBlock block={block} cap={cap} />;
     // not in the typed contract yet: the data side may send it first
     default: return (block as { type: string }).type === 'list' ? <ListBlock block={block} /> : null;
@@ -164,11 +176,19 @@ export function AnswerView({ answer }: { answer: Answer }) {
   return (
     <div ref={box} className={fit >= 1 ? 'fit-trail' : ''}>
       <Trail answer={answer} />
-      {answer.blocks && tidy(answer.blocks).map((b, i) => (
-        <div key={i} className="blk" style={{ animationDelay: `${i * 70}ms` }}>
-          <BlockView block={b} query={answer.query} cap={cap} />
+      {answer.blocks && tidy(answer.blocks).map((b, i, all) => (
+        <div key={i} className={`blk b-${b.type}`} style={{ animationDelay: `${Math.min(i, 6) * 55}ms` }}>
+          <BlockView block={b} query={answer.query} cap={cap} next={all[i + 1]} />
         </div>
       ))}
+      {/* a model answer: the lead is in, the card is being composed */}
+      {answer.status === 'thinking' && !!answer.blocks?.length && (
+        <div className="g-skel" aria-busy="true" aria-label="Composing the answer">
+          <span className="skel" style={{ width: '100%', height: 54 }} />
+          <span className="skel" style={{ width: '86%', height: 14 }} />
+          <span className="skel" style={{ width: '64%', height: 14 }} />
+        </div>
+      )}
       {answer.status === 'error' && <Lead text="The agent stopped before answering. Try asking again." />}
       {followUps.length > 0 && (
         <div className="fups">

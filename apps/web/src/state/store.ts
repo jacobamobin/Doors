@@ -373,6 +373,8 @@ export const useRooms = create<RoomsState>((set, get) => {
       if (isFixture() || !s.sessionId) return local();
       chatStream(s.sessionId, query, a.chips, {
         step,
+        // the lead sentence shows at once; the rest of the card shimmers until the answer arrives
+        lead: (l) => patch((x) => (x.status === 'thinking' && typeof l?.text === 'string' ? { blocks: [{ type: 'text', text: l.text }] } : {})),
         answer,
         done: () => patch((x) => (x.status === 'thinking' ? { status: 'error' } : {})),
         error: (e) => {
@@ -412,3 +414,6 @@ function forget() {
   u.searchParams.delete('s');
   window.history.replaceState(null, '', u);
 }
+
+// dev builds only: the store on window, for checking answer layouts by hand (useRooms.getState().ask(q, blocks))
+if (process.env.NODE_ENV !== 'production' && typeof window !== 'undefined') (window as unknown as { __rooms?: typeof useRooms }).__rooms = useRooms;

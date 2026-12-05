@@ -26,8 +26,11 @@ import type { PathStep, PathStrength } from './graph';
 import { socialAnswer } from './chatsocial';
 import { streetPassAnswer } from './chatstreetpass';
 import { POST_PRESENCE } from './social';
+import { composeAnswer, composeLayout, compareTwo, doorStats, insertAfter, passStats, rankBars, sanitizeBlocks, sharedTimeline, teamUpChips } from './genui';
+import { topTech } from './genfacts';
 
-export type Emit = (event: 'step' | 'answer' | 'done', data: unknown) => void;
+/** `lead` (model answers only): the lead sentence, sent while the card is still being composed. */
+export type Emit = (event: 'step' | 'lead' | 'answer' | 'done', data: unknown) => void;
 
 const MAX_STEPS = 6;
 const refSchema = z.object({ kind: z.enum(['person', 'event', 'place']), id: z.string() });
@@ -111,7 +114,8 @@ const leaded = (d: unknown, g?: Graph): unknown => {
 export async function runChat(a: { sessionId: string; text: string; chips: NodeRef[]; signal?: AbortSignal }, emitRaw: Emit): Promise<void> {
   // Redacted placeholder titles never reach the user, whatever code or model wrote the text.
   let leadGraph: Graph | undefined;
-  const emit: Emit = (ev, d) => emitRaw(ev, ev === 'answer' ? leaded(scrubRedacted(d), leadGraph) : d);
+  // Composable blocks are validated here, whoever wrote them: an invalid one is dropped, never sent.
+  const emit: Emit = (ev, d) => emitRaw(ev, ev === 'answer' ? leaded(sanitizeBlocks(scrubRedacted(d), leadGraph), leadGraph) : ev === 'lead' ? scrubRedacted(d) : d);
   const step = (s: Step) => emit('step', s);
   step({ tool: 'graph', label: 'Reading your graph', nodes: [] });
   const g = await loadGraph(a.sessionId);
@@ -132,7 +136,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
 
   // StreetPass: "Who did I meet today?", "Who did I cross paths with?", "Draft a follow-up to <name>" (the only answers that see sample passes).
   const sp = await streetPassAnswer(g, text, step).catch((e) => { console.error('streetpass answer failed', String(e)); return null; });
-  if (sp) { emit('answer', sp); emit('done', {}); return; }
+  if (sp) { emit('answer', { ...sp, blocks: insertAfter(sp.blocks, 'text', passStats(sp.blocks)) } satisfies Answer); emit('done', {}); return; }
 
   // "Who have I built the most with?": teammate edges grouped by person, counted in code (no model, no invented figures).
   if (BUILT_MOST_RE.test(text) && !TEAM_RE.test(text)) {
@@ -155,6 +159,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
         blocks: [
           { type: 'text', text: `You have built the most with ${ranked.slice(0, 3).map(([id, v]) => `${g.people[id].name} (${n(v.titles, id)})`).join('; ')}.` },
           { type: 'people', title: 'Built the most with', people: ranked.map(([id, v]) => ({ personId: id, reason: `Built ${[...v.titles].slice(0, 4).map((t) => `"${t}"`).join(', ')} together${evCount.get(id) ? `; ${evCount.get(id)} event${evCount.get(id) === 1 ? '' : 's'} together` : ''}`, sourceUrl: v.url })) },
+          ...[sharedTimeline(g, ranked.map(([id]) => id))].filter((b): b is Block => !!b),
         ],
         followUps: [`How do ${firstName(g.people[ranked[0][0]].name)} and I connect?`, 'Who should I meet next?'],
       };
@@ -260,7 +265,9 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
     const tev = eventFromTeamUp(g, text);
     if (tev) {
       step({ tool: 'people_at', label: `Looking at who is at ${tev.name}`, nodes: [{ kind: 'event', id: tev.id }] });
-      emit('answer', { blocks: teamUpBlocks(g, tev), followUps: [`Who can get me into ${tev.name}?`, "What's coming up?", 'Who have I built the most with?'] } satisfies Answer); emit('done', {}); return;
+      const tFollow = [`Who can get me into ${tev.name}?`, "What's coming up?", 'Who have I built the most with?'];
+      const tBlocks = teamUpBlocks(g, tev);
+      emit('answer', { blocks: [...tBlocks, ...[teamUpChips(g, tev, tBlocks, tFollow)].filter((b): b is Block => !!b)], followUps: tFollow } satisfies Answer); emit('done', {}); return;
     }
   }
 
@@ -272,7 +279,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
       const c = describeConnection(g, pa.id, pb.id);
       step({ tool: 'path_between', label: `Tracing a route between ${firstName(pa.name)} and ${firstName(pb.name)}`, nodes: [{ kind: 'person', id: pa.id }, ...(c?.steps ?? []).map((s) => ({ kind: 'person' as const, id: s.personId }))] });
       const answer: Answer = c
-        ? { blocks: [{ type: 'text', text: c.text }, { type: 'path', toId: pb.id, fromId: pa.id, steps: c.steps }], followUps: [`Intro me to ${firstName(pb.name)}`, `What have ${firstName(pa.name)} and I built together?`, `Who else is close to ${firstName(pa.name)}?`] }
+        ? { blocks: insertAfter([{ type: 'text', text: c.text }, { type: 'path', toId: pb.id, fromId: pa.id, steps: c.steps }], 'path', compareTwo(g, pa.id, pb.id)), followUps: [`Intro me to ${firstName(pb.name)}`, `What have ${firstName(pa.name)} and I built together?`, `Who else is close to ${firstName(pa.name)}?`] }
         : { blocks: [{ type: 'text', text: `I can't find a link between ${pa.name} and ${pb.name} in your graph yet.` }], followUps: [`Who is close to ${firstName(pa.name)}?`, `Who is close to ${firstName(pb.name)}?`, 'Who should I meet next?'] };
       emit('answer', answer); emit('done', {}); return;
     }
@@ -310,7 +317,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
       const n = door.known.length + door.oneHop.length + door.outside.length;
       const lead = n ? `${co.name}: ${door.known.length} ${door.known.length === 1 ? 'person' : 'people'} you know, ${door.oneHop.length} one hop away, ${door.outside.length} more there.` : `I have no one linked to ${co.name} yet.`;
       const first1 = door.known[0] ?? door.oneHop[0] ?? door.outside[0];
-      emit('answer', { blocks: [{ type: 'text', text: lead }, { type: 'door', door }], followUps: first1 ? [`Draft a message to ${first1.viaPerson?.name ?? first1.person.name} about a job at ${co.name}`, "What's coming up?"] : ["What's coming up?"] } satisfies Answer); emit('done', {}); return;
+      emit('answer', { blocks: [{ type: 'text', text: lead }, ...(n ? [doorStats(door)] : []), { type: 'door', door }], followUps: first1 ? [`Draft a message to ${first1.viaPerson?.name ?? first1.person.name} about a job at ${co.name}`, "What's coming up?"] : ["What's coming up?"] } satisfies Answer); emit('done', {}); return;
     }
   }
   const doorQ = DOOR_RE.exec(text);
@@ -338,6 +345,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
       const answer: Answer = {
         blocks: [
           { type: 'text', text: n ? `Here is who can open ${nm}${reading ? ' so far. I am still reading this event, so the list may grow' : ''}.` : reading ? `I am reading ${nm} now, so nobody is listed yet.` : `Nobody in your graph is tied to ${nm} yet${researching ? ', so I am looking into it' : ''}.` },
+          ...(n ? [doorStats(door)] : []),
           { type: 'door', door },
         ],
         followUps: n ? [`Draft a message to ${door.known[0] ? nameOf(g, { kind: 'person', id: door.known[0].personId }) : door.oneHop[0] ? nameOf(g, { kind: 'person', id: door.oneHop[0].via ?? door.oneHop[0].personId }) : 'them'}`, `Who else is tied to ${nm}?`, 'Who should I meet next?'] : ['Add an event link', 'Who is at HackAI Toronto?', 'Who should I meet next?'],
@@ -361,6 +369,25 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   const known = new Set(TOOLS.map((t) => (t as { function: { name: string } }).function.name));
   const badStep = (m: OpenAI.Chat.ChatCompletionMessage | undefined) => !m || (!m.tool_calls?.length && !(m.content ?? '').trim()) || !!m.tool_calls?.some((tc) => tc.type !== 'function' || !known.has(tc.function.name) || (() => { try { JSON.parse(tc.function.arguments || '{}'); return false; } catch { return true; } })());
   let final: unknown = null;
+  // what the tools returned, for composing the card's layout at the end
+  const toolLog: { tool: string; out: string }[] = [];
+  // the card's composed layout (generative UI) needs only the question and the tool results, so it
+  // starts after each round of tool calls, while the model writes its next step (a newer round replaces it)
+  const composeOn = process.env.ROOMS_COMPOSE !== '0';
+  let layout: { p: ReturnType<typeof composeLayout>; ac: AbortController } | null = null;
+  const startLayout = () => {
+    layout?.ac.abort();
+    const ac = new AbortController();
+    const p = composeLayout({ question: text, toolLog: [...toolLog], g, signal: AbortSignal.any([ac.signal, ...(a.signal ? [a.signal] : [])]), call: async (msgs, signal) => {
+      const res = (await frontier().chat.completions.create({
+        model: process.env.OPENROUTER_CHAT_MODEL ?? 'anthropic/claude-haiku-5.5', messages: msgs, temperature: 0.1, max_tokens: 500,
+        reasoning: { effort: process.env.OPENROUTER_CHAT_REASONING ?? 'none' }, ...(sort ? { provider: { sort } } : {}),
+      } as never, { signal, maxRetries: 0 })) as OpenAI.Chat.ChatCompletion;
+      return res.choices[0]?.message?.content ?? '';
+    } });
+    p.catch(() => null);
+    layout = { p, ac };
+  };
 
   const started = Date.now();
   for (let i = 0; i < MAX_STEPS && !final; i++) {
@@ -385,15 +412,32 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
       try {
         const { out, label, nodes } = await runTool(ctx, tc.function.name, args);
         step({ tool: tc.function.name, label, nodes });
-        return { id: tc.id, out: JSON.stringify(out).slice(0, 9000) };
+        const json = JSON.stringify(out).slice(0, 9000);
+        toolLog.push({ tool: tc.function.name, out: json });
+        return { id: tc.id, out: json };
       } catch (e) {
         return { id: tc.id, out: JSON.stringify({ error: String(e) }) };
       }
     }));
     for (const r of results) messages.push({ role: 'tool', tool_call_id: r.id, content: r.out });
+    if (composeOn && !final && results.some((r) => r.out !== 'ok')) startLayout();
   }
 
-  const answer = await buildAnswer(ctx, final);
+  // Generative layout: the lead sentence goes out first (the card shows a skeleton under it); the
+  // composed blocks (started above) are placed into the built answer if they are ready within the
+  // budget (1.4 s past the built answer), else the card keeps its built layout.
+  const rawBlocks = (final as { blocks?: unknown } | null)?.blocks;
+  const rawLead = Array.isArray(rawBlocks) ? (rawBlocks[0] as { type?: unknown; text?: unknown } | undefined) : undefined;
+  const composing = !!layout && toolLog.length > 0 && Array.isArray(rawBlocks) && rawBlocks.length > 0;
+  if (composing && rawLead?.type === 'text' && typeof rawLead.text === 'string' && rawLead.text.trim()) emit('lead', { text: twoSentences(rawLead.text) });
+  const built = await buildAnswer(ctx, final);
+  let answer = built;
+  if (composing && layout && !a.signal?.aborted) {
+    const r = await composeAnswer(built, (layout as { p: ReturnType<typeof composeLayout> }).p, Number(process.env.ROOMS_COMPOSE_BUDGET_MS) || undefined);
+    console.log(`compose ${r.composed ? `ok [${r.answer.blocks.map((x) => x.type).join(',')}]` : `fallback (${r.reason})`}${r.repaired ? ' after repair' : ''}, waited ${r.ms} ms`, process.env.ROOMS_COMPOSE_DEBUG ? JSON.stringify(r.attempts) : '');
+    answer = r.answer;
+  }
+  (layout as { ac: AbortController } | null)?.ac.abort();
   emit('answer', answer);
   emit('done', {});
 }
@@ -676,7 +720,8 @@ async function hackFast(text: string, g: Graph, step: (s: { tool: string; label:
     step({ tool: 'hackathon_winners', label: `Looking up the winners of ${ev.name}`, nodes: [] });
     if (!d.winners.length) return text1(`I have no published winners for ${ev.name} (${when(d)}).`, [`Who sponsored ${ev.name}?`]);
     const byPrize = new Map<string, string[]>(); for (const w of d.winners) (byPrize.get(w.prize) ?? byPrize.set(w.prize, []).get(w.prize)!).push(w.name);
-    return withList(`${ev.name} (${when(d)}) had ${d.stats.projects} projects and ${byPrize.size} prize${byPrize.size === 1 ? '' : 's'} with published winners.`, listBlock(`Winners of ${ev.name}`, [...byPrize].map(([p, n]) => ({ title: p, subtitle: n.join(', ') }))), [`What did people build at ${ev.name}?`, `Who sponsored ${ev.name}?`]);
+    const won = withList(`${ev.name} (${when(d)}) had ${d.stats.projects} projects and ${byPrize.size} prize${byPrize.size === 1 ? '' : 's'} with published winners.`, listBlock(`Winners of ${ev.name}`, [...byPrize].map(([p, n]) => ({ title: p, subtitle: n.join(', ') }))), [`What did people build at ${ev.name}?`, `Who sponsored ${ev.name}?`]);
+    return { ...won, blocks: insertAfter(won.blocks, 'text', { type: 'stats', title: null, items: [{ label: 'Projects', value: d.stats.projects }, { label: 'Prizes won', value: byPrize.size }, ...(d.stats.people ? [{ label: 'Builders', value: d.stats.people }] : []), ...(d.stats.registered ? [{ label: 'Registered', value: d.stats.registered }] : [])].slice(0, 4) }) };
   }
   m = /\bwhat did (?:people|everyone|folks|teams?|hackers?) (?:build|make|submit|ship)(?: at| for| in)?\s+(.+?)\s*[?.!]*$/i.exec(t);
   if (m) {
@@ -686,7 +731,9 @@ async function hackFast(text: string, g: Graph, step: (s: { tool: string; label:
     const items = d.projects.map((p) => ({ title: p.name, subtitle: [p.prizes.length ? `Won ${p.prizes[0]}` : null, p.tagline?.replace(/[.!]+$/, ''), p.builtWith.length ? p.builtWith.slice(0, 4).join(', ') : null].filter(Boolean).join(' · ') || null, url: p.url }));
     const lb = listBlock(`Built at ${ev.name}`, items) as Extract<Block, { type: 'list' }>;
     if (d.stats.projects > lb.items.length) lb.more = d.stats.projects - lb.items.length;
-    return withList(`${d.stats.projects} projects were submitted to ${ev.name}; winners come first.`, lb, [`Who won ${ev.name}?`, `Who sponsored ${ev.name}?`]);
+    const built = withList(`${d.stats.projects} projects were submitted to ${ev.name}; winners come first.`, lb, [`Who won ${ev.name}?`, `Who sponsored ${ev.name}?`]);
+    const tech = await topTech(d.event.id).catch(() => []);
+    return { ...built, blocks: insertAfter(built.blocks, 'text', rankBars('Top technologies', tech.map((x) => ({ label: x.name, value: x.projects })), 'projects')) };
   }
   m = /\b(?:who (?:sponsored|sponsors|were the sponsors of|are the sponsors of)|sponsors (?:of|for|at))\s+(.+?)\s*[?.!]*$/i.exec(t);
   if (m) {
@@ -694,7 +741,8 @@ async function hackFast(text: string, g: Graph, step: (s: { tool: string; label:
     if (!ev || !d || !d.sponsors.length) return null;
     step({ tool: 'hackathon_sponsors', label: `Looking up the sponsors of ${ev.name}`, nodes: [] });
     const tiers = new Map<string, string[]>(); for (const s of d.sponsors) (tiers.get(s.tier ?? 'Sponsors') ?? tiers.set(s.tier ?? 'Sponsors', []).get(s.tier ?? 'Sponsors')!).push(s.name);
-    return withList(`${ev.name} had ${d.sponsors.length} sponsors.`, listBlock(`Sponsors of ${ev.name}`, [...tiers].map(([k, v]) => ({ title: k, subtitle: v.slice(0, 10).join(', ') + (v.length > 10 ? ` and ${v.length - 10} more` : '') }))), [`Who won ${ev.name}?`]);
+    const sp = withList(`${ev.name} had ${d.sponsors.length} sponsors.`, listBlock(`Sponsors of ${ev.name}`, [...tiers].map(([k, v]) => ({ title: k, subtitle: v.slice(0, 10).join(', ') + (v.length > 10 ? ` and ${v.length - 10} more` : '') }))), [`Who won ${ev.name}?`]);
+    return { ...sp, blocks: insertAfter(sp.blocks, 'text', rankBars('Sponsors by tier', [...tiers].map(([k, v]) => ({ label: k, value: v.length })), 'sponsors')) };
   }
   m = /\bwhich hackathons (?:has|did|have)\s+(.+?)\s+(?:been to|attended|gone to|done|joined|competed in|entered)\s*[?.!]*$/i.exec(t);
   if (m) {

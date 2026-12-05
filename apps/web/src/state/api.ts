@@ -184,6 +184,7 @@ export function chatStream(sessionId: string, text: string, chips: NodeRef[], h:
           else if (line.startsWith('data:')) data += line.slice(5).trim();
         }
         if (event === 'step' && data) h.step(JSON.parse(data) as Step);
+        else if (event === 'lead' && data) h.lead?.(JSON.parse(data) as { text: string });
         else if (event === 'answer' && data) h.answer(JSON.parse(data) as ChatAnswer);
         else if (event === 'error') throw new Error(data || 'chat failed');
         else if (event === 'done') finish();
