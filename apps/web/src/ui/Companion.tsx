@@ -15,6 +15,7 @@ import { BuildProgress, Elapsed } from './Panels';
 import { useSwarm } from './swarm/data';
 import { AgentsPill, COLLAPSE_MS, SwarmView } from './swarm/Swarm';
 import { SwarmDock, SwarmStage } from './swarm/Stage';
+import { SheetHandle } from './Sheet';
 import { StreetPassPanel } from './StreetPass';
 import { turnLocationOn } from './location';
 import { buildBriefing, doorIds, fetchBriefing, type BriefDoor, type Briefing } from './briefing';
@@ -333,6 +334,7 @@ export function Companion() {
 
   return (
     <aside className={`companion reveal ${live ? '' : 'off'} ${answering ? 'answering' : ''}`} aria-label="Doors companion">
+      <SheetHandle />
       <header className="cp-hd">
         {answering ? (
           <button type="button" className="cp-back" onClick={back} aria-label="Back to your doors">

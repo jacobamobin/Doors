@@ -5,7 +5,9 @@ import { useRooms } from '@/state/store';
 import { isDemo, isFixture } from '@/state/api';
 import { startLoop } from '@/world/loop';
 import { installSprings } from './springs';
-import { EntryScreen, Candidates } from './EntryScreen';
+import { Candidates } from './EntryScreen';
+import { Landing } from './Landing';
+import { Launch } from './Launch';
 import { SourcesPanel } from './Panels';
 import { ConnectionCard } from './ConnectionCard';
 import { PersonPeek } from './PersonPeek';
@@ -109,7 +111,8 @@ export function Rooms() {
       </div>
       <Lightbox />
       <Candidates />
-      <EntryScreen />
+      <Landing />
+      <Launch />
       <DoorPass />
       <DoorIntro />
     </>
