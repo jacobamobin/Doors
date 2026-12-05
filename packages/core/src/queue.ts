@@ -85,8 +85,14 @@ export const dedupeKeyOf = (s: JobSpec) => `${s.kind}:${s.key}`;
 export type EnqueueOutcome = 'queued' | 'attached' | 'reused' | 'capped';
 
 /** `nested` is true for follow-ups handed on by deliver(): their parent stays open until they are queued, so they need no delivering marker of their own. */
+/** Sessions whose job budgets are already spent: later follow-ups are refused without a database round trip (counts only grow). */
+const spentByStore = new WeakMap<object, Map<string, { total?: boolean; deep?: boolean; hack?: boolean }>>();
+const spentOf = (store: object) => { let m = spentByStore.get(store); if (!m) spentByStore.set(store, (m = new Map())); return m; };
 export async function enqueue(store: JobStore, sessionId: string, spec: JobSpec, depth: number, now = Date.now(), nested = false): Promise<EnqueueOutcome> {
   if (depth > MAX_DEPTH) return 'capped';
+  const spent = spentOf(store);
+  const sp = spent.get(sessionId);
+  if (sp && (sp.total || (spec.kind === 'devpost_hackathon' ? sp.hack : depth >= 2 && sp.deep))) return 'capped';
   const dk = dedupeKeyOf(spec);
   const look = store.lookup ? await store.lookup(dk, sessionId) : null;
   let job = look ? look.job : await store.find(dk);
@@ -94,9 +100,10 @@ export async function enqueue(store: JobStore, sessionId: string, spec: JobSpec,
   if (job && (look ? look.inSession : await sessionsHas(store, job.id, sessionId))) {
     return job.status === 'done' || job.status === 'dead' ? 'reused' : 'attached';
   }
-  if ((look ? look.total : await store.countForSession(sessionId)) >= MAX_JOBS_PER_SESSION) return 'capped';
-  if (spec.kind === 'devpost_hackathon') { if (look?.hackathons != null && look.hackathons >= MAX_HACKATHON_JOBS_PER_SESSION) return 'capped'; }
-  else if (depth >= 2 && (look ? look.deep : await store.countAtDepth(sessionId, 2)) >= MAX_DEEP_JOBS_PER_SESSION) return 'capped';
+  const mark = (k: 'total' | 'deep' | 'hack') => { if (spent.size > 500) spent.clear(); spent.set(sessionId, { ...spent.get(sessionId), [k]: true }); return 'capped' as const; };
+  if ((look ? look.total : await store.countForSession(sessionId)) >= MAX_JOBS_PER_SESSION) return mark('total');
+  if (spec.kind === 'devpost_hackathon') { if (look?.hackathons != null && look.hackathons >= MAX_HACKATHON_JOBS_PER_SESSION) return mark('hack'); }
+  else if (depth >= 2 && (look ? look.deep : await store.countAtDepth(sessionId, 2)) >= MAX_DEEP_JOBS_PER_SESSION) return mark('deep');
 
   if (job?.status === 'dead' && now - (job.finishedAt ?? 0) < DEAD_RETRY_MS) return 'reused';
   let fresh = false;
@@ -136,10 +143,6 @@ function eventOf(job: JobRow, result: JobResult): SessionEvent | null {
   return { agent: job.kind, status: 'done', message: singularCounts(result.summary ?? `${job.kind} finished: ${result.nodes.length} found`), url: result.url ?? null };
 }
 
-/** Deep deliveries still running in the background (tests await them). */
-const backgroundDeliveries = new Set<Promise<void>>();
-export const settleDeliveries = async () => { while (backgroundDeliveries.size) await Promise.all([...backgroundDeliveries]); };
-
 async function deliver(store: JobStore, sessionId: string, job: JobRow, result: JobResult, depth: number, cached: boolean, written = false) {
   if (!written) await store.addItems(sessionId, result.nodes);
   if (depth === 0 && (job.kind === 'luma_event' || job.kind === 'devpost_hackathon') && store.userAddedEvents)
@@ -148,22 +151,7 @@ async function deliver(store: JobStore, sessionId: string, job: JobRow, result: 
   if (ev && !written) await store.addEvent(sessionId, ev);
   // Cached jobs deliver their follow-ups right here, so run them side by side (the db limiter bounds the load).
   // A hackathon found on a deep project page is still worth reading (its organisers and judges), so it stays at the last depth.
-  const kids = result.next.map((n) => ({ n, d: n.kind === 'devpost_hackathon' ? Math.min(MAX_DEPTH, depth + (n.depthStep ?? 1)) : depth + (n.depthStep ?? 1) }));
-  if (!cached) { await Promise.all(kids.map((k) => enqueue(store, sessionId, k.n, k.d, undefined, true))); return; }
-  // Depth 2 and below deliver one after another, so a deep cached chain never floods the shared database slots.
-  if (depth >= 2) { for (const k of kids) await enqueue(store, sessionId, k.n, k.d, undefined, true); return; }
-  // A cached chain can be hundreds of rows deep. Only depth 0-1 gates "ready", so the parent is released once those are in; the deeper
-  // follow-ups carry their own delivering marker and keep arriving in the background ("settled" still waits for them).
-  // Hackathon pages (organisers, judges: the doors) always arrive in the foreground.
-  const front = (k: { n: JobSpec; d: number }) => k.d <= 1 || k.n.kind === 'devpost_hackathon';
-  await Promise.all(kids.filter(front).map((k) => enqueue(store, sessionId, k.n, k.d, undefined, true)));
-  const deep = kids.filter((k) => !front(k));
-  if (deep.length) {
-    // At most two deep chains per delivery run at a time.
-    const lane = async (list: typeof deep) => { for (const k of list) await enqueue(store, sessionId, k.n, k.d, undefined, false); };
-    const p = Promise.all([lane(deep.filter((_, i) => i % 2 === 0)), lane(deep.filter((_, i) => i % 2 === 1))]).then(() => undefined).catch((e) => console.error('deep delivery failed', sessionId, String(e).slice(0, 120))).finally(() => backgroundDeliveries.delete(p));
-    backgroundDeliveries.add(p);
-  }
+  await Promise.all(result.next.map((n) => enqueue(store, sessionId, n, n.kind === 'devpost_hackathon' ? Math.min(MAX_DEPTH, depth + (n.depthStep ?? 1)) : depth + (n.depthStep ?? 1), undefined, true)));
 }
 
 export async function complete(store: JobStore, jobId: string, result: JobResult): Promise<void> {

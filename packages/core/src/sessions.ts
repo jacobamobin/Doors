@@ -59,21 +59,34 @@ export async function pickCandidate(sessionId: string, candidateId: string): Pro
     await markPresence(sessionId, person.id, s.lat, s.lng, !!s.test);
     if (cand.devpost) await enqueue(jobs, sessionId, { kind: 'devpost_profile', key: cand.devpost.toLowerCase(), payload: { username: cand.devpost } }, 0);
     if (cand.github) await enqueue(jobs, sessionId, { kind: 'github_profile', key: cand.github.toLowerCase(), payload: { login: cand.github } }, 0);
-    // Building (and so ready) never waits on the remembered events: they are depth 3 and arrive in the background.
+    // Events the owner is registered for that have not ended (HackAI) are part of ready; finished ones arrive in the background after it.
+    await enqueueRemembered(sessionId, person.id, 'front');
     await db`update sessions set status = 'building' where id = ${sessionId}`;
-    await enqueueRemembered(sessionId, person.id);
+    await enqueueRemembered(sessionId, person.id, 'late');
   })().catch(async (e) => { console.error('pick follow-up failed (presence or first jobs)', sessionId, String(e)); await sql()`update sessions set status = 'building' where id = ${sessionId}`; });
   return { personId: person.id };
 }
 
-/** Events this person is registered for on Luma (their own data, added with scripts/attended.mts) are read again in every new session, so their hosts come in. */
-export async function enqueueRemembered(sessionId: string, personId: string): Promise<number> {
-  const rows = await sql()`select ev.url from edges ed join events ev on ev.id = ed.dst_id
+/**
+ * Events this person is registered for on Luma (their own data, added with scripts/attended.mts) are read again in every new session, so their hosts come in.
+ * `front`: the ones that have not ended (HackAI when it is on now, next week's meetup) are depth 0 and part of ready, whether or not location is on.
+ * `late`: finished ones are depth 3, read after the Devpost chain and never counted by ready.
+ */
+export async function enqueueRemembered(sessionId: string, personId: string, phase: 'front' | 'late' | 'all' = 'all'): Promise<number> {
+  const rows = await sql()`select ev.url, ev.kind, ev.starts_at, ev.ends_at from edges ed join events ev on ev.id = ed.dst_id
     where ed.src_id = ${personId} and ed.kind = 'attended' and ed.evidence like ${LUMA_GOING + '%'} and not ed.hidden and ev.merged_into is null`;
-  const jobs = rows.map((r) => classifyEventUrl(r.url as string)).filter((x): x is NonNullable<typeof x> => x !== null);
-  // Depth 3: read after the Devpost chain (claim order is by depth) and never counted by ready.
-  await Promise.all(jobs.map((spec) => enqueue(store(), sessionId, spec, 3)));
-  return jobs.length;
+  const now = Date.now();
+  const live = (r: { starts_at: Date | null; ends_at: Date | null; kind: string }) => !!r.starts_at && (r.ends_at ? +r.ends_at : +r.starts_at + (r.kind === 'hackathon' ? 48 : 4) * 3600_000) >= now;
+  let n = 0;
+  for (const r of rows) {
+    const spec = classifyEventUrl(r.url as string); if (!spec) continue;
+    const front = live(r as never);
+    if (phase === 'front' && !front) continue;
+    if (phase === 'late' && front) continue;
+    n++;
+    await enqueue(store(), sessionId, spec, front ? 0 : 3);
+  }
+  return n;
 }
 
 const HERE_RADIUS_M = 300;
@@ -190,7 +203,7 @@ export async function startSessionForDevpost(name: string, devpost: string, test
   await db`update sessions set person_id = ${person.id}, status = 'building' where id = ${sessionId}`;
   await db`insert into session_items (session_id, kind, node_id) values (${sessionId}, 'person', ${person.id}) on conflict do nothing`;
   await enqueue(store(), sessionId, { kind: 'devpost_profile', key: devpost.toLowerCase(), payload: { username: devpost } }, 0);
-  await enqueueRemembered(sessionId, person.id);
+  await enqueueRemembered(sessionId, person.id, 'all');
   return sessionId;
 }
 

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from 'vitest';
-import { MemoryJobStore, complete, enqueue, fail, runOne, settleDeliveries, type JobSpec } from './queue';
+import { MemoryJobStore, complete, enqueue, fail, runOne, type JobSpec } from './queue';
 
 const spec: JobSpec = { kind: 'devpost_hackathon', key: 'hackai-toronto', payload: { subdomain: 'hackai-toronto' } };
 const other: JobSpec = { kind: 'devpost_profile', key: 'someone', payload: { username: 'someone' } };
@@ -34,7 +34,6 @@ describe('queue', () => {
     await enqueue(s, 'A', spec, 0);
     await complete(s, s.jobs[0].id, { nodes: [], next: [other] });
     expect(await enqueue(s, 'C', spec, 1)).toBe('reused');
-    await settleDeliveries();
     expect(s.jobs.map((j) => j.kind)).toEqual(['devpost_hackathon', 'devpost_profile']);
     expect(s.links.find((l) => l.sessionId === 'C' && l.jobId === s.jobs[1].id)!.depth).toBe(2);
   });

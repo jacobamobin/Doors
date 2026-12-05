@@ -4,6 +4,7 @@ import { buildDoorResponse, bestSource, inGraph, type Answer, type Block, type S
 import { sql } from './sql';
 import { loadGraph, projectsOf, HERE_NOW } from './db';
 import { eventDetails, hackathonsOfPerson, techUsers, topJudges } from './hackq';
+import { routeOf, CONNECT_RE, DOOR_RE, TEAM_RE, COMING_UP_RE, BUILT_MOST_RE } from './route';
 import { parseCityQuestion, torontoDate, torontoDateTime } from './cityq';
 import { findEventsByWords, listAttendees, listCityEvents, listPosts } from './citydb';
 import { draftMessage, draftFacts, momentsBetween, pickChannel, type Channel, type Draft } from './draft';
@@ -113,6 +114,47 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
     emit('answer', answer); emit('done', {}); return;
   }
 
+  // "Who have I built the most with?": teammate edges grouped by person, counted in code (no model, no invented figures).
+  if (BUILT_MOST_RE.test(text) && !TEAM_RE.test(text)) {
+    const by = new Map<string, { titles: Set<string>; url: string }>();
+    for (const e of g.edges) {
+      if (e.kind !== 'teammate' || e.src.kind !== 'person' || e.dst.kind !== 'person') continue;
+      const other = e.src.id === g.meId ? e.dst.id : e.dst.id === g.meId ? e.src.id : null;
+      if (!other || !(other in g.people)) continue;
+      const title = e.evidence.match(/"([^"]+)"/)?.[1] ?? e.evidence;
+      const cur = by.get(other) ?? { titles: new Set<string>(), url: e.sourceUrl };
+      cur.titles.add(title); by.set(other, cur);
+    }
+    const ranked = [...by].sort((x, y) => y[1].titles.size - x[1].titles.size || (g.people[x[0]]?.name ?? '').localeCompare(g.people[y[0]]?.name ?? '')).slice(0, 5);
+    if (ranked.length) {
+      step({ tool: 'shared_history', label: 'Counting the projects you built with each teammate', nodes: ranked.map(([id]) => ({ kind: 'person' as const, id })) });
+      const n = (t: Set<string>) => `${t.size} project${t.size === 1 ? '' : 's'}`;
+      const answer: Answer = {
+        blocks: [
+          { type: 'text', text: `You have built the most with ${ranked.slice(0, 3).map(([id, v]) => `${g.people[id].name} (${n(v.titles)})`).join(', ')}.` },
+          { type: 'people', title: 'Built the most with', people: ranked.map(([id, v]) => ({ personId: id, reason: `Built ${[...v.titles].slice(0, 4).map((t) => `"${t}"`).join(', ')} together`, sourceUrl: v.url })) },
+        ],
+        followUps: [`How do ${firstName(g.people[ranked[0][0]].name)} and I connect?`, 'Who should I meet next?'],
+      };
+      emit('answer', answer); emit('done', {}); return;
+    }
+  }
+
+  // "What's coming up?": what is on now or upcoming in the user's own graph first, then a few upcoming city hackathons.
+  if (COMING_UP_RE.test(text)) {
+    step({ tool: 'upcoming_events', label: 'Looking at what is on now and coming up', nodes: [] });
+    const now = Date.now();
+    const endOf = (e: { startsAt: string | null; endsAt: string | null; kind: string }) => e.endsAt ? Date.parse(e.endsAt) : Date.parse(e.startsAt ?? '') + (e.kind === 'hackathon' ? 48 : 4) * 3600_000;
+    const mine = Object.values(g.events).filter((e) => e.startsAt && endOf(e) >= now).sort((x, y) => Number(isOn(y)) - Number(isOn(x)) || Date.parse(x.startsAt!) - Date.parse(y.startsAt!)).slice(0, 8);
+    const mineIds = new Set(mine.map((e) => e.id));
+    const city = (await listCityEvents({ from: new Date(now).toISOString(), to: new Date(now + 120 * 86400_000).toISOString(), sessionId: a.sessionId }).catch(() => [])).filter((e) => e.hackathon && !e.mine && !mineIds.has(e.id)).slice(0, 5);
+    const lines = mine.map((e) => `${e.name}${isOn(e) ? ' (on now)' : ` (${(torontoDateTime(e.startsAt, e.endsAt) ?? '').replace(/, \d{4}/, '')})`}`);
+    const blocks: Block[] = [{ type: 'text', text: mine.length ? `In your world: ${lines.slice(0, 4).join('; ')}${mine.length > 4 ? ` and ${mine.length - 4} more` : ''}.` : city.length ? 'Nothing in your own world is coming up; here are upcoming Toronto hackathons.' : 'Nothing is coming up in your world or in the Toronto hackathon list.' }];
+    if (mine.length) blocks.push({ type: 'schedule', title: 'On now and coming up for you', items: mine.map((e) => ({ eventId: e.id, peopleIds: [] })) });
+    if (city.length) blocks.push({ type: 'cityEvents', title: 'Upcoming Toronto hackathons', events: city });
+    emit('answer', { blocks, followUps: ['What hackathons are coming up?', 'Who should I meet next?'] } satisfies Answer); emit('done', {}); return;
+  }
+
   // "What's on in Toronto this week?" / "What hackathons are coming up?": the city layer, no model.
   const cq = parseCityQuestion(text);
   if (cq) {
@@ -180,7 +222,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   }
 
   // "How do A and B connect?": the route between those two people, in a sentence the code writes.
-  const conn = /\bhow (?:do|are|does|did)\s+(.+?)\s+(?:and|&)\s+(.+?)\s+(?:connect|connected|related|know each other|linked)\b/i.exec(text);
+  const conn = CONNECT_RE.exec(text);
   if (conn) {
     const pa = findPersonLoose(g, conn[1]), pb = findPersonLoose(g, conn[2]);
     if (pa && pb && pa.id !== pb.id) {
@@ -194,7 +236,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   }
 
   // "Who can get me into / hired at / to X": resolve X from the graph and answer with a door block, no model round trips.
-  const doorQ = /\bwho (?:can|could|might) (?:get|help|introduce|connect|bring|put) me\b[^?]*?\b(?:into|in at|in to|hired (?:at|by)|a job at|an? (?:interview|intro(?:duction)?) (?:at|with|to)|to|at|in)\s+(.+?)\s*[?.!]*$/i.exec(text);
+  const doorQ = DOOR_RE.exec(text);
   if (doorQ || a.chips.length === 1 && /\b(who can|get me)\b/i.test(text)) {
     const phrase = (doorQ?.[1] ?? '').trim();
     const words = phrase.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !['the', 'a', 'an', 'next', 'year', 'this', 'there', 'here'].includes(w));
@@ -235,7 +277,9 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   ];
   // A fast model answers; Sonnet is the automatic fallback (and the whole chat's model once the fast one returns a bad step).
   const fallback = process.env.OPENROUTER_MODEL ?? 'anthropic/claude-sonnet-5.5';
-  let model = process.env.OPENROUTER_CHAT_MODEL ?? 'anthropic/claude-haiku-5.5';
+  // The demo questions that still need the model (team-up, introductions) stay on Sonnet; the rest may use the fast model.
+  const pinned = ['team_up', 'intro'].includes(routeOf(text)) || a.chips.length > 0;
+  let model = pinned ? fallback : (process.env.OPENROUTER_CHAT_MODEL ?? 'anthropic/claude-haiku-5.5');
   const sort = process.env.OPENROUTER_CHAT_SORT;
   const known = new Set(TOOLS.map((t) => (t as { function: { name: string } }).function.name));
   const badStep = (m: OpenAI.Chat.ChatCompletionMessage | undefined) => !m || (!m.tool_calls?.length && !(m.content ?? '').trim()) || !!m.tool_calls?.some((tc) => tc.type !== 'function' || !known.has(tc.function.name) || (() => { try { JSON.parse(tc.function.arguments || '{}'); return false; } catch { return true; } })());

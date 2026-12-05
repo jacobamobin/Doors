@@ -21,6 +21,8 @@ export function parseCityQuestion(text: string, now = new Date()): CityQuery | n
   const t = text.toLowerCase().replace(/[’']/g, "'");
   const hack = /\bhackathons?\b/.test(t) && /\b(coming up|upcoming|next|soon|this month|this week|this weekend|in toronto|nearby|on)\b/.test(t);
   const whatOn = /\b(what'?s|what is|what are|anything|any|show me|list)\b[^?]*\b(on|happening|going on|events?|meetups?)\b/.test(t) && /\b(toronto|tonight|today|tomorrow|this week|this weekend|next week|this month|in (?:january|february|march|april|may|june|july|august|september|october|november|december)|upcoming|coming up)\b/.test(t);
+  // Question forms about people or routes are never a list of events, even when they name a hackathon ("who should I team with at SOON Hackathon").
+  if (/\b(team|teammate|who|how|meet|intro|introduc|hire|hired|connect|built|build|get me|should i)\b/.test(t) && !/\bwho(?:'s| is| are)? (?:hosting|running)\b/.test(t)) return null;
   if (!hack && !whatOn) return null;
   const p = parts(now);
   const today = midnight(p.y, p.m, p.d);
