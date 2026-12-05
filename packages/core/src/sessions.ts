@@ -158,6 +158,12 @@ export async function stats() {
 }
 
 export async function sessionStatus(sessionId: string) {
+  const [r, totals] = await Promise.all([sessionReadiness(sessionId), sessionTotals(sessionId)]);
+  return { ...r, ...totals };
+}
+
+/** The session's job counts and whether it is ready (depth 0-1 in) and settled (all drained): the one definition used by status, swarm and briefing. */
+export async function sessionReadiness(sessionId: string) {
   const s = await getSession(sessionId);
   const [o] = await sql()`select
     (select count(*) from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and j.status = 'pending')::int as pending,
@@ -178,7 +184,7 @@ export async function sessionStatus(sessionId: string) {
   const started = base && (o.quiet_s as number) > 0.6;
   const readyQuiet = base && (o.quiet_shallow_s as number) > 0.6;
   return { status: (s?.status as string) ?? 'unknown', pending: o.pending as number, running: o.running as number, done: o.done as number, dead: o.dead as number,
-    ready: readyQuiet && o.open_shallow === 0, settled: started && o.open_all === 0, ...(await sessionTotals(sessionId)) };
+    ready: readyQuiet && o.open_shallow === 0, settled: started && o.open_all === 0 };
 }
 
 export async function agentEventsAfter(sessionId: string, after: number): Promise<AgentEvent[]> {
@@ -198,7 +204,7 @@ export async function sessionTotals(sessionId: string) {
        select url as u from agent_events where session_id = ${sessionId} and url is not null
        union select j.result->>'url' from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${sessionId} and j.status = 'done' and j.result->>'url' is not null) x) as pages,
     (select count(distinct substring(url from '^https?://([^/]+)'))::int from agent_events where session_id = ${sessionId} and url is not null) as hosts,
-    (select count(*)::int from agent_events where session_id = ${sessionId} and agent in ('resolve', 'place')) as searches,
+    (select count(*)::int from agent_events where session_id = ${sessionId} and status = 'running' and agent in ('resolve', 'place', 'resolve_candidates', 'place_research')) as searches,
     (select count(distinct p.id)::int from session_items i join people p on p.id = i.node_id
        where i.session_id = ${sessionId} and i.kind = 'person' and not p.hidden and p.confidence >= 0.6 and p.id is distinct from (select person_id from sessions where id = ${sessionId})) as people,
     (select count(distinct coalesce(e.merged_into, e.id))::int from session_items i join events e on e.id = i.node_id where i.session_id = ${sessionId} and i.kind = 'event') as events,

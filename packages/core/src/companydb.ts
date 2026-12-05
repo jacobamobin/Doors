@@ -1,3 +1,4 @@
+import { dedupeFacts } from './facts';
 import { sql } from './sql';
 import { loadGraph, personOf } from './db';
 import { knowsWhy } from './graph';
@@ -86,6 +87,7 @@ export async function companyDoor(sessionId: string, companyId: string): Promise
     else if (viaOf.has(id)) { const v = viaOf.get(id)!; const vp = g.people[v.via]; if (vp) oneHop.push({ personId: id, via: v.via, person: p, viaPerson: vp, evidence: [{ text: `${vp.name} and ${p.name}: ${v.evidence}`, sourceUrl: v.url }, mine], score: 10 + 5 - ROLE_RANK[s.role] }); else outside.push({ personId: id, via: null, person: p, viaPerson: null, evidence: [mine], score: 5 - ROLE_RANK[s.role] }); }
     else outside.push({ personId: id, via: null, person: p, viaPerson: null, evidence: [mine], score: 5 - ROLE_RANK[s.role] });
   }
+  for (const r of [...known, ...oneHop, ...outside]) r.evidence = dedupeFacts(r.evidence);
   const by = (a: DoorRowOut, b: DoorRowOut) => b.score - a.score || a.person.name.localeCompare(b.person.name);
   return { target: { kind: 'company', id: co.id }, known: known.sort(by), oneHop: oneHop.sort(by), outside: outside.sort(by).slice(0, 25), researching: false };
 }

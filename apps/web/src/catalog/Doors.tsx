@@ -8,7 +8,7 @@ import { world } from '@/world/instance';
 import './companion.css';
 
 type D = Extract<Block, { type: 'doors' }>['doors'][number];
-const TIER: Record<D['tier'], string> = { known: 'You know them', oneHop: 'One hop', outside: 'Outside' };
+const TIER: Record<D['tier'], string> = { known: 'You know them', oneHop: 'One hop', outside: 'Outside', met: 'You met' };
 const onMap = (r: D['ref']): r is NodeRef => r.kind === 'person' || r.kind === 'event' || r.kind === 'place';
 
 const ICON: Record<D['kind'], ReactNode> = {

@@ -88,10 +88,12 @@ function Screen({ d, to, pending, deadline, live }: { d: Draft; to: Person; pend
   );
 }
 
-export function MessagePreview({ toId, aboutId, target, mode, initial }: { toId: string; aboutId: string | null; target: NodeRef; mode: 'in' | 'hired' | 'hi'; initial?: Draft }) {
+export function MessagePreview({ toId, aboutId, target, mode, initial, person }: { toId: string; aboutId: string | null; target: NodeRef; mode: 'in' | 'hired' | 'hi'; initial?: Draft; person?: Person }) {
   const g = useRooms((s) => s.graph);
   const sessionId = useRooms((s) => s.sessionId);
-  const to = g?.people[toId];
+  // someone at a company who is not on the map yet (an outside row) is passed in by the door
+  const inGraph = !!g?.people[toId];
+  const to = g?.people[toId] ?? person;
   const [channel, setChannel] = useState<Channel>(() => initial?.channel ?? (to ? pickChannel(to, mode) : 'imessage'));
   const [copied, setCopied] = useState<string | null>(null);
   // drafts written by the server, per channel; `initial` came with the answer
@@ -115,7 +117,7 @@ export function MessagePreview({ toId, aboutId, target, mode, initial }: { toId:
     return () => { live = false; stop(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [channel, useServer]);
-  const local = useMemo(() => (g && to ? draftLocal({ g, to: toId, about: aboutId, targetName: nodeName(g, target), mode, channel }) : null), [g, to, toId, aboutId, target, mode, channel]);
+  const local = useMemo<Draft | null>(() => (g && inGraph ? draftLocal({ g, to: toId, about: aboutId, targetName: nodeName(g, target), mode, channel }) : g && to ? { channel, subject: null, body: '', blurb: '' } : null), [g, to, inGraph, toId, aboutId, target, mode, channel]);
   const streaming = got === 'loading' ? part[channel] : undefined;
   const pending = got === 'loading' && !streaming;
   const d = got && typeof got === 'object' ? got : streaming ?? local;
@@ -127,7 +129,7 @@ export function MessagePreview({ toId, aboutId, target, mode, initial }: { toId:
     if (tm.current) clearTimeout(tm.current);
     tm.current = setTimeout(() => setCopied(null), 1600);
   };
-  const intro = introUrl(g, toId, aboutId, target, d.blurb);
+  const intro = aboutId && inGraph ? introUrl(g, toId, aboutId, target, d.blurb) : '';
   return (
     <div className="msg">
       <div className="mhd">

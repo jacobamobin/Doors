@@ -2,6 +2,7 @@
 // that had already finished before this session started is marked 'cached' (its results were served
 // from storage, which is why a known name builds in seconds); nothing here is simulated.
 import { sql } from './sql';
+import { sessionReadiness } from './sessions';
 
 export type SwarmStatus = 'queued' | 'running' | 'done' | 'failed' | 'cached';
 export interface SwarmAgent {
@@ -21,6 +22,8 @@ export interface SwarmAgent {
 export interface Swarm {
   agents: SwarmAgent[];
   totals: { agents: number; running: number; queued: number; done: number; cached: number; failed: number; people: number; events: number; projects: number; sources: number };
+  /** Same definitions as GET /status: ready = the person is picked and depth 0-1 jobs are done; settled = nothing left to run or deliver. */
+  ready: boolean;
   settled: boolean;
 }
 
@@ -57,13 +60,14 @@ const LIVE = new Map<string, { at: number; p: Promise<Swarm> }>();
 export function sessionSwarm(sessionId: string): Promise<Swarm> {
   const hit = LIVE.get(sessionId);
   if (hit && Date.now() - hit.at < 300) return hit.p;
-  const p = loadSwarm(sessionId).then((s) => { if (s.settled) LIVE.set(sessionId, { at: Date.now() + 29_700, p }); return s; }, (e) => { LIVE.delete(sessionId); throw e; });
+  const p = loadSwarm(sessionId).then((s) => { if (s.settled) LIVE.set(sessionId, { at: Date.now() + 4_700, p }); return s; }, (e) => { LIVE.delete(sessionId); throw e; });
   LIVE.set(sessionId, { at: Date.now(), p });
   if (LIVE.size > 500) LIVE.delete(LIVE.keys().next().value!);
   return p;
 }
 
 async function loadSwarm(sessionId: string): Promise<Swarm> {
+  const state = sessionReadiness(sessionId);
   const rows = await sql()<{ id: string; kind: string; status: string; depth: number; delivering: boolean; dedupe_key: string; payload: Record<string, unknown>; locked_at: Date | null; finished_at: Date | null; created_at: Date; session_at: Date }[]>`
     select j.id, j.kind, j.status, sj.depth, sj.delivering, j.dedupe_key, j.payload, j.locked_at, j.finished_at, j.created_at, s.created_at as session_at
     from session_jobs sj join jobs j on j.id = sj.job_id join sessions s on s.id = sj.session_id
@@ -79,11 +83,12 @@ async function loadSwarm(sessionId: string): Promise<Swarm> {
     for (const g of got) FOUND.set(g.id, { url: g.url, people: g.people ?? [], events: g.events ?? [], next: g.next ?? [] });
     while (FOUND.size > 50_000) FOUND.delete(FOUND.keys().next().value!);
   }
-  return swarmOf(rows.map((r) => { const f = FOUND.get(r.id); return { ...r, url: f?.url ?? null, people: f?.people ?? null, events: f?.events ?? null, next: f?.next ?? null }; }));
+  const st = await state;
+  return swarmOf(rows.map((r) => { const f = FOUND.get(r.id); return { ...r, url: f?.url ?? null, people: f?.people ?? null, events: f?.events ?? null, next: f?.next ?? null }; }), st);
 }
 
 /** Builds the swarm from job rows (pure, for tests). */
-export function swarmOf(rows: { id: string; kind: string; status: string; depth: number; delivering?: boolean; dedupe_key: string; payload: Record<string, unknown>; locked_at: Date | string | null; finished_at: Date | string | null; created_at: Date | string; session_at: Date | string; url: string | null; people: string[] | null; events: string[] | null; next: string[] | null }[]): Swarm {
+export function swarmOf(rows: { id: string; kind: string; status: string; depth: number; delivering?: boolean; dedupe_key: string; payload: Record<string, unknown>; locked_at: Date | string | null; finished_at: Date | string | null; created_at: Date | string; session_at: Date | string; url: string | null; people: string[] | null; events: string[] | null; next: string[] | null }[], state?: { ready: boolean; settled: boolean }): Swarm {
   const t = (d: Date | string | null) => (d == null ? null : new Date(d).getTime());
   // A parent is the job whose result linked this one, and only when it sits a level above it.
   const depthOf = new Map(rows.map((r) => [r.dedupe_key, r.depth]));
@@ -113,7 +118,9 @@ export function swarmOf(rows: { id: string; kind: string; status: string; depth:
   return {
     agents,
     totals: { agents: agents.length, running: n('running'), queued: n('queued'), done: n('done'), cached: n('cached'), failed: n('failed'), people: people.size, events: events.size, projects, sources: sources.size },
-    settled: agents.length > 0 && open === 0,
+    // The session's own readiness when known (a fresh session's lone finished name lookup is not "settled").
+    ready: state ? state.ready : agents.length > 0 && open === 0,
+    settled: state ? state.settled && open === 0 : agents.length > 0 && open === 0,
   };
 }
 

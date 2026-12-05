@@ -4,13 +4,17 @@ import { bad, checkSession } from '../../../_guard';
 export const dynamic = 'force-dynamic';
 
 /**
- * GET /api/sessions/:id/briefing -> { lead, doors: Door[], blocks: Block[], chips: {label, ask}[], stats: string|null }
- * What the companion says unprompted once the map is built: the doors this person can open now, found
- * in code from their graph (no model), ranked by reachability then timeliness, 0-6 doors, never padded.
+ * GET /api/sessions/:id/briefing (always HTTP 200 for a known session)
+ *   not ready yet -> { ready: false, settled: false }   keep showing "Finding your doors"; ask again when the
+ *                    session stream's status says ready (and again when it says settled)
+ *   ready         -> { ready: true, settled, lead, doors: Door[], blocks: Block[], chips: {label, ask}[], stats: string|null }
+ * The doors this person can open now, found in code from their graph (no model), ranked by reachability then
+ * timeliness, 0-6 doors, never padded.
  * Door = { id, title, kind: 'event'|'person'|'company'|'niche'|'pass', why, via?: {personId, name},
- *          tier: 'known'|'oneHop'|'outside', ask, action, ref: {kind, id}, when?: string|null, sample?: boolean, slot }
- * `ask` is the question that opens the door (send it to /api/chat); `action` is its button label.
- * Cached per session for a minute; the chat's "Next door" chips read the same copy.
+ *          tier: 'known'|'oneHop'|'outside'|'met', ask, action, ref: {kind, id}, when?: string|null, sample?: boolean, slot }
+ * tier 'met' is a StreetPass pass (label "You met"). `ask` is the question that opens the door (send it to /api/chat).
+ * `stats` is written from the same totals as GET /swarm. Recomputed whenever the swarm moves (an agent finishes,
+ * the swarm settles); never computed before ready. The chat's "Next door" chips read the latest copy.
  */
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
