@@ -1,0 +1,18 @@
+import { describe, expect, test } from 'vitest';
+import { routeOf } from './route';
+
+describe('routing of the demo questions', () => {
+  test.each([
+    ['Who should I team with at HackAI Toronto @ StanHQ?', 'team_up'],
+    ['Who should I team with at SOON Hackathon Fall 2026?', 'team_up'],
+    ['Who can I team up with at Hack the Valley X?', 'team_up'],
+    ['Who can get me into Hack the Valley X?', 'door'],
+    ['Who have I built the most with?', 'built_most'],
+    ['How do I get introduced to David Vu?', 'intro'],
+    ['Who can get me hired at Stan?', 'door'],
+    ["What's coming up?", 'coming_up'],
+    ['How do Ethan and Aathithya connect?', 'connect'],
+    ['What hackathons are coming up?', 'city'],
+    ["What's on in Toronto this week?", 'city'],
+  ])('%s -> %s', (q, route) => { expect(routeOf(q)).toBe(route); });
+});
