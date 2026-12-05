@@ -29,3 +29,4 @@ export * from './hackq';
 export * from './social';
 export * from './socialdb';
 export * from './chatsocial';
+export * from './profiles';

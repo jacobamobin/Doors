@@ -12,6 +12,7 @@
     "enqueue": "apps/worker/node_modules/.bin/tsx --env-file=.env scripts/enqueue.mts"
   },
   "devDependencies": {
-    "postgres": "^3.4.5"
+    "postgres": "^3.4.5",
+    "sharp": "0.35.6"
   }
 }

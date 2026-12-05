@@ -25,7 +25,7 @@ export interface EventPost {
   /** Accounts in the post (author first, then collaborators, tagged and @mentioned accounts); `personId` only when the handle is linked to a person by evidence. */
   mentions: { handle: string; personId: string | null; name: string | null }[];
   hashtags: string[];
-  /** The platform's own thumbnail URL (never downloaded or stored by us). */
+  /** Our small stored preview of the post (`/api/posts/:id/thumb`), or null when there is none. */
   thumbUrl: string | null;
   likeCount: number | null;
   /** Set on a person's posts (GET /api/people/:id/posts), which span events. */

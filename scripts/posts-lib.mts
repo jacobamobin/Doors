@@ -38,14 +38,14 @@ export const qwen = new Semaphore(6);
 
 // ---------------------------------------------------------------- Firecrawl: counted against a hard cap, every search cached
 
-export const FIRECRAWL_CAP = Number(process.env.SOCIAL_FIRECRAWL_CAP ?? 15000);
+export const FIRECRAWL_CAP = Number(process.env.SOCIAL_FIRECRAWL_CAP ?? 30000);
 export async function creditsUsed(): Promise<number> {
   const [r] = await db`select coalesce(sum(credits), 0)::int as n from firecrawl_ledger`;
   return r.n as number;
 }
 export class BudgetSpent extends Error {}
-/** Shares of the cap agreed with the coordinator: ~8,000 for Instagram post scrapes, ~6,000 for search, the rest in reserve. */
-export const SEARCH_CAP = Number(process.env.SOCIAL_SEARCH_CAP ?? 6000);
+/** Shares of the cap agreed with the coordinator: 30,000 in all: ~12,000 for Instagram post scrapes, ~8,000 for search, ~6,000 for LinkedIn profiles, the rest in reserve. */
+export const SEARCH_CAP = Number(process.env.SOCIAL_SEARCH_CAP ?? 8000);
 async function spend(kind: string, ref: string, credits: number) {
   await db`insert into firecrawl_ledger (kind, ref, credits) values (${kind}, ${ref.slice(0, 300)}, ${credits})`;
 }
@@ -55,26 +55,28 @@ async function reserve(n: number) {
 
 export interface Hit { url: string; title: string; snippet: string }
 /** Firecrawl search, cached forever per query (the same query is never paid for twice). */
-export async function search(query: string, limit = 10): Promise<{ hits: Hit[]; cached: boolean }> {
-  const [c] = await db`select results from search_cache where query = ${query}`;
+export async function search(query: string, limit = 10, o: { tbs?: string; bucket?: string } = {}): Promise<{ hits: Hit[]; cached: boolean }> {
+  // A time-limited search (tbs, e.g. qdr:d for the past day) is cached per bucket, so a live refresh re-asks once per bucket.
+  const key = o.tbs || o.bucket ? `${query} |${o.tbs ?? ''}|${o.bucket ?? ''}` : query;
+  const [c] = await db`select results from search_cache where query = ${key}`;
   if (c) return { hits: c.results as Hit[], cached: true };
   const [u] = await db`select coalesce(sum(credits), 0)::int as n from firecrawl_ledger where kind = 'search'`;
   if ((u.n as number) + 2 > SEARCH_CAP) throw new BudgetSpent(`search share of ${SEARCH_CAP} credits reached`);
   await reserve(2);
   const res = await fetch('https://api.firecrawl.dev/v2/search', {
     method: 'POST', headers: { authorization: `Bearer ${process.env.FIRECRAWL_API_KEY}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ query, limit }), signal: AbortSignal.timeout(60_000),
+    body: JSON.stringify({ query, limit, ...(o.tbs ? { tbs: o.tbs } : {}) }), signal: AbortSignal.timeout(60_000),
   });
   if (!res.ok) throw new Error(`Firecrawl search HTTP ${res.status}`);
   const j = (await res.json()) as { creditsUsed?: number; data?: { web?: { url: string; title?: string; description?: string }[] } };
-  await spend('search', query, j.creditsUsed ?? 2);
+  await spend('search', key, j.creditsUsed ?? 2);
   const hits = (j.data?.web ?? []).map((r) => ({ url: r.url, title: r.title ?? '', snippet: r.description ?? '' }));
-  await db`insert into search_cache (query, results) values (${query}, ${db.json(hits as never)}) on conflict (query) do update set results = excluded.results, fetched_at = now()`;
+  await db`insert into search_cache (query, results) values (${key}, ${db.json(hits as never)}) on conflict (query) do update set results = excluded.results, fetched_at = now()`;
   return { hits, cached: false };
 }
 
 /** Instagram enrichment through the hosted scraper costs 10 credits a post, so it has its own share of the cap. */
-export const IG_SCRAPE_CAP = Number(process.env.SOCIAL_IG_SCRAPE_CAP ?? 8000);
+export const IG_SCRAPE_CAP = Number(process.env.SOCIAL_IG_SCRAPE_CAP ?? 12000);
 export async function igScrapeCredits(): Promise<number> {
   const [r] = await db`select coalesce(sum(credits), 0)::int as n from firecrawl_ledger where kind = 'scrape'`;
   return r.n as number;
@@ -253,13 +255,18 @@ let index: Index | null = null;
 export async function handleIndex(): Promise<Index> {
   if (index) return index;
   const people = await db<{ id: string; name: string; devpost: string | null; github: string | null; instagram: string | null; x: string | null }[]>`
-    select id, name, devpost, github, instagram, x from people where not hidden and (devpost is not null or github is not null or instagram is not null or x is not null)`;
-  const pages = await db<{ person_id: string; url: string; plat: string; h: string }[]>`
+    select id, name, devpost, github, instagram, x from people where not hidden and (devpost is not null or github is not null or instagram is not null or x is not null or linkedin is not null)`;
+  const pages: { person_id: string; url: string; plat: string; h: string }[] = await db<{ person_id: string; url: string; plat: string; h: string }[]>`
     with pg as (
       select p.id as person_id, s.url, s.html from people p join sources s on s.url in ('https://devpost.com/' || p.devpost, 'https://api.github.com/users/' || p.github, p.site)
       where not p.hidden and (p.devpost is not null or p.github is not null or p.site is not null))
     select person_id, url, m[1] as plat, m[2] as h from pg, regexp_matches(pg.html, '(instagram\\.com/|(?:twitter|x)\\.com/|tiktok\\.com/@|linkedin\\.com/in/|youtube\\.com/@|"twitter_username":\\s*")([A-Za-z0-9._-]{2,60})', 'g') m`;
   const linked = new Map<string, { platform: SocialPlatform; handle: string; source: string }[]>();
+  // Links people list on their own Devpost / GitHub pages (scripts/profiles-harvest.mts).
+  const pl = await db<{ person_id: string; platform: string; handle: string; source: string }[]>`
+    select l.person_id, l.platform, l.handle, l.source from person_links l join people p on p.id = l.person_id
+    where not p.hidden and l.handle is not null and l.platform in ('instagram', 'x', 'tiktok', 'linkedin', 'youtube')`;
+  for (const r of pl) pages.push({ person_id: r.person_id, url: `https://${r.source}`, plat: `${r.platform === 'x' ? 'x.com/' : r.platform === 'linkedin' ? 'linkedin.com/in/' : r.platform === 'tiktok' ? 'tiktok.com/@' : r.platform === 'youtube' ? 'youtube.com/@' : 'instagram.com/'}`, h: r.handle });
   const owners = new Map<string, Set<string>>();
   for (const r of pages) {
     const hits = handlesInPage(r.plat.startsWith('"twitter') ? `"twitter_username":"${r.h}"` : `https://${r.plat}${r.h}`);
