@@ -48,6 +48,7 @@ export async function draftMessage(a: DraftArgs, model: ModelCall = defaultModel
     'State only what the evidence and sharedMoments say. Being at the same event is not building something together; never claim shared work, plans or feelings (for example "still thinking about building X") that are not in sharedMoments.',
     ({ imessage: 'Channel is iMessage: at most 160 characters, lowercase and casual like a text to a friend, no greeting line.', instagram: 'Channel is an Instagram DM: at most 200 characters, friendly and light, one emoji at most.', x: 'Channel is an X DM: at most 200 characters, brisk and direct, no hashtags.', gmail: '' } as Record<string, string>)[a.channel],
     chat ? 'No subject line. Keep it genuinely short.' : 'Include a short subject line and a sign-off with the sender first name; 4-6 short lines.',
+    'Never use gendered pronouns (he, she, him, her): use first names or "they". Never say the recipient has agreed or is passing the intro along; this is a request.',
     'Also write "blurb": two sentences the recipient can forward to the person being introduced.',
     'Reply as JSON: {"subject": string|null, "body": string, "blurb": string}. This is a draft; never claim it was sent.',
   ].join(' ');

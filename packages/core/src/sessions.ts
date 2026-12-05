@@ -1,16 +1,22 @@
 import { sql } from './sql';
-import { upsertPerson, addEdge, HERE_NOW } from './db';
+import { upsertPerson, addEdge, HERE_NOW, forgetGraphs } from './db';
 import { emptyCandidate, normName, type Candidate } from './candidates';
 import { PgJobStore } from './queue.pg';
 import { enqueue, type EnqueueOutcome } from './queue';
-import { classifyEventUrl } from './luma';
+import { classifyEventUrl, classifyUserEventUrl } from './luma';
 import type { AgentEvent } from './types';
 
 const store = () => new PgJobStore();
 
+/** Display names: no control or bidi-override characters, collapsed whitespace, cut by code points (never inside an emoji). */
+export function cleanName(raw: string, max = 120): string {
+  const t = raw.replace(/[\u0000-\u001f\u007f-\u009f\u200b\u200c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, ' ').replace(/\s+/g, ' ').trim();
+  return [...t].slice(0, max).join('').trim();
+}
+
 export async function createSession(name: string, lat: number | null, lng: number | null): Promise<string> {
   const [s] = await sql()`insert into sessions (name_input, lat, lng, accepted_terms_at, status)
-    values (${name.trim()}, ${lat}, ${lng}, now(), 'candidates') returning id`;
+    values (${cleanName(name)}, ${lat}, ${lng}, now(), 'candidates') returning id`;
   const id = s.id as string;
   await enqueue(store(), id, { kind: 'resolve_candidates', key: normName(name), payload: { name: name.trim() } }, 0);
   return id;
@@ -52,7 +58,7 @@ export async function pickCandidate(sessionId: string, candidateId: string): Pro
     if (cand.devpost) await enqueue(jobs, sessionId, { kind: 'devpost_profile', key: cand.devpost.toLowerCase(), payload: { username: cand.devpost } }, 0);
     if (cand.github) await enqueue(jobs, sessionId, { kind: 'github_profile', key: cand.github.toLowerCase(), payload: { login: cand.github } }, 0);
     await markPresence(sessionId, person.id, s.lat, s.lng);
-  })().catch((e) => console.error('pick follow-up failed', String(e)));
+  })().catch((e) => console.error('pick follow-up failed (presence or first jobs)', sessionId, String(e)));
   return { personId: person.id };
 }
 
@@ -77,7 +83,7 @@ export async function markPresence(sessionId: string, personId: string, lat: num
 }
 
 export async function addEventUrl(sessionId: string, url: string): Promise<{ outcome: EnqueueOutcome; kind: string } | null> {
-  const spec = classifyEventUrl(url);
+  const spec = classifyUserEventUrl(url);
   if (!spec) return null;
   const outcome = await enqueue(store(), sessionId, spec, 0);
   return { outcome, kind: spec.kind };
@@ -85,6 +91,7 @@ export async function addEventUrl(sessionId: string, url: string): Promise<{ out
 
 export async function hidePerson(id: string): Promise<boolean> {
   const rows = await sql()`update people set hidden = true where id = ${id} returning id`;
+  forgetGraphs();
   return rows.length > 0;
 }
 
