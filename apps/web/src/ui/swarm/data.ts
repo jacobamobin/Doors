@@ -24,6 +24,8 @@ export interface SwarmAgent {
   status: SwarmStatus;
   ms: number | null;
   found: { people: number; events: number } | null;
+  /** what the job read (a url, slug or handle), to match a server row to the stream's row for the same page */
+  key?: string;
 }
 export interface Swarm {
   agents: SwarmAgent[];
@@ -50,6 +52,26 @@ export function sourceOf(url: string | null, agent = ''): string {
   return host ? host.split('.').slice(-2, -1)[0].replace(/^\w/, (c) => c.toUpperCase()) : 'Web';
 }
 
+/** "Reading Luma: lu.ma/abc" -> "lu.ma/abc"; "Reading project: my-app" -> "my-app" */
+const keyOf = (label: string) => label.replace(/^[^:]*:\s*/, '').trim().toLowerCase().replace(/^https?:\/\/(www\.)?/, '');
+
+/**
+ * The stream says nothing about whether a page was read now or recalled from an earlier session; the
+ * server's job table does. Its recalled rows mark the stream's rows for the same page.
+ */
+export function markRecalled(stream: Swarm, server: Swarm): Swarm {
+  const keys = server.agents.filter((a) => a.status === 'cached' && a.key && a.key.length >= 3).map((a) => a.key!);
+  if (!keys.length) return stream;
+  const agents = stream.agents.map((a) => {
+    if (a.status !== 'done') return a;
+    const id = a.id.toLowerCase().replace(/^https?:\/\/(www\.)?/, '');
+    // the key must be a whole host label or path segment ("jacob" must not mark "jacobamobin")
+    const at = (k: string) => { const i = id.indexOf(k); return i >= 0 && (i === 0 || /[/.@]/.test(id[i - 1])) && (i + k.length === id.length || /[/.?#]/.test(id[i + k.length])); };
+    return keys.some(at) ? { ...a, status: 'cached' as const, ms: null } : a;
+  });
+  return { ...stream, agents };
+}
+
 function normalize(raw: unknown): Swarm | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
@@ -65,7 +87,9 @@ function normalize(raw: unknown): Swarm | null {
       label: typeof o.label === 'string' ? o.label : typeof o.kind === 'string' ? o.kind : 'Agent',
       source: typeof o.source === 'string' && o.source ? sourceOf(/^https?:/.test(o.source) ? o.source : null, o.source) : 'Web',
       status,
-      ms: num(o.ms),
+      // a recalled result has no duration of its own in this session
+      ms: status === 'cached' ? null : num(o.ms),
+      ...(typeof o.label === 'string' ? { key: keyOf(o.label) } : {}),
       found: f ? { people: num(f.people) ?? 0, events: num(f.events) ?? 0 } : null,
     }];
   });
@@ -163,8 +187,9 @@ export function useSwarm(): Swarm | null {
   }, [sessionId, live, missing]);
   const derived = useMemo(() => (live ? fromStream(evs, graph, phase === 'ready') : null), [evs, graph, phase, live]);
   if (!live) return null;
-  // both are real; the server's job table can lag the session's own stream (a recalled name re-runs
-  // few jobs), so the fuller of the two is shown
-  if (server && derived && derived.agents.length > server.agents.length) return derived;
+  // both are real. The server's job table is the truth (it knows what was recalled from an earlier
+  // session); the stream also carries notes that are not jobs, and the job table can lag it early on,
+  // so the stream is shown only while the table is clearly behind, with the table's recalled rows marked.
+  if (server && derived && server.agents.length < derived.agents.length * 0.8) return markRecalled(derived, server);
   return server ?? derived;
 }

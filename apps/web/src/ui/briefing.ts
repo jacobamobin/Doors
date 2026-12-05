@@ -195,16 +195,19 @@ export function buildBriefing(g: Graph, now = Date.now()): Briefing {
   };
 }
 
-/** The briefing from the server when it has one, else built here (any failure falls back). */
-export async function loadBriefing(sessionId: string | null, g: Graph, fetcher: typeof fetch = fetch): Promise<Briefing> {
-  if (sessionId) {
-    try {
-      const res = await fetcher(`/api/sessions/${encodeURIComponent(sessionId)}/briefing`);
-      if (res.ok) {
-        const b = normalizeBriefing(await res.json());
-        if (b) return b;
-      }
-    } catch { /* not there yet: build it here */ }
-  }
-  return buildBriefing(g);
+/**
+ * One look at the server's briefing: the briefing when it is ready, 'pending' while the session is still
+ * being built (the server answers `{ ready: false }`), null when the endpoint failed or sent nothing usable.
+ */
+export async function fetchBriefing(sessionId: string, fetcher: typeof fetch = fetch): Promise<Briefing | 'pending' | null> {
+  try {
+    const res = await fetcher(`/api/sessions/${encodeURIComponent(sessionId)}/briefing`);
+    if (!res.ok) return null;
+    const j: unknown = await res.json();
+    if (j && typeof j === 'object' && (j as { ready?: unknown }).ready === false) return 'pending';
+    return normalizeBriefing(j);
+  } catch { return null; }
 }
+
+/** The doors' identity, to tell a real change from the same doors served again. */
+export const doorIds = (b: Briefing) => b.doors.map((d) => d.id).join('|');
