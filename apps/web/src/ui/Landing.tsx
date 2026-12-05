@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
 import { STAN_HQ } from '@/world/projection';
 import { DoorMark } from './Companion';
+import { SignUpBlock, savedAccount, type SavedAccount } from './SignUp';
 
 const reduced = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const ORANGE = '212,85,42';
@@ -279,6 +280,10 @@ export function Landing() {
   const hero = useRef<HTMLElement>(null);
   const story = useRef<HTMLElement>(null);
   const counts = useCounts();
+  // a world saved with an account on this device: offered, never opened on its own (Enter always starts fresh)
+  const [back, setBack] = useState<SavedAccount | null>(null);
+  useEffect(() => { setBack(savedAccount()); }, []);
+  const reopen = (b: SavedAccount) => { const u = new URL(window.location.href); u.searchParams.set('s', b.sessionId); window.location.assign(u.toString()); };
   const show = phase === 'enter' && !resuming;
 
   const focusBox = () => input.current?.focus({ preventScroll: true });
@@ -306,6 +311,7 @@ export function Landing() {
     const k = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const t = e.target as HTMLElement | null;
+      if (t?.closest?.('.su-veil')) return; // the sign-up panel keeps its own keys
       const inBox = t === input.current;
       const inField = !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
       const root = scroller.current;
@@ -346,7 +352,7 @@ export function Landing() {
     <div className={`ld ${show ? '' : 'gone'} ${resuming ? 'resuming' : ''}`} ref={scroller}>
       <header className="ld-top">
         <div className="ld-brand"><DoorMark size={18} />Doors</div>
-        <div className="ld-top-r" id="ld-top-r" />
+        <div className="ld-top-r"><SignUpBlock onLanding onWantName={toTop} /></div>
       </header>
 
       <section className="ld-hero" ref={hero} aria-label="Start">
@@ -368,6 +374,7 @@ export function Landing() {
           <p className="ld-terms" id="ld-terms">
             Pressing Enter means you agree to public-web research about you. Doors reads public pages only, shows the source of every fact, and anyone can remove themselves.
           </p>
+          {back && <button type="button" className="ld-again" onClick={() => reopen(back)}>Welcome back{back.name ? `, ${back.name.split(' ')[0]}` : ''}: open your saved world</button>}
           <button type="button" className="ld-loc" role="switch" aria-checked={useLoc} onClick={() => setUseLoc(!useLoc)}>
             <span className={`tog ${useLoc ? 'on' : ''}`} aria-hidden />
             {useLoc ? 'Use my location: the city builds around you' : 'Location off: starts in downtown Toronto'}
