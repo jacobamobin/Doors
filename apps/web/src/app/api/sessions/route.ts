@@ -12,7 +12,9 @@ export async function POST(req: Request) {
   if ([...name].length < 2) return bad('Enter your name.');
   const num = (v: unknown, max: number) => (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= max ? v : null);
   try {
-    const sessionId = await createSession(name, num(b.lat, 90), num(b.lng, 180));
+    // Test sessions (their presence is never shown to anyone else) need the server-side token.
+    const test = (b as { test?: unknown }).test === true && !!process.env.TEST_TOKEN && req.headers.get('x-test-token') === process.env.TEST_TOKEN;
+    const sessionId = await createSession(name, num(b.lat, 90), num(b.lng, 180), test);
     return Response.json({ sessionId });
   } catch (e) {
     console.error('create session failed', String(e));

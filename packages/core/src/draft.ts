@@ -40,20 +40,28 @@ export function momentsBetween(g: Graph, a: string, b: string): string[] {
   ];
 }
 
+/** A human first name for someone, or null when the display name is just a handle (like "ethanchac cha"). */
+export function callName(p: Person): string | null {
+  const first = p.name.trim().split(/\s+/)[0] ?? '';
+  const handles = [p.devpost, p.github, p.x, p.instagram].filter(Boolean).map((h) => String(h).toLowerCase().replace(/^@/, ''));
+  if (!first || handles.some((h) => h === first.toLowerCase() || h.startsWith(first.toLowerCase()) && first.length > 6) || /\d/.test(first)) return null;
+  return first;
+}
+
 export async function draftMessage(a: DraftArgs, model: ModelCall = defaultModel): Promise<Draft> {
   const chat = a.channel !== 'gmail';
   const system = [
     'You write as the sender, in first person, the way a friendly person texts: short, natural, casual, specific. No corporate tone, no "I hope this message finds you well", no exclamation stacking, no emojis unless the sender would. You are asking a mutual contact for an introduction.',
     'Open with ONE concrete shared moment from the list given. Never invent a moment. If the list is empty, open by mentioning the mutual person instead.',
     'State only what the evidence and sharedMoments say. Being at the same event is not building something together; never claim shared work, plans or feelings (for example "still thinking about building X") that are not in sharedMoments.',
-    ({ imessage: 'Channel is iMessage: at most 160 characters, lowercase and casual like a text to a friend, no greeting line.', instagram: 'Channel is an Instagram DM: at most 200 characters, friendly and light, one emoji at most.', x: 'Channel is an X DM: at most 200 characters, brisk and direct, no hashtags.', gmail: '' } as Record<string, string>)[a.channel],
+    ({ imessage: 'Channel is iMessage: at most 160 characters, lowercase and casual like a text to a friend, no greeting line.', instagram: 'Channel is an Instagram DM: at most 200 characters, friendly and light, one emoji at most.', x: 'Channel is an X DM: at most 140 characters, the shortest of all channels, brisk and direct, no hashtags, no greeting.', gmail: '' } as Record<string, string>)[a.channel],
     chat ? 'No subject line. Keep it genuinely short.' : 'Include a short subject line and a sign-off with the sender first name; 4-6 short lines.',
-    'Never use gendered pronouns (he, she, him, her): use first names or "they". Never say the recipient has agreed or is passing the intro along; this is a request.',
-    'Also write "blurb": two sentences the recipient can forward to the person being introduced.',
+    'Never use gendered pronouns (he, she, him, her): use first names or "they". Never say the recipient has agreed, thought, wants or is passing the intro along; this is a request. Never attribute any feeling or intention to anyone (no "still thinking about", "hope" about their situation, "would love" for them).',
+    'Also write "blurb": two plain sentences the recipient can forward to the person being introduced: who the sender is, the real shared fact or reason, and what they ask. Use only facts from sharedMoments and evidence.',
     'Reply as JSON: {"subject": string|null, "body": string, "blurb": string}. This is a draft; never claim it was sent.',
   ].join(' ');
   const user = JSON.stringify({
-    sender: a.me.name, recipient: a.to.name, introduceTo: a.about?.name ?? null, goal: `reach ${a.targetName}`,
+    sender: a.me.name, recipient: callName(a.to) ?? 'the recipient (name unknown, do not guess one)', introduceTo: a.about?.name ?? null, goal: `reach ${a.targetName}`,
     sharedMoments: a.moments ?? [], evidence: a.evidence.slice(0, 5), channel: a.channel,
   });
   let j: { subject?: string | null; body?: string; blurb?: string } = {};
@@ -66,8 +74,8 @@ export async function draftMessage(a: DraftArgs, model: ModelCall = defaultModel
     if (rawOut.trim() && !/^\s*[\[{]/.test(rawOut)) j = { body: rawOut.trim() };
   }
   let body = (j.body ?? '').trim();
-  if (!body) body = `hey ${a.to.name.split(' ')[0]}, ${a.moments?.[0] ?? 'been a minute'}. would you be up for introducing me to ${a.targetName}?`;
-  const cap = a.channel === 'imessage' ? 160 : 200;
+  if (!body) body = `hey${callName(a.to) ? ' ' + callName(a.to) : ''}, ${a.moments?.[0] ?? 'been a minute'}. would you be up for introducing me to ${a.targetName}?`;
+  const cap = a.channel === 'imessage' ? 160 : a.channel === 'x' ? 140 : 200;
   if (chat && body.length > cap) { const cut = body.slice(0, cap); const stop = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('? '), cut.lastIndexOf('! ')); body = stop > cap * 0.5 ? cut.slice(0, stop + 1) : cut.slice(0, cap - 1).trimEnd() + '…'; }
   return {
     channel: a.channel,

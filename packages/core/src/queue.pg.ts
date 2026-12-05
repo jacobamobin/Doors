@@ -40,10 +40,13 @@ export class PgJobStore implements JobStore {
     if (rows[0]) return { job: toJob(rows[0]), created: true };
     return { job: (await this.find(dk))!, created: false };
   }
-  async attach(sessionId: string, jobId: string, depth: number) {
-    const rows = await this.db`insert into session_jobs (session_id, job_id, depth) values (${sessionId}, ${jobId}, ${depth})
+  async attach(sessionId: string, jobId: string, depth: number, delivering = false) {
+    const rows = await this.db`insert into session_jobs (session_id, job_id, depth, delivering) values (${sessionId}, ${jobId}, ${depth}, ${delivering})
       on conflict do nothing returning job_id`;
     return rows.length > 0;
+  }
+  async doneDelivering(sessionId: string, jobId: string) {
+    await this.db`update session_jobs set delivering = false where session_id = ${sessionId} and job_id = ${jobId}`;
   }
   async sessionsOf(jobId: string) {
     const rows = await this.db<{ session_id: string; depth: number }[]>`select session_id, depth from session_jobs where job_id = ${jobId}`;

@@ -107,6 +107,37 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
     emit('answer', answer); emit('done', {}); return;
   }
 
+  // "Who can get me into / hired at / to X": resolve X from the graph and answer with a door block, no model round trips.
+  const doorQ = /\bwho (?:can|could|might) (?:get|help|introduce|connect|bring|put) me\b[^?]*?\b(?:into|in at|in to|hired (?:at|by)|a job at|an? (?:interview|intro(?:duction)?) (?:at|with|to)|to|at|in)\s+(.+?)\s*[?.!]*$/i.exec(text);
+  if (doorQ || a.chips.length === 1 && /\b(who can|get me)\b/i.test(text)) {
+    const phrase = (doorQ?.[1] ?? '').trim();
+    const words = phrase.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !['the', 'a', 'an', 'next', 'year', 'this', 'there', 'here'].includes(w));
+    const match = (name: string) => words.length > 0 && words.every((w) => name.toLowerCase().includes(w));
+    let target: NodeRef | null = a.chips.length === 1 && inGraph(g, a.chips[0]) ? a.chips[0] : null;
+    if (!target && words.length) {
+      const place = Object.values(g.places).find((p) => match(p.name) || (p.kind === 'company' && match(p.name.replace(/ hq$/i, ''))));
+      const ev = Object.values(g.events).find((e) => match(e.name));
+      const person = Object.values(g.people).find((p) => p.id !== g.meId && match(p.name));
+      const pick = place ?? (ev ? { id: ev.id, kind: 'event' as const } : person ? { id: person.id, kind: 'person' as const } : null);
+      target = place ? { kind: 'place', id: place.id } : pick ? { kind: pick.kind, id: pick.id } as NodeRef : null;
+    }
+    if (target && inGraph(g, target)) {
+      const nm = nameOf(g, target);
+      step({ tool: 'door', label: `Checking who can open ${nm}`, nodes: [target] });
+      const researching = target.kind === 'place' ? await enqueue(new PgJobStore(), a.sessionId, { kind: 'place_research', key: target.id, payload: { placeId: target.id } }, 0).then((o) => o === 'queued' || o === 'attached').catch(() => false) : false;
+      const door = buildDoorResponse(g, target, researching);
+      const n = door.known.length + door.oneHop.length + door.outside.length;
+      const answer: Answer = {
+        blocks: [
+          { type: 'text', text: n ? `Here is who can open ${nm}.` : `Nobody in your graph is tied to ${nm} yet${researching ? ', so I am looking into it' : ''}.` },
+          { type: 'door', door },
+        ],
+        followUps: n ? [`Draft a message to ${door.known[0] ? nameOf(g, { kind: 'person', id: door.known[0].personId }) : door.oneHop[0] ? nameOf(g, { kind: 'person', id: door.oneHop[0].via ?? door.oneHop[0].personId }) : 'them'}`, `Who else is tied to ${nm}?`, 'Who should I meet next?'] : ['Add an event link', 'Who is at HackAI Toronto?', 'Who should I meet next?'],
+      };
+      emit('answer', answer); emit('done', {}); return;
+    }
+  }
+
   const drafts = new Map<string, Draft>();
   const ctx = { g, sessionId: a.sessionId, drafts };
   const messages: OpenAI.Chat.ChatCompletionMessageParam[] = [
@@ -192,7 +223,13 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
       const digest = await projectsOf([...rows.keys()]);
       const list = [...rows].map(([id, role]) => ({ id, name: P(id)?.name, headline: P(id)?.headline, role, known: known.has(id), here: g.edges.some((x) => x.src.id === id && x.dst.id === ev.id && x.evidence === HERE_NOW), projects: digest[id]?.projects ?? [], hackathonsEntered: digest[id]?.hackathons ?? 0, sharedEventsWithMe: sharedHistory(g, g.meId, id).events.length })).filter((r) => r.name)
         .sort((x, y) => Number(y.here) - Number(x.here) || Number(y.known) - Number(x.known) || y.sharedEventsWithMe - x.sharedEventsWithMe || y.hackathonsEntered - x.hackathonsEntered).slice(0, 30);
-      return { out: { event: ev.name, startsAt: ev.startsAt, total: rows.size, people: list }, label: `Checking who is at ${ev.name}`, nodes: [{ kind: 'event', id: ev.id }, ...list.slice(0, 8).map((p) => person(p.id))] };
+      // Second group for team-ups: people the user already knows from past hackathons (not hosts), ranked by their Devpost projects.
+      const hostIds = new Set([...rows].filter(([, role]) => role === 'host').map(([id]) => id));
+      const pool = Object.keys(g.people).filter((id) => id !== g.meId && !rows.has(id) && !hostIds.has(id) && known.has(id));
+      const pd = await projectsOf(pool);
+      const fromPast = pool.map((id) => ({ id, name: P(id)?.name, headline: P(id)?.headline, projects: pd[id]?.projects ?? [], hackathonsEntered: pd[id]?.hackathons ?? 0, sharedEventsWithMe: sharedHistory(g, g.meId, id).events.length }))
+        .filter((r) => r.name && r.projects.length).sort((x, y) => y.sharedEventsWithMe - x.sharedEventsWithMe || y.hackathonsEntered - x.hackathonsEntered).slice(0, 10);
+      return { out: { event: ev.name, startsAt: ev.startsAt, total: rows.size, people: list, fromYourPastHackathons: fromPast, note: 'Hosts (role host) are not teammates; label them as hosts. If few people have projects, give group 1 (confirmed here, ranked) then a second people block titled "From your past hackathons: likely worth a message" using fromYourPastHackathons with one-line project reasons.' }, label: `Checking who is at ${ev.name}`, nodes: [{ kind: 'event', id: ev.id }, ...list.slice(0, 8).map((p) => person(p.id))] };
     }
     case 'path_between': {
       const steps = pathBetween(g, a.fromId, a.toId);

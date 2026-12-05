@@ -27,12 +27,37 @@ export function mapPlace(raw: unknown): Omit<Place, 'id'> {
   };
 }
 
-/** Photon text search (OpenStreetMap), max 5, upserted. */
+const NEAR_KM = 50;
+const km = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) => {
+  const r = (d: number) => (d * Math.PI) / 180, dl = r(b.lat - a.lat), dn = r(b.lng - a.lng);
+  const h = Math.sin(dl / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(dn / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(h));
+};
+const searchCache = new Map<string, { at: number; places: Place[] }>();
+
+/**
+ * Place search: places we already know (names, aliases) answer first and immediately; Photon (OpenStreetMap) is asked only when
+ * nothing nearby is known. Results beyond ~50 km of the session are dropped unless nothing is nearby. Max 5, cached for 10 minutes.
+ */
 export async function searchPlaces(q: string, near: { lat: number; lng: number }): Promise<Place[]> {
+  const key = `${q.trim().toLowerCase()}|${near.lat.toFixed(2)}|${near.lng.toFixed(2)}`;
+  const hit = searchCache.get(key);
+  if (hit && Date.now() - hit.at < 600_000) return hit.places;
   const local = await localPlaces(q).catch(() => []);
-  const remote = await searchPhoton(q, near).catch(() => []);
-  const seen = new Set(local.map((p) => p.id));
-  return [...local, ...remote.filter((p) => !seen.has(p.id))].slice(0, 5);
+  const closeLocal = local.filter((p) => km(near, p) <= NEAR_KM);
+  let out: Place[];
+  if (closeLocal.length) out = closeLocal;
+  else {
+    const remote = await searchPhoton(q, near).catch(() => []);
+    const seen = new Set<string>();
+    const all = [...local, ...remote].filter((p) => (seen.has(p.id) ? false : (seen.add(p.id), true)));
+    const close = all.filter((p) => km(near, p) <= NEAR_KM);
+    out = close.length ? close : all;
+  }
+  out = out.slice(0, 5);
+  searchCache.set(key, { at: Date.now(), places: out });
+  if (searchCache.size > 500) searchCache.clear();
+  return out;
 }
 
 async function searchPhoton(q: string, near: { lat: number; lng: number }): Promise<Place[]> {

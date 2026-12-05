@@ -13,6 +13,8 @@ export interface DevpostHackathon {
   subdomain: string; name: string; startsAt: string | null; endsAt: string | null;
   /** Street address when the page has one, else the label ("Stan HQ - Toronto"). */
   location: string | null;
+  /** Named judges from the page's Judges section: only what the page states. */
+  judges: { name: string; title: string | null; photoUrl: string | null }[];
 }
 
 const RESERVED = new Set(['www', 'info', 'secure', 'help', 'support', 'blog', 'assets', 'cdn']);
@@ -100,6 +102,13 @@ export function parseDevpostHackathon(html: string, subdomain: string): DevpostH
     startsAt: ld?.startDate ? new Date(ld.startDate).toISOString() : null,
     endsAt: ld?.endDate ? new Date(ld.endDate).toISOString() : null,
     location: ld?.location?.address?.streetAddress ?? label,
+    judges: $('#judges .challenge_judge').map((_, el) => {
+      const j = $(el);
+      const nm = clean(j.find('strong').first().text());
+      const title = clean(j.find('i').first().text()) || null;
+      const photo = abs(j.find('img').attr('src'));
+      return nm ? { name: nm, title, photoUrl: photo && !/no-avatar/.test(photo) ? photo : null } : null;
+    }).get().filter(Boolean).slice(0, 30),
   };
 }
 
@@ -112,3 +121,7 @@ export function parseDevpostGallery(html: string): { projectSlugs: string[]; has
   });
   return { projectSlugs: [...slugs], hasNext: $('a[rel="next"]').length > 0 };
 }
+
+const CRUDE = /\b(fuck\w*|shit\w*|dick\w*|cock\w*|porn\w*|sex\w*|nigg\w*|cunt\w*|bitch\w*|penis|vagina|nazi\w*|rape\w*|whore|slut\w*|cum|boob\w*|nsfw|anal)\b/i;
+/** Project titles shown in the trail or as evidence: crude ones become "a project". */
+export const safeTitle = (t: string) => (CRUDE.test(t) ? 'a project' : t);

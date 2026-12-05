@@ -21,8 +21,16 @@ export const eventOf = (r: R): Event => ({
   id: r.id, name: r.name, kind: r.kind, url: r.url, startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null,
   endsAt: r.ends_at ? new Date(r.ends_at).toISOString() : null, lat: r.lat, lng: r.lng, placeId: r.place_id,
 });
+const ABBR: Record<string, string> = { east: 'e', west: 'w', north: 'n', south: 's', street: 'st', avenue: 'ave', road: 'rd', boulevard: 'blvd', drive: 'dr' };
+const addrKey = (s: string) => s.toLowerCase().replace(/[.,]/g, '').split(/\s+/).map((w) => ABBR[w] ?? w).join(' ');
+/** Drops repeated address parts ("100 Queens Quay East, 100 Queens Quay E, Toronto" -> "100 Queens Quay East, Toronto"). */
+export function tidyAddress(a: string | null): string | null {
+  if (!a) return a;
+  const seen = new Set<string>();
+  return a.split(',').map((p) => p.trim()).filter((p) => p && (seen.has(addrKey(p)) ? false : (seen.add(addrKey(p)), true))).join(', ');
+}
 export const placeOf = (r: R): Place => ({
-  id: r.id, name: r.name, kind: r.kind, address: r.address, lat: r.lat, lng: r.lng, photoUrl: r.photo_url, externalId: r.external_id,
+  id: r.id, name: r.name, kind: r.kind, address: tidyAddress(r.address), lat: r.lat, lng: r.lng, photoUrl: r.photo_url, externalId: r.external_id,
 });
 export const edgeOf = (r: R): Edge => ({
   id: r.id, src: { kind: r.src_kind, id: r.src_id }, dst: { kind: r.dst_kind, id: r.dst_id }, kind: r.kind,
@@ -204,7 +212,10 @@ async function loadGraphNow(sessionId: string): Promise<Graph> {
     db`select kind, node_id from session_items where session_id = ${sessionId}`,
     mergeMaps(),
     db`select distinct e.src_id from edges e join people p on p.id = e.src_id
-        where e.kind = 'attended' and e.evidence = ${HERE_NOW} and (p.devpost is not null or p.github is not null or p.id = (select person_id from sessions where id = ${sessionId}))
+        join events ev on ev.id = e.dst_id
+        where e.kind = 'attended' and e.evidence = ${HERE_NOW} and not e.hidden
+          and ev.starts_at <= now() and coalesce(ev.ends_at, ev.starts_at + (case when ev.kind = 'hackathon' then interval '48 hours' else interval '4 hours' end)) + interval '6 hours' >= now()
+          and (p.devpost is not null or p.github is not null or p.id = (select person_id from sessions where id = ${sessionId}))
           and (e.dst_id in (select node_id from session_items where session_id = ${sessionId} and kind = 'event')
             or e.dst_id in (select id from events where merged_into in (select node_id from session_items where session_id = ${sessionId} and kind = 'event')))`,
   ]);
@@ -223,8 +234,8 @@ async function loadGraphNow(sessionId: string): Promise<Graph> {
     db`select * from events where id = any(${eventIds.length ? eventIds : none}::uuid[])`,
     db`select * from places where not hidden and merged_into is null and (id = any(${placeItems.length ? placeItems : none}::uuid[])
         or id in (select coalesce(pl.merged_into, pl.id) from places pl where pl.id in (select place_id from events where id = any(${eventIds.length ? eventIds : none}::uuid[]))))`,
-    db`select * from edges where (src_id = any(${A.length ? A : none}::uuid[]) and (dst_id = any(${A.length ? A : none}::uuid[]) or dst_kind = 'place'))
-        or (dst_id = any(${A.length ? A : none}::uuid[]) and src_kind = 'place')`,
+    db`select * from edges where not hidden and ((src_id = any(${A.length ? A : none}::uuid[]) and (dst_id = any(${A.length ? A : none}::uuid[]) or dst_kind = 'place'))
+        or (dst_id = any(${A.length ? A : none}::uuid[]) and src_kind = 'place'))`,
   ]);
   const shown = new Set(places.map((r) => r.id as string));
   const ok = new Set<string>([...personIds, ...evWithLosers, ...shown, ...[...m.pl.keys()].filter((k) => shown.has(m.place(k)))]);
@@ -266,4 +277,20 @@ export async function projectsOf(personIds: string[]): Promise<Record<string, { 
     if (m && !o.projects.includes(m[1]) && o.projects.length < 6) o.projects.push(m[1]);
   }
   return out;
+}
+
+/** Hides every "You're here now" edge except those of the listed Devpost usernames (test and QA sessions leave none behind). */
+export async function hideHereNowExcept(keepDevposts: string[]): Promise<number> {
+  const rows = await sql()`update edges set hidden = true where evidence = ${HERE_NOW} and not hidden
+    and src_id not in (select id from people where lower(devpost) = any(${keepDevposts.map((d) => d.toLowerCase())}::text[])) returning id`;
+  forgetGraphs();
+  return rows.length;
+}
+
+/** An existing person with this name whose stated public role or headline equals the given title (same person, different page). */
+export async function findPersonByNameRole(name: string, title: string | null): Promise<Person | null> {
+  if (!title) return null;
+  const rows = await sql()`select * from people where lower(name) = lower(${name}) and not hidden
+    and (lower(public_role) = lower(${title}) or lower(headline) = lower(${title})) limit 2`;
+  return rows.length === 1 ? personOf(rows[0]) : null;
 }
