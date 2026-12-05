@@ -23,11 +23,11 @@ export interface DraftArgs {
 export type ModelCall = (system: string, user: string) => Promise<string>;
 
 const defaultModel: ModelCall = async (system, user) => {
-  const r = await frontier().chat.completions.create({
-    model: process.env.OPENROUTER_MODEL ?? 'anthropic/claude-sonnet-5.5', temperature: 0.4, max_tokens: 500,
+  const r = (await frontier().chat.completions.create({
+    model: process.env.OPENROUTER_MODEL ?? 'anthropic/claude-sonnet-5.5', temperature: 0.4, max_tokens: 1500, reasoning: { effort: 'low' },
     response_format: { type: 'json_object' },
     messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-  });
+  } as never)) as { choices: { message?: { content?: string | null } }[] };
   return r.choices[0]?.message?.content ?? '';
 };
 

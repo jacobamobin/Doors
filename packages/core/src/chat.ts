@@ -103,10 +103,10 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
 
   for (let i = 0; i < MAX_STEPS && !final; i++) {
     const last = i === MAX_STEPS - 1;
-    const res = await frontier().chat.completions.create({
-      model, messages, tools: TOOLS, temperature: 0.2, max_tokens: 1500,
+    const res = (await frontier().chat.completions.create({
+      model, messages, tools: TOOLS, temperature: 0.2, max_tokens: 2500, reasoning: { effort: 'low' },
       tool_choice: last ? { type: 'function', function: { name: 'answer' } } : 'auto',
-    });
+    } as never)) as OpenAI.Chat.ChatCompletion;
     const msg = res.choices[0]?.message;
     if (!msg) break;
     messages.push(msg);
