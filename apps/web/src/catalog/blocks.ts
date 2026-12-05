@@ -1,42 +1,13 @@
 /**
- * The typed answer contract for /api/chat. A local copy until `@rooms/core` exports blocks.ts;
- * keep the shapes identical so the swap is an import change.
+ * The typed answer contract for /api/chat, from `@rooms/core` (blocks.ts). Type-only imports: the
+ * core barrel also carries server code that must never reach the browser bundle.
  */
-import type { NodeRef, Person } from '@rooms/core';
-import type { DoorRow, PathStep, SharedHistory } from '@rooms/core/src/graph';
-import type { Channel } from './draft';
+import type { Answer, Block, DoorResponse, DoorRowOut, Step } from '@rooms/core';
 
-export type DoorResponseRow = DoorRow & { person?: Person; viaPerson?: Person | null };
-export interface DoorResponse {
-  target: NodeRef;
-  known: DoorResponseRow[];
-  oneHop: DoorResponseRow[];
-  outside: DoorResponseRow[];
-  researching: boolean;
-}
-
-export type Block =
-  | { type: 'text'; text: string }
-  | { type: 'people'; title: string; people: { personId: string; reason: string; sourceUrl: string | null }[] }
-  | { type: 'intro'; personId: string; why: string; history: SharedHistory; path: PathStep[] | null }
-  | { type: 'path'; toId: string; steps: PathStep[] }
-  | { type: 'event'; eventId: string; note: string | null }
-  | { type: 'schedule'; title: string; items: { eventId: string; peopleIds: string[] }[] }
-  | { type: 'place'; placeId: string; note: string | null }
-  | { type: 'door'; door: DoorResponse }
-  | { type: 'draft'; toId: string; aboutId: string | null; target: NodeRef | null; draft: { channel: Channel; subject: string | null; body: string; blurb: string } }
-  | { type: 'flyTo'; ref: NodeRef }
-  | { type: 'confirm'; action: 'add_event' | 'research'; label: string; payload: Record<string, unknown> };
-
-export interface ChatAnswer {
-  blocks: Block[];
-  followUps: string[];
-}
-export interface Step {
-  tool: string;
-  label: string;
-  nodes: NodeRef[];
-}
+export type { Block, DoorResponse, Step };
+export type ChatAnswer = Answer;
+/** Door rows as the server dresses them; locally computed rows have no person attached. */
+export type DoorResponseRow = Omit<DoorRowOut, 'person' | 'viaPerson'> & Partial<Pick<DoorRowOut, 'person' | 'viaPerson'>>;
 
 export interface ChatHandlers {
   step(s: Step): void;

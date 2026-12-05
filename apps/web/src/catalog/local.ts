@@ -4,7 +4,7 @@
  * Only ids that exist in the graph are ever used.
  */
 import type { Graph, NodeRef } from '@rooms/core';
-import { computeDoor, pathBetween, sharedHistory } from '@rooms/core/src/graph';
+import { computeDoor, pathBetween, sharedHistory, type DoorRow } from '@rooms/core/src/graph';
 import { eventTime, knows, sharedEvents, type Index } from '@/state/graph';
 import type { Block, ChatAnswer, Step } from './blocks';
 
@@ -45,11 +45,14 @@ export interface LocalChat {
   answer: ChatAnswer;
 }
 
+const dress = (g: Graph, rows: DoorRow[]) =>
+  rows.filter((r) => g.people[r.personId]).map((r) => ({ ...r, person: g.people[r.personId], viaPerson: r.via ? g.people[r.via] ?? null : null }));
+
 export function doorBlocks(g: Graph, placeId: string): Block[] {
   const d = computeDoor(g, { kind: 'place', id: placeId });
   return [
     { type: 'place', placeId, note: null },
-    { type: 'door', door: { target: { kind: 'place', id: placeId }, ...d, researching: false } },
+    { type: 'door', door: { target: { kind: 'place', id: placeId }, known: dress(g, d.known), oneHop: dress(g, d.oneHop), outside: dress(g, d.outside), researching: false } },
   ];
 }
 
