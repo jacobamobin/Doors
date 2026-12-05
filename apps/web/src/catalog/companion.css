@@ -1,0 +1,22 @@
+/* The companion's door list (catalog/Doors.tsx). Same glass and type scale as globals.css. */
+.cp-doors { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--s-2); }
+.cp-door { display: grid; grid-template-columns: 28px 1fr auto; align-items: start; gap: var(--s-3); padding: 10px 10px 9px; border-radius: var(--r-md); background: rgba(255,255,255,0.62); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.75), var(--shadow-xs); animation: rowup 280ms var(--ease-out) both; animation-delay: calc(var(--i, 0) * 45ms + 80ms); transition: box-shadow 0.15s, translate var(--spring-snap-ms) var(--spring-snap); }
+.cp-door:hover { box-shadow: inset 0 0 0 1px rgba(var(--acc), 0.28), var(--shadow-sm); translate: 0 -1px; }
+.cp-ic { width: 28px; height: 28px; border-radius: var(--r-sm); display: grid; place-items: center; color: var(--accent-ink); background: rgba(var(--acc), 0.1); }
+.cp-door.t-outside .cp-ic { color: var(--muted); background: rgba(20,20,30,0.05); }
+.cp-bd { min-width: 0; }
+.cp-t { display: flex; align-items: baseline; gap: var(--s-2); min-width: 0; }
+.cp-t b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.cp-when { flex: none; font-size: var(--t-xs); color: var(--accent-ink); font-weight: 500; }
+.cp-tag { flex: none; font-size: var(--t-xs); color: var(--muted); padding: 0 6px; border-radius: var(--r-pill); box-shadow: inset 0 0 0 1px rgba(20,20,30,0.12); }
+.cp-why { margin: 2px 0 0; font-size: var(--t-sm); color: #3c3c44; line-height: 1.35; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.cp-meta { display: flex; gap: var(--s-3); margin-top: 4px; font-size: var(--t-xs); color: var(--muted); }
+.cp-tier { display: inline-flex; align-items: center; gap: 5px; }
+.cp-tier i { width: 14px; height: 0; border-top: 3px solid var(--accent); border-radius: var(--r-hair); }
+.cp-tier.t-oneHop i { border-top-width: 2px; opacity: 0.75; }
+.cp-tier.t-outside i { border-top: 2px dashed var(--accent); }
+.cp-via { color: var(--accent-ink); }
+.cp-go { align-self: center; max-width: 132px; overflow: hidden; text-overflow: ellipsis; }
+.cp-door:hover .cp-go { background: var(--ink); color: #fff; box-shadow: none; }
+.cp-go:focus-visible { outline: 2px solid rgba(var(--acc), 0.7); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .cp-door { animation: none; transition: none; } }

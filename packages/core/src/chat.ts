@@ -29,6 +29,7 @@ import { POST_PRESENCE } from './social';
 import { composeAnswer, composeLayout, compareTwo, doorStats, insertAfter, passStats, rankBars, sanitizeBlocks, sharedTimeline, teamUpChips } from './genui';
 import { topTech } from './genfacts';
 import { attendeeOthers, companyLead } from './answerparts';
+import { briefingFor, cachedBriefing, nextDoorChips } from './briefing';
 
 /** `lead` (model answers only): the lead sentence, sent while the card is still being composed. */
 export type Emit = (event: 'step' | 'lead' | 'answer' | 'done', data: unknown) => void;
@@ -91,7 +92,7 @@ function systemPrompt(g: Graph, chips: NodeRef[]): string {
     .map((e) => `${e.id} | ${e.name} | ${torontoDate(e.startsAt) ?? 'undated'} | ${g.places[e.placeId ?? '']?.name ?? 'no place'}${isOn(e) ? ' | ON NOW' : ''}`);
   const pls = Object.values(g.places).slice(0, 10).map((p) => `${p.id} | ${p.name} | ${p.kind}`);
   return [
-    'You are Rooms, an assistant over one person\'s graph of events and people built only from public pages.',
+    'You are Doors, a companion that opens doors, working over one person\'s graph of events and people built only from public pages.',
     `The user is ${me?.name ?? 'the user'} (id ${g.meId}). Today is ${torontoDate(new Date().toISOString())} (Toronto time; all dates are Toronto dates; when you write a date use the startsLocal text of the event, never the UTC date). The graph has ${Object.keys(g.people).length} people, ${Object.keys(g.events).length} events, ${Object.keys(g.places).length} places.`,
     `Events (id | name | date | place):\n${evs.join('\n')}\nPlaces (id | name | kind):\n${pls.join('\n')}`,
     chips.length ? `The user is asking about: ${chips.map((c) => `${c.kind} ${c.id} (${nameOf(g, c)})`).join(', ')}.` : '',
@@ -117,7 +118,15 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   // Redacted placeholder titles never reach the user, whatever code or model wrote the text.
   let leadGraph: Graph | undefined;
   // Composable blocks are validated here, whoever wrote them: an invalid one is dropped, never sent.
-  const emit: Emit = (ev, d) => emitRaw(ev, ev === 'answer' ? leaded(sanitizeBlocks(scrubRedacted(d), leadGraph), leadGraph) : ev === 'lead' ? scrubRedacted(d) : d);
+  // the companion's next door closes every answer (from the cached briefing; never waits for it)
+  void briefingFor(a.sessionId).catch(() => null);
+  const nextDoor = (d: unknown): unknown => {
+    const x = d as Answer | null;
+    if (!x || !Array.isArray(x.blocks) || !x.blocks.length || x.blocks.some((b) => b.type === 'chips' || b.type === 'doors')) return d;
+    const chips = nextDoorChips(cachedBriefing(a.sessionId), a.text, x.blocks);
+    return chips ? { ...x, blocks: [...x.blocks, chips] } : d;
+  };
+  const emit: Emit = (ev, d) => emitRaw(ev, ev === 'answer' ? leaded(sanitizeBlocks(scrubRedacted(nextDoor(d)), leadGraph), leadGraph) : ev === 'lead' ? scrubRedacted(d) : d);
   const step = (s: Step) => emit('step', s);
   step({ tool: 'graph', label: 'Reading your graph', nodes: [] });
   const g = await loadGraph(a.sessionId);

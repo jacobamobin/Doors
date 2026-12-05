@@ -13,6 +13,7 @@ import { ConfirmCard } from './ConfirmCard';
 import { CityBlock, PostsBlock } from './city';
 import { BarsBlock, CalloutBlock, ChipsBlock, CompareBlock, MinimapBlock, StatsBlock, StepsBlock, TimelineBlock } from './gen';
 import { PassesBlock } from './StreetPassBlock';
+import { DoorsBlock } from './Doors';
 
 /** Every node an answer mentions, in order, without repeats. */
 function refsOf(blocks: Block[]): NodeRef[] {
@@ -94,6 +95,7 @@ function BlockView({ block, query, cap, next }: { block: Block; query: string; c
     case 'steps': return <StepsBlock block={block} query={query} />;
     case 'minimap': return <MinimapBlock block={block} />;
     case 'passes': return <PassesBlock block={block} cap={cap} />;
+    case 'doors': return <DoorsBlock block={block} />;
     // not in the typed contract yet: the data side may send it first
     default: return (block as { type: string }).type === 'list' ? <ListBlock block={block} /> : null;
   }

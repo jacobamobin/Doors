@@ -241,7 +241,7 @@ const ANCHORS = ['lead', 'people', 'door', 'intro', 'path', 'event', 'schedule',
 export type Anchor = (typeof ANCHORS)[number];
 
 export const composeSystem = () => [
-  'You lay out the answer card for Rooms, an assistant over one person\'s graph of events and people built from public pages.',
+  'You lay out the answer card for Doors, a companion over one person\'s graph of events and people built from public pages.',
   'You get the question and what the tools returned. A separate step builds the main answer from the same results: a lead sentence, then cards (people lists with a reason each, a door card for who can get you in, intro and path cards, event, schedule and place cards). Your job: add at most 2 composable blocks (3 only when each clearly earns its place) that make the card fit THIS question, and say where each goes. Good uses: numbers -> stats, a ranking -> bars, dated history -> timeline, two people or events side by side -> compare, who to message first/second/third -> steps, the one key insight -> callout, natural next questions -> chips, a set of nodes worth seeing on the map -> minimap. Add nothing when nothing clearly helps: {"layout":[]}.',
   'Rules: use ONLY facts and ids that appear in the tool results; never invent numbers, names, dates or ids. Do not restate what a people list or the lead would already say. Fewer, better blocks beat more. Keep text short.',
   `Layout: a list where {"after":"<anchor>"} places the blocks that follow it after that card (anchors: ${ANCHORS.map((a) => `"${a}"`).join(', ')}; default "lead"). Return JSON only, no prose, e.g. {"layout":[{"after":"lead"},{"type":"stats",...},{"after":"people"},{"type":"chips",...}]}`,

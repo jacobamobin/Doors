@@ -4,6 +4,7 @@ import type { PassOut } from './streetpass';
 import type { CityEvent } from './citydb';
 import type { Graph, NodeRef, Person } from './types';
 import type { GenBlock } from './genui';
+import type { Door } from './briefing';
 
 // ---------------------------------------------------------------- the answer contract (front end relies on this)
 
@@ -25,6 +26,8 @@ export type Block =
   // composable blocks (genui.ts): stats, timeline, compare, chips, bars, callout, steps, minimap; validated before sending
   // StreetPass: people the user crossed paths with (each with where, when and how long), and optionally a short follow-up to one of them.
   | { type: 'passes'; title: string; passes: PassOut[]; followUp?: { toId: string; tier: CompanyTier; channel: Channel; subject: string | null; body: string } | null }
+  // the companion's doors (briefing.ts): each with why, tier, an optional bridge, and the question that opens it
+  | { type: 'doors'; doors: Door[] }
   | GenBlock;
 
 export interface EventPost {
