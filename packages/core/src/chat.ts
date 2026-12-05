@@ -276,7 +276,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   // Niche questions ("who builds robotics", "fintech people in Toronto"): hackathon projects, titles and events matched by topic, ranked by evidence, no model.
   const niche = nicheQuestion(text);
   if (niche) {
-    const r = await nicheSearch(a.sessionId, niche).catch(() => null);
+    const r = await nicheSearch(a.sessionId, niche, g).catch(() => null);
     if (r) {
       const rows = [...r.door.known, ...r.door.oneHop, ...r.door.outside];
       step({ tool: 'niche', label: `Finding people into ${niche.label}`, nodes: rows.filter((x) => g.people[x.personId]).map((x) => ({ kind: 'person' as const, id: x.personId })) });
