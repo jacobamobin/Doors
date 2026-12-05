@@ -53,6 +53,18 @@ function useBriefing(settled: boolean, revision: number | null): { brief: Briefi
   const [got, setGot] = useState<{ sid: string | null; b: Briefing; fresh?: Set<string> } | null>(null);
   const ready = phase === 'ready' && !!graph;
   const sid = isFixture() ? null : sessionId;
+  // people a later revision brings fly in on the map; the ones there when the briefing first showed stay put
+  const known = useRef<{ sid: string | null; ids: Set<string> } | null>(null);
+  useEffect(() => {
+    if (!ready || !graph) return;
+    const ids = Object.keys(graph.people);
+    if (!known.current || known.current.sid !== sid) { known.current = { sid, ids: new Set(ids) }; return; }
+    const seen = known.current.ids;
+    const added = ids.filter((id) => !seen.has(id));
+    if (!added.length) return;
+    for (const id of added) seen.add(id);
+    try { world()?.addPeople?.(added); } catch { /* the map may not be up */ }
+  }, [ready, sid, graph, revision]);
   useEffect(() => {
     if (!ready) return;
     if (got && got.sid === sid) return;
