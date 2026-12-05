@@ -122,10 +122,11 @@ async function deliver(store: JobStore, sessionId: string, job: JobRow, result: 
 }
 
 export async function complete(store: JobStore, jobId: string, result: JobResult): Promise<void> {
-  await store.finish(jobId, result);
   const sessions = await store.sessionsOf(jobId);
   const job = (await store.byId(jobId))!;
+  // Children are queued before this job is marked done, so a session never looks drained while work is still being handed on.
   for (const s of sessions) await deliver(store, s.sessionId, job, result, s.depth, false);
+  await store.finish(jobId, result);
 }
 
 export async function fail(store: JobStore, jobId: string, error: string): Promise<'retry' | 'dead'> {

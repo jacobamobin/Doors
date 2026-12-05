@@ -10,7 +10,7 @@ import { frontier } from './llm';
 import { PgJobStore } from './queue.pg';
 import { enqueue } from './queue';
 import { addEventUrl } from './sessions';
-import { classifyEventUrl } from './luma';
+import { classifyUserEventUrl } from './luma';
 import type { Graph, NodeRef } from './types';
 
 export type Emit = (event: 'step' | 'answer' | 'done', data: unknown) => void;
@@ -82,11 +82,14 @@ function systemPrompt(g: Graph, chips: NodeRef[]): string {
     'Skill questions ("who is good at X"): call search_sources 2-3 times IN THE SAME STEP (parallel tool calls), e.g. "computer vision", "opencv OR yolo OR image recognition"); each hit lists the people tied to that page. Answer with a people block of those people (known ones first), each reason naming the project title from the hit. Never answer with text alone when hits have people.',
     'Event names are loose: "HackAI" means "HackAI Toronto @ StanHQ". For any question about an event by name, call find_event first. Never say you cannot find an event without calling find_event. If it is on now, say so.',
     'Team-up questions ("I\'m at X, who should I team with"): call people_at on the event that is on now; rank people marked here:true first, then by projects/hackathonsEntered/shared history; every reason names a concrete project, hackathon or shared event from the tool result, one line each.',
+    'Never use gendered pronouns (he, she, him, her) unless a source says so: use the person\'s first name or "they". Never state that anyone has agreed to, accepted or is passing on an introduction.',
     'Always give up to 3 followUps that fit what you showed.',
   ].filter(Boolean).join('\n\n');
 }
 
-export async function runChat(a: { sessionId: string; text: string; chips: NodeRef[] }, emit: Emit): Promise<void> {
+export const CHAT_DEADLINE_MS = 25_000;
+
+export async function runChat(a: { sessionId: string; text: string; chips: NodeRef[]; signal?: AbortSignal }, emit: Emit): Promise<void> {
   const step = (s: Step) => emit('step', s);
   step({ tool: 'graph', label: 'Reading your graph', nodes: [] });
   const g = await loadGraph(a.sessionId);
@@ -94,8 +97,11 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
 
   // A pasted link skips the model.
   if (/^https?:\/\/\S+$/.test(text)) {
-    const spec = classifyEventUrl(text);
-    const answer: Answer = spec
+    const spec = classifyUserEventUrl(text);
+    const dupe = spec && Object.values(g.events).find((e) => e.url === (spec.payload.url as string | undefined) || e.url.replace(/\/$/, '') === text.replace(/\/$/, ''));
+    const answer: Answer = dupe
+      ? { blocks: [{ type: 'text', text: `${dupe.name} is already in your world.` }, { type: 'event', eventId: dupe.id, note: 'Already added.' }], followUps: [`Who is at ${dupe.name}?`, 'Who should I meet there?', 'Who can get me in?'] }
+      : spec
       ? { blocks: [{ type: 'confirm', action: 'add_event', label: `Add ${text.replace(/^https?:\/\/(www\.)?/, '').slice(0, 60)} to your world?`, payload: { url: text } }], followUps: [] }
       : { blocks: [{ type: 'text', text: 'That does not look like an event link.' }], followUps: [] };
     emit('answer', answer); emit('done', {}); return;
@@ -110,12 +116,15 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   const model = process.env.OPENROUTER_MODEL ?? 'anthropic/claude-sonnet-5.5';
   let final: unknown = null;
 
+  const started = Date.now();
   for (let i = 0; i < MAX_STEPS && !final; i++) {
-    const last = i === MAX_STEPS - 1;
+    if (a.signal?.aborted) return;
+    // After the deadline the model must answer with what it has.
+    const last = i === MAX_STEPS - 1 || Date.now() - started > CHAT_DEADLINE_MS * 0.6;
     const res = (await frontier().chat.completions.create({
       model, messages, tools: TOOLS, temperature: 0.2, max_tokens: 2500, reasoning: { effort: 'low' },
       tool_choice: last ? { type: 'function', function: { name: 'answer' } } : 'auto',
-    } as never)) as OpenAI.Chat.ChatCompletion;
+    } as never, { signal: AbortSignal.any([...(a.signal ? [a.signal] : []), AbortSignal.timeout(Math.max(3000, CHAT_DEADLINE_MS - (Date.now() - started)))]) })) as OpenAI.Chat.ChatCompletion;
     const msg = res.choices[0]?.message;
     if (!msg) break;
     messages.push(msg);
@@ -207,7 +216,9 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
       const rows = await sql()`select url, title, ts_headline('english', left(coalesce(markdown, ''), 20000), websearch_to_tsquery('english', ${q}), 'MaxFragments=1,MaxWords=18') as snip
         from sources where search @@ websearch_to_tsquery('english', ${q}) order by ts_rank(search, websearch_to_tsquery('english', ${q})) desc limit 12`;
       // Tie each page to the people in the graph whose edges cite it, so skills questions can answer with people.
-      const out = rows.map((r) => {
+      const hiddenNames = (await sql()`select name from people where hidden`).map((r) => String(r.name).toLowerCase()).filter((n) => n.length >= 4);
+      const clean = rows.filter((r) => { const t = `${r.title ?? ''} ${r.snip ?? ''}`.toLowerCase(); return !hiddenNames.some((n) => t.includes(n)); });
+      const out = clean.map((r) => {
         const ids = new Set<string>();
         for (const e of g.edges) if (e.sourceUrl === r.url) for (const x of [e.src, e.dst]) if (x.kind === 'person' && x.id !== g.meId && g.people[x.id]) ids.add(x.id);
         const people = [...ids].slice(0, 6).map((id) => ({ id, name: P(id)?.name, known: known.has(id) }));
@@ -312,7 +323,7 @@ export async function buildAnswer(c: Ctx, raw: unknown): Promise<Answer> {
       }
       case 'flyTo': if (inGraph(g, x.ref)) out.push({ type: 'flyTo', ref: x.ref as NodeRef }); break;
       case 'confirm': {
-        if (x.action === 'add_event' && !(typeof x.payload.url === 'string' && classifyEventUrl(x.payload.url))) break;
+        if (x.action === 'add_event' && !(typeof x.payload.url === 'string' && classifyUserEventUrl(x.payload.url))) break;
         if (x.action === 'research' && typeof x.payload.question !== 'string') break;
         out.push({ type: 'confirm', action: x.action, label: x.label, payload: x.payload });
         break;

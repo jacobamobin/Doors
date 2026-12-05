@@ -62,3 +62,12 @@ export function classifyEventUrl(url: string): JobSpec | null {
     return { kind: 'devpost_hackathon', key: m[1].toLowerCase(), payload: { subdomain: m[1].toLowerCase(), full: true } };
   return { kind: 'web_page', key: u.href, payload: { url: u.href } };
 }
+
+/** For links people type or paste: https only, and only Luma or Devpost hackathon pages (never arbitrary hosts). */
+export function classifyUserEventUrl(url: string): JobSpec | null {
+  let u: URL;
+  try { u = new URL(url.trim()); } catch { return null; }
+  if (u.protocol !== 'https:' || u.username || u.password) return null;
+  const spec = classifyEventUrl(u.href);
+  return spec && spec.kind !== 'web_page' ? spec : null;
+}

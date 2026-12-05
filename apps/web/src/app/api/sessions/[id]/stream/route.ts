@@ -1,47 +1,57 @@
 import { agentEventsAfter, itemsAfter, sessionStatus, getCandidates } from '@rooms/core';
+import { checkSession } from '../../../_guard';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 
 /**
- * Server-sent events. `?after=<agent_events seq>&afterItems=<session_items seq>` (both default 0).
- *   event: agent   data: AgentEvent {seq, at, agent, status, message, url}   id: <seq>
- *   event: item    data: {seq, kind, nodeId, addedAt}                          id: <seq>
- *   event: candidates  data: {status:'ready', candidates: Candidate[]}  (once, while the session is still choosing who it is; same shape as GET /candidates)
- *   event: status  data: {status, pending, running, done, dead, ready (depth 0-1 jobs done), settled (everything drained), pagesRead, sourcesSearched, peopleFound, eventsFound, linksFound} (sent when it changes)
+ * Server-sent events. 404 JSON for an unknown session. Resume with `?after=<agent seq>&afterItems=<item seq>` or the standard Last-Event-ID header.
+ * Every event's id is a combined cursor "<agent seq>.<item seq>", so one id resumes both streams.
+ *   event: agent       data: AgentEvent {seq, at, agent, status, message, url}
+ *   event: item        data: {seq, kind, nodeId, addedAt}
+ *   event: candidates  data: {status:'ready', candidates}   (once, while the session is still choosing who it is; same shape as GET /candidates)
+ *   event: status      data: {status, pending, running, done, dead, ready, settled, pagesRead, sourcesSearched, peopleFound, eventsFound, linksFound} (sent when it changes)
+ * ready = depth 0-1 jobs are done; settled = everything drained (the final status event, after which the stream ends with `retry: 20000` if nothing changes for 60 s).
  */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  const err = await checkSession(id);
+  if (err) return err;
   const url = new URL(req.url);
-  let afterAgent = Number(url.searchParams.get('after') ?? 0) || 0;
-  let afterItem = Number(url.searchParams.get('afterItems') ?? 0) || 0;
+  const last = (req.headers.get('last-event-id') ?? '').match(/^(\d+)\.(\d+)$/);
+  let afterAgent = Number(url.searchParams.get('after') ?? last?.[1] ?? 0) || 0;
+  let afterItem = Number(url.searchParams.get('afterItems') ?? last?.[2] ?? 0) || 0;
   const enc = new TextEncoder();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
 
   const stream = new ReadableStream({
     async start(controller) {
-      const send = (s: string) => { if (!closed) controller.enqueue(enc.encode(s)); };
-      const msg = (event: string, data: unknown, seq?: number) =>
-        send(`${seq != null ? `id: ${seq}\n` : ''}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-      req.signal.addEventListener('abort', () => { closed = true; if (timer) clearTimeout(timer); try { controller.close(); } catch { /* already closed */ } });
+      const send = (s: string) => { if (!closed) try { controller.enqueue(enc.encode(s)); } catch { closed = true; } };
+      const cursor = () => `${afterAgent}.${afterItem}`;
+      const msg = (event: string, data: unknown, withId = true) => send(`${withId ? `id: ${cursor()}\n` : ''}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      const stop = () => { closed = true; if (timer) clearTimeout(timer); try { controller.close(); } catch { /* already closed */ } };
+      req.signal.addEventListener('abort', stop);
       send('retry: 1500\n\n');
       let lastStatus = '';
       let lastBeat = Date.now();
+      let lastChange = Date.now();
       let sentCandidates = false;
       const tick = async () => {
         if (closed) return;
         try {
-          for (const e of await agentEventsAfter(id, afterAgent)) { msg('agent', e, e.seq); afterAgent = e.seq; }
-          for (const it of await itemsAfter(id, afterItem)) { msg('item', it, it.seq); afterItem = it.seq; }
+          for (const e of await agentEventsAfter(id, afterAgent)) { afterAgent = e.seq; msg('agent', e); lastChange = Date.now(); }
+          for (const it of await itemsAfter(id, afterItem)) { afterItem = it.seq; msg('item', it); lastChange = Date.now(); }
           const stObj = await sessionStatus(id);
           if (!sentCandidates && stObj.status === 'candidates') {
             const c = await getCandidates(id);
             if (c?.status === 'ready') { sentCandidates = true; send(`event: candidates\ndata: ${JSON.stringify(c)}\n\n`); }
           }
           const st = JSON.stringify(stObj);
-          if (st !== lastStatus) { lastStatus = st; send(`event: status\ndata: ${st}\n\n`); }
+          if (st !== lastStatus) { lastStatus = st; lastChange = Date.now(); send(`id: ${cursor()}\nevent: status\ndata: ${st}\n\n`); }
           if (Date.now() - lastBeat > 15_000) { send(': keep-alive\n\n'); lastBeat = Date.now(); }
+          // Nothing left to do and nothing new for a minute: end the stream; the client reconnects (slowly) if it still wants updates.
+          if (stObj.settled && Date.now() - lastChange > 60_000) { send('retry: 20000\n\n'); stop(); return; }
         } catch (e) {
           console.error('stream poll failed', String(e));
         }

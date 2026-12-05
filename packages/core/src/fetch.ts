@@ -1,3 +1,4 @@
+import { assertPublicUrl } from './net';
 import * as cheerio from 'cheerio';
 import { sql } from './sql';
 
@@ -85,7 +86,17 @@ export function createFetcher(deps: FetcherDeps = {}) {
     for (let attempt = 1; attempt <= 3; attempt++) {
       await pace(host);
       try {
-        const res = await fetchImpl(url, { headers: { 'user-agent': UA, ...(host === 'api.github.com' && process.env.GITHUB_TOKEN ? { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}) }, redirect: 'follow', signal: AbortSignal.timeout(20_000) });
+        // Public hosts only, and every redirect hop is checked the same way (no hops into loopback, link-local or private ranges).
+        let cur = url, res: Response | undefined;
+        for (let hop = 0; hop < 5; hop++) {
+          if (!deps.fetchImpl) await assertPublicUrl(cur);
+          res = await fetchImpl(cur, { headers: { 'user-agent': UA, ...(host === 'api.github.com' && process.env.GITHUB_TOKEN ? { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}) }, redirect: 'manual', signal: AbortSignal.timeout(20_000) });
+          const loc = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+          if (!loc) break;
+          cur = new URL(loc, cur).href;
+          res = undefined;
+        }
+        if (!res) throw new Error('too many redirects');
         if (res.status === 429 || res.status >= 500) {
           last = new HttpError(res.status, url);
           if (attempt < 3) await sleep(1000 * 2 ** (attempt - 1));

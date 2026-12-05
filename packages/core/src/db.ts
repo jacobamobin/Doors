@@ -146,8 +146,9 @@ export const HERE_NOW = "You're here now";
 async function mergeMaps() {
   const db = sql();
   const ev = new Map<string, string>(), pl = new Map<string, string>();
-  for (const r of await db`select id, merged_into from events where merged_into is not null`) ev.set(r.id, r.merged_into);
-  for (const r of await db`select id, merged_into from places where merged_into is not null`) pl.set(r.id, r.merged_into);
+  const [er, pr] = await Promise.all([db`select id, merged_into from events where merged_into is not null`, db`select id, merged_into from places where merged_into is not null`]);
+  for (const r of er) ev.set(r.id, r.merged_into);
+  for (const r of pr) pl.set(r.id, r.merged_into);
   const follow = (m: Map<string, string>, id: string) => { let c = id; for (let i = 0; i < 6 && m.has(c); i++) c = m.get(c)!; return c; };
   return { ev, pl, event: (id: string) => follow(ev, id), place: (id: string) => follow(pl, id) };
 }
@@ -175,31 +176,55 @@ export async function setEventLocation(id: string, lat: number | null, lng: numb
   await sql()`update events set lat = ${lat}, lng = ${lng}, place_id = ${placeId} where id = ${id}`;
 }
 
+const graphCache = new Map<string, { at: number; p: Promise<Graph> }>();
+const GRAPH_TTL_MS = 3000;
+/** Drops the short-lived graph cache (after a local change such as hiding someone). */
+export const forgetGraphs = () => graphCache.clear();
+
 /**
  * The session's graph: everything in session_items, plus the session owner, the places of its events, edges among them, and
- * anyone who has said "You're here now" at one of its events. Merged events and places resolve to the surviving row. Already visible().
+ * anyone who has said "You're here now" at one of its events (only people who picked a real Devpost or GitHub profile).
+ * Merged events and places resolve to the surviving row. Already visible(). Cached for a few seconds per session.
  */
-export async function loadGraph(sessionId: string): Promise<Graph> {
+export function loadGraph(sessionId: string, opts: { fresh?: boolean } = {}): Promise<Graph> {
+  const hit = graphCache.get(sessionId);
+  if (!opts.fresh && hit && Date.now() - hit.at < GRAPH_TTL_MS) return hit.p;
+  const p = loadGraphNow(sessionId);
+  graphCache.set(sessionId, { at: Date.now(), p });
+  p.catch(() => graphCache.delete(sessionId));
+  if (graphCache.size > 200) for (const k of graphCache.keys()) { graphCache.delete(k); if (graphCache.size <= 100) break; }
+  return p;
+}
+
+async function loadGraphNow(sessionId: string): Promise<Graph> {
   const db = sql();
-  const [s] = await db`select person_id from sessions where id = ${sessionId}`;
+  const [sRows, items, m] = await Promise.all([
+    db`select person_id from sessions where id = ${sessionId}`,
+    db`select kind, node_id from session_items where session_id = ${sessionId}`,
+    mergeMaps(),
+  ]);
+  const s = sRows[0];
   if (!s) throw new Error('unknown session');
-  const m = await mergeMaps();
-  const items = await db`select kind, node_id from session_items where session_id = ${sessionId}`;
   const ids = (k: string) => items.filter((i) => i.kind === k).map((i) => i.node_id as string);
   const eventIds = [...new Set(ids('event').map(m.event))];
   const evWithLosers = [...new Set([...eventIds, ...[...m.ev.keys()].filter((k) => eventIds.includes(m.event(k)))])];
   const here = evWithLosers.length
-    ? await db`select distinct src_id from edges where kind = 'attended' and evidence = ${HERE_NOW} and dst_id = any(${evWithLosers}::uuid[])`
+    ? await db`select distinct e.src_id from edges e join people p on p.id = e.src_id
+        where e.kind = 'attended' and e.evidence = ${HERE_NOW} and e.dst_id = any(${evWithLosers}::uuid[]) and (p.devpost is not null or p.github is not null or p.id = ${s.person_id ?? null})`
     : [];
   const personIds = [...new Set([...ids('person'), ...here.map((r) => r.src_id as string), ...(s.person_id ? [s.person_id as string] : [])])];
-  const people = personIds.length ? await db`select * from people where id = any(${personIds}::uuid[])` : [];
-  const events = eventIds.length ? await db`select * from events where id = any(${eventIds}::uuid[])` : [];
+  const [people, events] = await Promise.all([
+    personIds.length ? db`select * from people where id = any(${personIds}::uuid[])` : Promise.resolve([]),
+    eventIds.length ? db`select * from events where id = any(${eventIds}::uuid[])` : Promise.resolve([]),
+  ]);
   const placeIds = [...new Set([...ids('place').map(m.place), ...events.map((e) => e.place_id).filter(Boolean).map((x) => m.place(x as string))])] as string[];
-  const places = placeIds.length ? await db`select * from places where id = any(${placeIds}::uuid[]) and not hidden` : [];
-  const shown = new Set(places.map((r) => r.id as string));
   const plWithLosers = [...new Set([...placeIds, ...[...m.pl.keys()].filter((k) => placeIds.includes(m.place(k)))])];
   const all = [...personIds, ...evWithLosers, ...plWithLosers];
-  const rows = all.length ? await db`select * from edges where src_id = any(${all}::uuid[]) and dst_id = any(${all}::uuid[])` : [];
+  const [places, rows] = await Promise.all([
+    placeIds.length ? db`select * from places where id = any(${placeIds}::uuid[]) and not hidden` : Promise.resolve([]),
+    all.length ? db`select * from edges where src_id = any(${all}::uuid[]) and dst_id = any(${all}::uuid[])` : Promise.resolve([]),
+  ]);
+  const shown = new Set(places.map((r) => r.id as string));
   const fix = (r: { kind: string; id: string }) => ({ kind: r.kind, id: r.kind === 'event' ? m.event(r.id) : r.kind === 'place' ? m.place(r.id) : r.id });
   const seen = new Map<string, Edge>();
   for (const r of rows) {
@@ -219,6 +244,11 @@ export async function loadGraph(sessionId: string): Promise<Graph> {
   };
   return visible(g);
 }
+
+/** Puts a person back (QA clean-up). */
+export async function unhidePerson(id: string) { await sql()`update people set hidden = false where id = ${id}`; forgetGraphs(); }
+/** Clears the confirmed flag on every edge between two people (QA clean-up). */
+export async function unconfirmBetween(a: string, b: string) { await sql()`update edges set confirmed = false where (src_id = ${a} and dst_id = ${b}) or (src_id = ${b} and dst_id = ${a})`; forgetGraphs(); }
 
 /** Project titles and hackathons a person has public edges for (Devpost "Submitted X to Y"), used to say why someone fits. */
 export async function projectsOf(personIds: string[]): Promise<Record<string, { projects: string[]; hackathons: number }>> {
