@@ -49,6 +49,8 @@ export interface Event {
   postCount?: number;
   /** Cover image from the Luma listing, when there is one. */
   coverUrl?: string | null;
+  /** Registered or going count when known (the largest count seen), e.g. 88 for HackAI. */
+  attendeeCount?: number | null;
 }
 
 export interface Place {
