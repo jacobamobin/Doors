@@ -1,6 +1,7 @@
 import OpenAI from 'openai';
 import type { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
+import { gpu } from './gpu';
 
 let _frontier: OpenAI | null = null;
 /** OpenRouter client (frontier model). */
@@ -50,12 +51,12 @@ export async function extract<T>(schema: z.ZodType<T>, instruction: string, text
       { role: 'system', content: system }, { role: 'user', content: user },
       ...(problem ? [{ role: 'user' as const, content: `Your last answer was invalid (${problem}). Return corrected JSON only.` }] : []),
     ];
-    const res = await slots.run(() =>
-      client.chat.completions.create({
-        model, messages, temperature: 0, response_format: { type: 'json_object' },
-        ...(local ? { reasoning_effort: 'none' } : {}),
-      } as never),
-    );
+    // On the TELUS GPU the process-wide limiter owns concurrency (structural extraction is the live lane).
+    const create = () => client.chat.completions.create({
+      model, messages, temperature: 0, response_format: { type: 'json_object' },
+      ...(local ? { reasoning_effort: 'none' } : {}),
+    } as never);
+    const res = local ? await gpu.acquire('live').then(async (release) => { try { return await create(); } finally { release(); } }) : await slots.run(create);
     const content = (res as OpenAI.Chat.ChatCompletion).choices[0]?.message?.content ?? '';
     try {
       const parsed = schema.safeParse(parseJson(content));

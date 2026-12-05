@@ -14,6 +14,9 @@ export interface Shot {
   heading: number;
 }
 
+/** the 2D pitch: straight down, a hair off so the controls keep a bearing */
+export const FLAT_TILT = 0.0005;
+
 export class CameraRig {
   readonly camera: THREE.PerspectiveCamera;
   readonly controls: MapControls;
@@ -41,7 +44,23 @@ export class CameraRig {
     c.zoomToCursor = true;
     c.zoomSpeed = 0.9;
     c.rotateSpeed = 0.5;
-    c.addEventListener('start', () => { this.flight = null; this.tween = null; this.touchedAt = performance.now(); });
+    c.addEventListener('start', () => { this.flight = null; this.tween = null; this.touchedAt = performance.now(); this.everTouched = true; this.active = true; this.startTilt = this.current().tilt; });
+    // a pitch the user set by hand is theirs: nothing eases it again until the view mode changes
+    c.addEventListener('end', () => { this.active = false; if (Math.abs(this.current().tilt - this.startTilt) > 0.03) this.userTilted = true; });
+    // double click: half the distance, toward the point under the cursor
+    dom.addEventListener('dblclick', (e) => {
+      const r = dom.getBoundingClientRect();
+      const ndc = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+      const ray = new THREE.Raycaster();
+      ray.setFromCamera(ndc, this.camera);
+      const hit = ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), new THREE.Vector3());
+      const cur = this.current();
+      if (!hit || hit.distanceTo(cur.target) > cur.distance * 6) return;
+      this.touchedAt = performance.now(); this.everTouched = true;
+      const d = Math.max(c.minDistance, cur.distance * 0.5);
+      const k = d / cur.distance;
+      this.glide({ target: hit.clone().lerp(cur.target, k), distance: d, tilt: cur.tilt, heading: cur.heading }, 0.45);
+    });
     // the user's own move, logged where it ends (its inertia is still to come, so where it heads is not known)
     c.addEventListener('end', () => this.onWrite?.('user', this.current()));
     this.set({ target: new THREE.Vector3(0, 0, 0), distance: 3400, tilt: 0.5, heading: 0 });
@@ -65,12 +84,37 @@ export class CameraRig {
 
   /** last time the user moved the camera (ms) */
   touchedAt = 0;
+  /** the user has moved the map at least once: the idle orbit is done for good */
+  everTouched = false;
+  /** the user tilted the map by hand */
+  userTilted = false;
+  private startTilt = 0;
+  /** a hand is on the map right now */
+  active = false;
   /** radians per second of slow orbit when nothing else moves the camera; 0 for none */
   drift = 0;
 
+  /** 2D: every move keeps the map straight down and its bearing (it only pans and zooms) */
+  flat = false;
+  private flatten<T extends Partial<Shot>>(s: T): T {
+    if (!this.flat) return s;
+    return { ...s, tilt: FLAT_TILT, heading: this.current().heading };
+  }
+
   set(s: Shot) {
+    s = this.flatten(s);
     this.apply(s);
     this.onWrite?.('set', s);
+  }
+
+  /** Re-pitch around the look-at point, as if by hand but unlogged (the far-out pitch easing). */
+  pitch(tilt: number) {
+    const s = this.current();
+    s.tilt = tilt;
+    const damp = this.controls.enableDamping;
+    this.controls.enableDamping = false;
+    this.apply(s);
+    this.controls.enableDamping = damp;
   }
 
   private apply(s: Shot) {
@@ -88,6 +132,7 @@ export class CameraRig {
 
   /** Fly with a spring. `k` is stiffness: ~4 is a slow establishing move, ~12 is snappy. */
   fly(to: Partial<Shot>, k = 7) {
+    to = this.flatten(to);
     const cur = this.current();
     // keep heading continuous so we never spin the long way round
     let heading = to.heading ?? cur.heading;
@@ -100,6 +145,7 @@ export class CameraRig {
 
   /** Move to a shot over `dur` seconds (eased in and out), then hold perfectly still. */
   glide(to: Shot, dur = 1.4) {
+    to = this.flatten(to);
     const from = this.current();
     let heading = to.heading;
     while (heading - from.heading > Math.PI) heading -= Math.PI * 2;
@@ -182,7 +228,7 @@ export class CameraRig {
       this.controls.update();
     } else {
       const idle = performance.now() - this.touchedAt > 6000;
-      this.controls.autoRotate = this.drift !== 0 && idle;
+      this.controls.autoRotate = this.drift !== 0 && idle && !this.everTouched;
       // MapControls: autoRotateSpeed 1 is one turn per 60 s
       this.controls.autoRotateSpeed = (this.drift * 60) / (Math.PI * 2);
       const before = this.onWrite && !this.controls.autoRotate && performance.now() - this.touchedAt > 1500 ? this.current() : null;

@@ -1,60 +1,52 @@
 // @ts-nocheck -- TSL node typings fight swizzles and overloads; the shader graph is checked at runtime by three.
 /**
- * Time of day shared by every material: `night` is 0 by day, 0.45 at dusk, 1 at night
- * (`?tod=dusk|night`). Lit materials darken through the lights; unlit ground layers use `dim`.
- * `windows` lights a building's walls after dark: a pane per floor (3.4 m) and bay (3.2 m), about
- * two in five lit, warm with a few cool ones, averaging out to a glow from far away.
+ * The building look shared by every city material: an architectural model in soft daylight. Crisp,
+ * slightly cool near-white roofs; walls a clear step darker, shaded by which way they face (the sun
+ * side warm and light, the shade side cooler and darker); a soft contact shadow at the foot; on
+ * towers, close in, glass bands per floor that pick up a little sky. No emissive light: the accent
+ * and the people stay the most saturated, brightest things on screen.
  */
-import { color, cos, dot, float, floor, fract, length, mix, positionWorld, cameraPosition, sin, smoothstep, step, time, uniform, vec2 } from 'three/tsl';
+import { abs, cameraPosition, color, dot, float, fract, length, mix, normalize, normalWorld, positionWorld, pow, smoothstep, step, uniform, vec2 } from 'three/tsl';
 
-export const night = uniform(0);
+/** 0 in 3D, 1 straight down (2D): buildings settle to footprints with a slight shade */
+export const flat = uniform(0);
+/** how much of a building's height stands in the 2D/3D blend */
+export const flatH = () => mix(float(1), float(0.025), flat);
 
 /** the sun's side on the ground plane (x, z), normalised: matches the sun at (-900, 1600, 700) */
 const SUN_XZ = vec2(-0.79, 0.61);
-/**
- * Warm mid-tone building colour with clear faces: walls a greige that darkens a little with height
- * (towers read against the low-rise), the sun side lighter than the shade side, pale roofs and a
- * darker foot. `y` is the height on the wall (m), `h` the building's height, `n` its normal (local).
- */
-export function facade(y, h, n, seed) {
-  const low = mix(color('#cfc7bb'), color('#d6cfc4'), seed.abs());
-  const tower = mix(color('#b9b1a6'), color('#c2bab0'), seed.abs());
-  const wall = mix(low, tower, smoothstep(25, 140, h));
-  const roof = mix(color('#ebe5db'), color('#e2dbd0'), smoothstep(25, 140, h));
-  const up = smoothstep(0.5, 0.9, n.y);
-  const side = dot(n.xz, SUN_XZ).mul(0.5).add(0.5);
-  const face = mix(float(0.8), float(1.05), side);
-  // a darker foot: contact shade over the first floors
-  const ao = mix(float(0.72), float(1), smoothstep(0, 9, y));
-  return mix(wall.mul(face).mul(ao), roof, up);
-}
-/** 0 until dusk, 1 at full night */
-export const dark = smoothstep(0.45, 1, night);
-/** an unlit layer's colour after dark */
-export const dim = (c) => mix(c, c.mul(0.22).add(color('#121823').mul(0.6)), dark);
 
 /**
- * Emissive light from windows. `y` is the height on the wall (m), `n` the wall's normal (local),
- * `seed` a per-building number, `tall` 0..1 whether the building has floors worth lighting.
+ * A building's colour. `y` is the height on the wall (m), `h` the building's height, `n` its normal
+ * (local), `seed` a per-building number in -1..1.
  */
-export function windows(y, n, seed, tall) {
-  const p = positionWorld.xz;
-  const along = dot(p, vec2(n.z.negate(), n.x)).div(3.2);
-  const fy = y.div(3.4);
-  const cell = vec2(floor(along), floor(fy));
-  const h = fract(sin(dot(cell, vec2(12.9898, 78.233)).add(seed.mul(43.13))).mul(43758.5453));
-  // a slow life: each window has its own ~25 s beat, and on some beats it switches (never a strobe)
-  const beat = floor(time.mul(0.04).add(h.mul(13.7)));
-  const turn = fract(sin(beat.mul(91.3).add(h.mul(311.7))).mul(43758.5453));
-  const lit = step(0.74, mix(h, turn, 0.16)).mul(float(0.9).add(sin(time.mul(0.5).add(h.mul(40))).mul(0.1)));
-  const pane = step(0.16, fract(along)).mul(step(fract(along), 0.84)).mul(step(0.22, fract(fy))).mul(step(fract(fy), 0.82));
-  // far away the panes are below a pixel: their average instead
+export function facade(y, h, n, seed) {
+  const low = mix(color('#d9d3ca'), color('#e0dad1'), seed.abs());
+  const tower = mix(color('#cbc8c4'), color('#d3d1cd'), seed.abs());
+  const wall = mix(low, tower, smoothstep(25, 140, h));
+  // in 2D the roofs read as footprints: a soft grey step below the white ground
+  const roof = mix(mix(color('#fbfcfd'), color('#f4f6f8'), seed.abs()), mix(color('#e4e2df'), color('#dcdad6'), seed.abs()), flat);
+  const up = smoothstep(0.5, 0.9, n.y);
+  // directional shading: the sun side warm and full, the shade side a cooler, darker step
+  const side = dot(n.xz, SUN_XZ).mul(0.5).add(0.5);
+  const shade = mix(wall.mul(color('#e4e8f0')).mul(0.84), wall.mul(1.04), smoothstep(0.15, 0.85, side));
+  // contact shadow over the first floors, and a lift toward the top of tall things
+  const ao = mix(float(0.66), float(1), smoothstep(0, 10, y).pow(0.8));
+  const lift = mix(float(0.98), float(1.05), smoothstep(20, 220, y));
+  return mix(shade.mul(ao).mul(lift), roof, up);
+}
+
+/**
+ * Glass on towers, close in: a band per floor (3.4 m) a touch darker and cooler, catching a little
+ * more sky the more obliquely it is seen. A multiplier on the facade colour; 1 where there is none.
+ */
+export function glass(y, n, h) {
   const dist = length(positionWorld.sub(cameraPosition));
-  const detail = smoothstep(3200, 1200, dist);
-  const glow = mix(float(0.05), lit.mul(pane), detail);
-  const wall = float(1).sub(step(0.5, n.y.abs())).mul(step(2.6, y)).mul(tall);
-  const tone = mix(color('#ffc27a'), color('#dfe9ff'), step(0.93, h));
-  // dusk: a few windows already on
-  const on = mix(smoothstep(0.3, 0.45, night).mul(0.35), float(1), dark);
-  return tone.mul(glow.mul(wall).mul(on).mul(1.05));
+  const near = smoothstep(4500, 1600, dist);
+  const wallSide = float(1).sub(step(0.5, n.y.abs()));
+  const band = step(0.4, fract(y.div(3.4))).mul(step(24, h)).mul(step(4, y)).mul(wallSide);
+  const v = normalize(cameraPosition.sub(positionWorld));
+  const fres = pow(float(1).sub(abs(dot(normalWorld, v))), 2);
+  const tint = mix(color('#c9d4e2'), color('#e9eef5'), fres);
+  return mix(color('#ffffff'), tint, band.mul(near).mul(0.55));
 }

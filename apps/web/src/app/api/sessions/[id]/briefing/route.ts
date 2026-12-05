@@ -1,4 +1,4 @@
-import { briefingFor } from '@rooms/core';
+import { agentTotals, briefingFor } from '@rooms/core';
 import { bad, checkSession } from '../../../_guard';
 
 export const dynamic = 'force-dynamic';
@@ -21,7 +21,9 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   const err = await checkSession(id);
   if (err) return err;
   try {
-    return Response.json(await briefingFor(id), { headers: { 'Cache-Control': 'no-store' } });
+    // revision (additive) grows whenever a GPU agent writes for this session: new verified ties can add doors or change tiers.
+    const [b, t] = await Promise.all([briefingFor(id), agentTotals(id).catch(() => null)]);
+    return Response.json({ ...b, revision: t?.revision ?? 0 }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (e) {
     console.error('briefing failed', String(e));
     return bad('Temporarily unavailable', 503);

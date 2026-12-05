@@ -18,10 +18,17 @@ export interface SwarmAgent {
   found: { people: number; events: number; projects: number; links: number };
   parentId?: string;
   depth: number;
+  /** Additive: the page this agent read (url, title) and whether it was read now or recalled from a stored copy. */
+  url?: string | null;
+  title?: string | null;
+  recalled?: boolean;
+  /** GPU agents only (docs/swarm.md): role, lane 1..128, goal, tool calls so far, model, where it ran, tokens from the response usage. */
+  gpu?: { role: string; slot: number | null; goal: string | null; steps: { tool: string; arg: string; ms: number; bytes: number; ok: boolean; note?: string }[];
+    model: string | null; ranOn: string | null; promptTokens: number; completionTokens: number; found: Record<string, unknown> };
 }
 export interface Swarm {
   agents: SwarmAgent[];
-  totals: { agents: number; running: number; queued: number; done: number; cached: number; failed: number; people: number; events: number; projects: number; sources: number };
+  totals: { agents: number; running: number; queued: number; done: number; cached: number; failed: number; people: number; events: number; projects: number; sources: number; pages: number };
   /** Same definitions as GET /status: ready = the person is picked and depth 0-1 jobs are done; settled = nothing left to run or deliver. */
   ready: boolean;
   settled: boolean;
@@ -50,10 +57,11 @@ export function swarmLabel(kind: string, p: Record<string, unknown>): string {
   }
 }
 
-type Found = { url: string | null; people: string[]; events: string[]; next: string[] };
+type Found = { url: string | null; people: string[]; events: string[]; next: string[]; data?: Record<string, unknown> | null };
 // A finished job's result never changes, so what it found is read once per process and kept.
 const FOUND = new Map<string, Found>();
 const LIVE = new Map<string, { at: number; p: Promise<Swarm> }>();
+const TITLES = new Map<string, string>();
 
 /** The swarm for one session. Polling-cheap: one lean query per call (no job results), shared by
  * callers within 300 ms; a settled swarm is kept for 30 s; results are read once per finished job. */
@@ -71,35 +79,45 @@ async function loadSwarm(sessionId: string): Promise<Swarm> {
   const rows = await sql()<{ id: string; kind: string; status: string; depth: number; delivering: boolean; dedupe_key: string; payload: Record<string, unknown>; locked_at: Date | null; finished_at: Date | null; created_at: Date; session_at: Date }[]>`
     select j.id, j.kind, j.status, sj.depth, sj.delivering, j.dedupe_key, j.payload, j.locked_at, j.finished_at, j.created_at, s.created_at as session_at
     from session_jobs sj join jobs j on j.id = sj.job_id join sessions s on s.id = sj.session_id
-    where sj.session_id = ${sessionId} order by sj.depth, j.created_at limit 1000`;
+    where sj.session_id = ${sessionId} order by sj.depth, j.created_at limit 4000`;
   const need = rows.filter((r) => r.status === 'done' && !FOUND.has(r.id)).map((r) => r.id);
   if (need.length) {
-    const got = await sql()<{ id: string; url: string | null; people: string[]; events: string[]; next: string[] }[]>`
+    const got = await sql()<{ id: string; url: string | null; people: string[]; events: string[]; next: string[]; data: Record<string, unknown> | null }[]>`
       select j.id, j.result->>'url' as url,
+        case when j.kind like 'agent\\_%' then (j.result->'data') - 'facts' end as data,
         array(select n->>'id' from jsonb_array_elements(case when jsonb_typeof(j.result->'nodes') = 'array' then j.result->'nodes' else '[]' end) n where n->>'kind' = 'person') as people,
         array(select n->>'id' from jsonb_array_elements(case when jsonb_typeof(j.result->'nodes') = 'array' then j.result->'nodes' else '[]' end) n where n->>'kind' = 'event') as events,
         array(select (n->>'kind') || ':' || (n->>'key') from jsonb_array_elements(case when jsonb_typeof(j.result->'next') = 'array' then j.result->'next' else '[]' end) n) as next
       from jobs j where j.id = any(${need}::uuid[])`;
-    for (const g of got) FOUND.set(g.id, { url: g.url, people: g.people ?? [], events: g.events ?? [], next: g.next ?? [] });
+    for (const g of got) FOUND.set(g.id, { url: g.url, people: g.people ?? [], events: g.events ?? [], next: g.next ?? [], data: g.data });
     while (FOUND.size > 50_000) FOUND.delete(FOUND.keys().next().value!);
   }
+  // Page titles from the stored pages (read once per url per process).
+  const want = [...new Set(rows.map((r) => FOUND.get(r.id)?.url ?? (typeof r.payload?.url === 'string' ? (r.payload.url as string) : null)).filter((u): u is string => !!u && !TITLES.has(u)))];
+  if (want.length) {
+    const got = await sql()<{ url: string; title: string | null }[]>`select url, title from sources where url = any(${want}::text[])`;
+    for (const u of want) TITLES.set(u, got.find((g) => g.url === u)?.title?.slice(0, 160) ?? '');
+    while (TITLES.size > 50_000) TITLES.delete(TITLES.keys().next().value!);
+  }
   const st = await state;
-  return swarmOf(rows.map((r) => { const f = FOUND.get(r.id); return { ...r, url: f?.url ?? null, people: f?.people ?? null, events: f?.events ?? null, next: f?.next ?? null }; }), st);
+  return swarmOf(rows.map((r) => { const f = FOUND.get(r.id); return { ...r, url: f?.url ?? null, people: f?.people ?? null, events: f?.events ?? null, next: f?.next ?? null, data: f?.data ?? null }; }), st, new Map([...TITLES].filter(([, t]) => !!t)));
 }
 
 /** Builds the swarm from job rows (pure, for tests). */
-export function swarmOf(rows: { id: string; kind: string; status: string; depth: number; delivering?: boolean; dedupe_key: string; payload: Record<string, unknown>; locked_at: Date | string | null; finished_at: Date | string | null; created_at: Date | string; session_at: Date | string; url: string | null; people: string[] | null; events: string[] | null; next: string[] | null }[], state?: { ready: boolean; settled: boolean }): Swarm {
+export function swarmOf(rows: { id: string; kind: string; status: string; depth: number; delivering?: boolean; dedupe_key: string; payload: Record<string, unknown>; locked_at: Date | string | null; finished_at: Date | string | null; created_at: Date | string; session_at: Date | string; url: string | null; people: string[] | null; events: string[] | null; next: string[] | null; data?: Record<string, unknown> | null; title?: string | null }[], state?: { ready: boolean; settled: boolean }, titles?: Map<string, string>): Swarm {
   const t = (d: Date | string | null) => (d == null ? null : new Date(d).getTime());
   // A parent is the job whose result linked this one, and only when it sits a level above it.
   const depthOf = new Map(rows.map((r) => [r.dedupe_key, r.depth]));
   const parentOf = new Map<string, string>();
   for (const r of rows) for (const k of r.next ?? []) if (!parentOf.has(k) && (depthOf.get(k) ?? -1) > r.depth) parentOf.set(k, r.id);
-  const people = new Set<string>(), events = new Set<string>(), sources = new Set<string>();
+  const people = new Set<string>(), events = new Set<string>(), sources = new Set<string>(), pages = new Set<string>();
   let projects = 0, open = 0;
   const agents: SwarmAgent[] = rows.map((r) => {
     const fin = t(r.finished_at), lock = t(r.locked_at), sess = t(r.session_at)!;
     const status: SwarmStatus = r.status === 'pending' ? 'queued' : r.status === 'running' ? 'running' : r.status === 'dead' ? 'failed' : fin != null && fin < sess ? 'cached' : 'done';
-    if (r.status === 'pending' || r.status === 'running' || r.delivering) open++;
+    // GPU agents add to a world that is already built: they never hold ready or settled open.
+    const gpuAgent = r.kind.startsWith('agent_');
+    if (!gpuAgent && (r.status === 'pending' || r.status === 'running' || r.delivering)) open++;
     const next = r.next ?? [];
     const proj = r.kind === 'devpost_project' ? 1 : next.filter((k) => k.startsWith('devpost_project:')).length;
     for (const p of r.people ?? []) people.add(p);
@@ -108,16 +126,28 @@ export function swarmOf(rows: { id: string; kind: string; status: string; depth:
     if (source && status !== 'queued') sources.add(source);
     if (status === 'done' || status === 'cached') projects += r.kind === 'devpost_project' ? 1 : 0;
     const parentId = parentOf.get(r.dedupe_key);
-    return { id: r.id, kind: KIND[r.kind] ?? r.kind.replace(/_/g, ' '), label: swarmLabel(r.kind, r.payload ?? {}), source, status,
+    const url = r.url ?? (typeof r.payload.url === 'string' ? r.payload.url : null);
+    if (url && (status === 'done' || status === 'cached') && r.kind !== 'agent_verifier') pages.add(url);
+    const d = (r.data ?? {}) as Record<string, unknown>;
+    const p = r.payload ?? {};
+    const extra = {
+      url, title: (typeof d.title === 'string' ? d.title : typeof p.title === 'string' ? p.title : null) ?? (url ? titles?.get(url) ?? null : null),
+      // Recalled: served from a stored result (a cached job) or an agent that read only stored pages.
+      recalled: status === 'cached' || (gpuAgent && d.recalled === true),
+      ...(gpuAgent ? { gpu: { role: r.kind.slice(6), slot: (p.slot as number | null) ?? null, goal: (p.goal as string | null) ?? null, steps: (p.steps as never[]) ?? [],
+        model: (d.model as string | null) ?? null, ranOn: (d.ranOn as string | null) ?? null, promptTokens: Number(d.promptTokens ?? 0), completionTokens: Number(d.completionTokens ?? 0), found: (d.found as Record<string, unknown>) ?? {} } } : {}),
+    };
+    return { ...extra, id: r.id, kind: KIND[r.kind] ?? r.kind.replace(/_/g, ' '), label: swarmLabel(r.kind, r.payload ?? {}), source, status,
       startedAt: lock != null ? new Date(lock).toISOString() : null, finishedAt: fin != null ? new Date(fin).toISOString() : null,
-      ms: lock != null && fin != null && fin >= lock ? fin - lock : null,
+      // A recalled (cached) row has no run time of its own in this session: no duration is shown for it.
+      ms: status !== 'cached' && lock != null && fin != null && fin >= lock ? fin - lock : null,
       found: { people: (r.people ?? []).length, events: (r.events ?? []).length, projects: proj, links: next.length },
       depth: r.depth, ...(parentId && parentId !== r.id ? { parentId } : {}) };
   });
   const n = (s: SwarmStatus) => agents.filter((a) => a.status === s).length;
   return {
     agents,
-    totals: { agents: agents.length, running: n('running'), queued: n('queued'), done: n('done'), cached: n('cached'), failed: n('failed'), people: people.size, events: events.size, projects, sources: sources.size },
+    totals: { agents: agents.length, running: n('running'), queued: n('queued'), done: n('done'), cached: n('cached'), failed: n('failed'), people: people.size, events: events.size, projects, sources: sources.size, pages: pages.size },
     // The session's own readiness when known (a fresh session's lone finished name lookup is not "settled").
     ready: state ? state.ready : agents.length > 0 && open === 0,
     settled: state ? state.settled && open === 0 : agents.length > 0 && open === 0,

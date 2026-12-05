@@ -3,7 +3,7 @@
  * The downtown skyline: every building from Eglinton Ave to the lake, Dufferin St to the DVP
  * (public/geo/buildings.json, from OpenStreetMap, built by scripts/osm-buildings.mts), extruded to
  * its real height in the same material as the city round you (./buildings.ts): soft lit walls, a
- * pale roof, a darker foot, window bands on towers close in, lit windows at night.
+ * pale roof, a darker foot, glass bands on towers close in.
  *
  * Fast enough for a laptop: merged geometry in ~1 km cells (frustum culled), three height classes per
  * cell (low ones only close in, mid-rise to ~16 km, towers over ~60 m always), built a slice per frame
@@ -13,8 +13,8 @@
 import * as THREE from 'three/webgpu';
 import { ShapeUtils, Vector2 } from 'three';
 import { attribute, cameraPosition, color, float, fract, max, mix, normalLocal, positionLocal, positionWorld, smoothstep, step, uniform, vec3 } from 'three/tsl';
-import { cityFade, rim } from './buildings';
-import { facade, night, windows } from './light';
+import { cityFade, rim, ripple } from './buildings';
+import { facade, flatH, glass } from './light';
 import { toLocal, type LatLng } from './projection';
 
 interface Data { box: { s: number; w: number; n: number; e: number }; b: number[][] }
@@ -28,8 +28,6 @@ export const LANDMARKS = {
 const CELL = 1100; // metres
 const CLASSES = [0, 22, 60]; // low, mid, tower (metres)
 
-/** 0 = day, 1 = night (`?tod=night|dusk`), shared with every material: see light.ts */
-export { night };
 const camDist = uniform(3000);
 const homeR = uniform(1600);
 
@@ -231,10 +229,13 @@ export class Builder {
 
 /** how much of a building stands: not inside the city round you, sunk in the network view */
 function standing(d: THREE.Node) {
+  // the entrance: the wave from you raises the rest of the city as it passes (2.2 km wide, so the
+  // skyline swells rather than snaps), then 2D flattens it to footprints
+  const risen = smoothstep(d, d.add(2200), ripple).mul(flatH());
   // inside the city round you that city stands (it rises with its own wave, to its rim); past it, this one
   const away = step(homeR, d);
   // every building stands at every distance: the whole city to the horizon, no height cut-off
-  return away.mul(float(1).sub(cityFade.mul(0.98)));
+  return away.mul(float(1).sub(cityFade.mul(0.98))).mul(risen);
 }
 
 function material() {
@@ -243,28 +244,14 @@ function material() {
   const up = standing(d);
   mat.positionNode = vec3(positionLocal.x, positionLocal.y.mul(up), positionLocal.z);
   const y = positionLocal.y.mul(up);
-  const wall = mix(color('#e9e8e3'), color('#f5f3ee'), sd.abs());
-  const roof = color('#fbfaf7');
-  const isRoof = normalLocal.y.clamp(0, 1);
-  // a darker foot, like the city round you
-  const ao = mix(float(0.8), float(1), smoothstep(0, 12, y));
-  // window bands on towers, close in: a floor every 3.4 m, glass a little darker than the spandrel
-  const near = smoothstep(4200, 1800, positionWorld.sub(cameraPosition).length());
-  const band = step(0.42, fract(y.div(3.4))).mul(step(28, h)).mul(float(1).sub(isRoof)).mul(step(4, y));
-  const glass = float(1).sub(band.mul(near).mul(0.07));
-  // high things catch a little more light: the skyline reads against the haze
-  const lift = mix(float(0.97), float(1.03), smoothstep(20, 200, y));
-  mat.colorNode = facade(y, h, normalLocal, sd).mul(glass).mul(lift);
-  // after dark: lit windows on everything with floors
-  mat.emissiveNode = windows(y, normalLocal, sd, step(7, h));
+  mat.colorNode = facade(y, h, normalLocal, sd).mul(glass(y, normalLocal, h));
   return mat;
 }
 
 function landmarkMaterial() {
   const mat = new THREE.MeshLambertNodeMaterial();
   const y = positionWorld.y;
-  mat.colorNode = mix(color('#bcb6ac'), color('#e2ded6'), smoothstep(0, 400, y));
-  mat.positionNode = vec3(positionLocal.x, positionLocal.y.mul(max(float(1).sub(cityFade.mul(0.98)), 0.02)), positionLocal.z);
-  mat.emissiveNode = color('#ffd9a0').mul(night.mul(0.35));
+  mat.colorNode = mix(color('#c4c1bc'), color('#eceae6'), smoothstep(0, 400, y));
+  mat.positionNode = vec3(positionLocal.x, positionLocal.y.mul(max(float(1).sub(cityFade.mul(0.98)), 0.02)).mul(flatH()), positionLocal.z);
   return mat;
 }

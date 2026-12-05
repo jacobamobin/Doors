@@ -35,7 +35,7 @@ export class PgJobStore implements JobStore {
       from (select count(*)::int as total,
               (count(*) filter (where sj.depth >= 2 and x.kind <> 'devpost_hackathon'))::int as deep,
               (count(*) filter (where x.kind = 'devpost_hackathon'))::int as hackathons
-            from session_jobs sj join jobs x on x.id = sj.job_id where sj.session_id = ${sessionId}) c
+            from session_jobs sj join jobs x on x.id = sj.job_id where sj.session_id = ${sessionId} and x.kind not like 'agent\\_%') c
       left join jobs j on j.dedupe_key = ${dedupeKey}`;
     const r = rows[0];
     return { job: r.id ? toJob(r) : null, inSession: !!r.in_session, total: r.total, deep: r.deep, hackathons: r.hackathons };
@@ -78,11 +78,11 @@ export class PgJobStore implements JobStore {
     return rows.map((r) => ({ sessionId: r.session_id, depth: r.depth }));
   }
   async countForSession(sessionId: string) {
-    const [r] = await this.db<{ n: number }[]>`select count(*)::int as n from session_jobs where session_id = ${sessionId}`;
+    const [r] = await this.db<{ n: number }[]>`select count(*)::int as n from session_jobs sj join jobs x on x.id = sj.job_id where sj.session_id = ${sessionId} and x.kind not like 'agent\\_%'`;
     return r.n;
   }
   async countAtDepth(sessionId: string, depth: number) {
-    const [r] = await this.db<{ n: number }[]>`select count(*)::int as n from session_jobs where session_id = ${sessionId} and depth >= ${depth}`;
+    const [r] = await this.db<{ n: number }[]>`select count(*)::int as n from session_jobs sj join jobs x on x.id = sj.job_id where sj.session_id = ${sessionId} and sj.depth >= ${depth} and x.kind not like 'agent\\_%'`;
     return r.n;
   }
   async addItems(sessionId: string, nodes: NodeRef[]) {
@@ -97,7 +97,10 @@ export class PgJobStore implements JobStore {
   async claim() {
     const rows = await this.db<Row[]>`
       update jobs set status = 'running', locked_at = now()
-      where id = (select id from jobs where status = 'pending' order by coalesce((select min(depth) from session_jobs sj where sj.job_id = jobs.id), 0), created_at for update skip locked limit 1)
+      where id = (select id from jobs where status = 'pending'
+        -- Interactive sessions first: a prewarm session's jobs rank 10 levels lower, so a person signing in during the batch is never behind it.
+        order by coalesce((select min(sj.depth + case when s.status = 'prewarm' then 10 else 0 end) from session_jobs sj join sessions s on s.id = sj.session_id where sj.job_id = jobs.id), 0), created_at
+        for update skip locked limit 1)
       returning id, kind, dedupe_key, payload, status, attempts, finished_at, result, error`;
     return rows[0] ? toJob(rows[0]) : null;
   }
