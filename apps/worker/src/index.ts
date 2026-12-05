@@ -1,4 +1,4 @@
-import { PgJobStore, runJob, sql } from '@rooms/core';
+import { PgJobStore, gpu, gpuStats, gpuConfigured, runJob, sessionsNeedingRun, sql, startLiveRun, SWARM_SECONDS, SWARM_WIDTH } from '@rooms/core';
 import { handlers } from './handlers/index';
 
 const db = sql();
@@ -21,6 +21,27 @@ const reaper = setInterval(async () => {
     if (n) console.log(`reaped ${n} stale jobs`);
   } catch (e) { console.error('reap failed', String(e)); }
 }, 60_000);
+
+// The GPU swarm (docs/swarm.md): every picked session gets one live run (SWARM_WIDTH lanes for SWARM_SECONDS) on the TELUS GPU,
+// outside the job loop's slots. Ready never waits on it: its rows sit at depth 3.
+const liveRuns = new Set<string>();
+const swarmLoop = gpuConfigured() && process.env.SWARM_OFF !== '1' ? setInterval(async () => {
+  if (stopping) return;
+  try {
+    for (const s of await sessionsNeedingRun()) {
+      if (liveRuns.has(s.id)) continue;
+      liveRuns.add(s.id);
+      const t0 = Date.now();
+      void startLiveRun(s.id, s.person_id).then((st) => { if (st) console.log(`swarm ${s.id.slice(0, 8)}: ${st.tasks} agent tasks, ${st.tokens} tokens, ${st.ties} ties, ${st.roles} roles in ${Math.round((Date.now() - t0) / 1000)} s (${st.endedBy})`); })
+        .catch((e) => console.error('swarm failed', String(e))).finally(() => liveRuns.delete(s.id));
+    }
+  } catch (e) { console.error('swarm poll failed', String(e).slice(0, 200)); }
+}, 500) : null;
+if (swarmLoop) console.log(`swarm on: ${SWARM_WIDTH} lanes for ${SWARM_SECONDS} s per session (SWARM_OFF=1 turns it off)`);
+// Model Hub is shared: log our slots in use every 10 s while the GPU is busy.
+const slotLog = setInterval(() => {
+  if (gpu.inflight || liveRuns.size) console.log(`gpu slots in use ${gpu.inflight}/${gpu.width} (cap ${gpu.cap})${gpu.clampedFor ? `, clamped: ${gpu.clampedFor}` : ''}; calls ${gpuStats.calls}, busy ${gpuStats.busy}, tokens ${gpuStats.promptTokens + gpuStats.completionTokens}`);
+}, 10_000);
 
 // One dispatcher claims jobs while there is capacity; each job runs on its own.
 while (!stopping) {
@@ -51,5 +72,8 @@ async function runOneDetached(): Promise<boolean> {
 console.log(`draining ${running} running jobs`);
 while (running > 0) await sleep(200);
 clearInterval(reaper);
+if (swarmLoop) clearInterval(swarmLoop);
+clearInterval(slotLog);
+while (liveRuns.size) await sleep(200);
 await db.end();
 console.log('worker stopped, jobs run:', ran);

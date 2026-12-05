@@ -132,7 +132,7 @@ export function createFetcher(deps: FetcherDeps = {}) {
     return { url, html: j.data?.html ?? '', markdown: j.data?.markdown ?? '', title: j.data?.metadata?.title ?? '' };
   }
 
-  async function load(url: string, opts: { render?: boolean; now?: number }): Promise<Page> {
+  async function load(url: string, opts: { render?: boolean; now?: number; direct?: boolean }): Promise<Page> {
     const now = opts.now ?? clock();
     const hit = await cache.get(url, WEEK, now);
     if (hit) return hit;
@@ -147,13 +147,15 @@ export function createFetcher(deps: FetcherDeps = {}) {
         if (!(e instanceof HttpError && (e.status === 403 || e.status === 401 || e.status === 451))) throw e;
       }
     }
+    // direct: free fetches only (the agent swarm never spends Firecrawl credits).
+    if (!page && opts.direct) throw new Error(`no direct read of ${url}`);
     if (!page) page = await firecrawl(url);
     await cache.put(page, now);
     return page;
   }
 
   return {
-    fetchPage(url: string, opts: { render?: boolean; now?: number } = {}): Promise<Page> {
+    fetchPage(url: string, opts: { render?: boolean; now?: number; direct?: boolean } = {}): Promise<Page> {
       const existing = inflight.get(url);
       if (existing) return existing;
       const p = load(url, opts).finally(() => inflight.delete(url));
@@ -164,7 +166,7 @@ export function createFetcher(deps: FetcherDeps = {}) {
 }
 
 const shared = createFetcher();
-export const fetchPage = (url: string, opts?: { render?: boolean }) => shared.fetchPage(url, opts);
+export const fetchPage = (url: string, opts?: { render?: boolean; direct?: boolean }) => shared.fetchPage(url, opts);
 
 // ---------------------------------------------------------------- search
 

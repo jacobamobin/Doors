@@ -2,7 +2,10 @@ import type { NodeRef } from './types';
 
 export type JobKind =
   | 'resolve_candidates' | 'devpost_profile' | 'devpost_project' | 'devpost_hackathon'
-  | 'luma_event' | 'github_profile' | 'web_page' | 'place_research' | 'noop';
+  | 'luma_event' | 'github_profile' | 'web_page' | 'place_research' | 'noop'
+  // The GPU swarm (docs/swarm.md): a live run per session, a chat question, and the agents' own rows.
+  | 'swarm_run' | 'swarm_ask'
+  | 'agent_reader' | 'agent_profile' | 'agent_scout' | 'agent_relationship' | 'agent_company' | 'agent_event' | 'agent_verifier' | 'agent_answer';
 
 export interface JobSpec {
   kind: JobKind; key: string; payload: Record<string, unknown>;
