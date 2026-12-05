@@ -8,6 +8,7 @@ import { computeDoor, knows, pathBetween, sharedHistory } from './graph';
 import { searchWeb } from './fetch';
 import { frontier } from './llm';
 import { PgJobStore } from './queue.pg';
+import { describeConnection, findPersonLoose } from './connect';
 import { enqueue } from './queue';
 import { addEventUrl } from './sessions';
 import { classifyUserEventUrl } from './luma';
@@ -24,7 +25,7 @@ const modelBlock = z.discriminatedUnion('type', [
   z.object({ type: z.literal('text'), text: z.string() }),
   z.object({ type: z.literal('people'), title: z.string(), people: z.array(z.object({ personId: z.string(), reason: z.string() })) }),
   z.object({ type: z.literal('intro'), personId: z.string(), why: z.string() }),
-  z.object({ type: z.literal('path'), toId: z.string() }),
+  z.object({ type: z.literal('path'), toId: z.string(), fromId: z.string().optional() }),
   z.object({ type: z.literal('event'), eventId: z.string(), note: z.string().nullish() }),
   z.object({ type: z.literal('schedule'), title: z.string(), eventIds: z.array(z.string()) }),
   z.object({ type: z.literal('place'), placeId: z.string(), note: z.string().nullish() }),
@@ -105,6 +106,20 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
       ? { blocks: [{ type: 'confirm', action: 'add_event', label: `Add ${text.replace(/^https?:\/\/(www\.)?/, '').slice(0, 60)} to your world?`, payload: { url: text } }], followUps: [] }
       : { blocks: [{ type: 'text', text: 'That does not look like an event link.' }], followUps: [] };
     emit('answer', answer); emit('done', {}); return;
+  }
+
+  // "How do A and B connect?": the route between those two people, in a sentence the code writes.
+  const conn = /\bhow (?:do|are|does|did)\s+(.+?)\s+(?:and|&)\s+(.+?)\s+(?:connect|connected|related|know each other|linked)\b/i.exec(text);
+  if (conn) {
+    const pa = findPersonLoose(g, conn[1]), pb = findPersonLoose(g, conn[2]);
+    if (pa && pb && pa.id !== pb.id) {
+      const c = describeConnection(g, pa.id, pb.id);
+      step({ tool: 'path_between', label: `Tracing a route between ${firstName(pa.name)} and ${firstName(pb.name)}`, nodes: [{ kind: 'person', id: pa.id }, ...(c?.steps ?? []).map((s) => ({ kind: 'person' as const, id: s.personId }))] });
+      const answer: Answer = c
+        ? { blocks: [{ type: 'text', text: c.text }, { type: 'path', toId: pb.id, fromId: pa.id, steps: c.steps }], followUps: [`Intro me to ${firstName(pb.name)}`, `What have ${firstName(pa.name)} and I built together?`, `Who else is close to ${firstName(pa.name)}?`] }
+        : { blocks: [{ type: 'text', text: `I can't find a link between ${pa.name} and ${pb.name} in your graph yet.` }], followUps: [`Who is close to ${firstName(pa.name)}?`, `Who is close to ${firstName(pb.name)}?`, 'Who should I meet next?'] };
+      emit('answer', answer); emit('done', {}); return;
+    }
   }
 
   // "Who can get me into / hired at / to X": resolve X from the graph and answer with a door block, no model round trips.
@@ -331,8 +346,9 @@ export async function buildAnswer(c: Ctx, raw: unknown): Promise<Answer> {
         break;
       }
       case 'path': {
-        const steps = g.people[x.toId] ? pathBetween(g, g.meId, x.toId) : null;
-        if (steps) out.push({ type: 'path', toId: x.toId, steps });
+        const from = x.fromId && g.people[x.fromId] ? x.fromId : g.meId;
+        const steps = g.people[x.toId] ? pathBetween(g, from, x.toId) : null;
+        if (steps) out.push({ type: 'path', toId: x.toId, ...(from !== g.meId ? { fromId: from } : {}), steps });
         break;
       }
       case 'event': if (g.events[x.eventId]) out.push({ type: 'event', eventId: x.eventId, note: x.note ?? null }); break;

@@ -1,0 +1,21 @@
+import { describe, expect, test } from 'vitest';
+import { describeConnection, findPersonLoose } from './connect';
+import type { Graph, Person } from './types';
+
+const p = (id: string, name: string, o: Partial<Person> = {}): Person => ({ id, name, photoUrl: null, headline: null, devpost: null, github: null, lumaId: null, x: null, instagram: null, email: null, site: null, publicRole: null, confidence: 0.9, hidden: false, ...o });
+const e = (id: string, a: string, b: string, evidence: string) => ({ id, src: { kind: 'person' as const, id: a }, dst: { kind: 'person' as const, id: b }, kind: 'teammate' as const, evidence, sourceUrl: 'https://x/' + id, confidence: 0.9, confirmed: false });
+
+describe('describeConnection', () => {
+  const g: Graph = {
+    meId: 'me', places: {}, events: {},
+    people: Object.fromEntries([p('me', 'Jacob Mobin'), p('eth', 'Ethan Chan', { devpost: 'ethanchac' }), p('aat', 'Aathithya Ananth'), p('yaz', 'Yazan Vickneswaran')].map((x) => [x.id, x])),
+    edges: [e('1', 'eth', 'yaz', 'Built "X" together'), e('2', 'yaz', 'aat', 'Built "Y" together')],
+  };
+  test('names the people on the route, with no stray digits', () => {
+    const a = findPersonLoose(g, 'ethanchac')!, b = findPersonLoose(g, 'Aathithya')!;
+    const c = describeConnection(g, a.id, b.id)!;
+    expect(c.text).toBe('Ethan Chan and Aathithya Ananth connect through Yazan Vickneswaran. First link: Built "X" together.');
+    expect(c.text).not.toMatch(/\b0\b/);
+    expect(c.steps.map((s) => s.personId)).toEqual(['yaz', 'aat']);
+  });
+});

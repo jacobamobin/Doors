@@ -8,7 +8,7 @@ export type Block =
   | { type: 'text'; text: string } // max two sentences
   | { type: 'people'; title: string; people: { personId: string; reason: string; sourceUrl: string | null }[] }
   | { type: 'intro'; personId: string; why: string; history: SharedHistory; path: PathStep[] | null }
-  | { type: 'path'; toId: string; steps: PathStep[] }
+  | { type: 'path'; toId: string; /** Start of the route when it is not the user ("how do A and B connect"). */ fromId?: string; steps: PathStep[] }
   | { type: 'event'; eventId: string; note: string | null }
   | { type: 'schedule'; title: string; items: { eventId: string; peopleIds: string[] }[] }
   | { type: 'place'; placeId: string; note: string | null }

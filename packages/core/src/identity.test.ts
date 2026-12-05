@@ -29,3 +29,15 @@ describe('identity', () => {
     expect(m).toMatchObject({ name: 'Zed', confidence: 0.5, hidden: false, devpost: null });
   });
 });
+
+import { tidyName } from './identity';
+describe('tidyName', () => {
+  test('derives first names from usernames and title-cases', () => {
+    expect(tidyName('isabellazhong Zhong', 'isabellazhong')).toBe('Isabella Zhong');
+    expect(tidyName('yazanthvick Vickneswaran', 'yazanthvick')).toBe('Yazanth Vickneswaran');
+    expect(tidyName('ethanchac cha', 'ethanchac')).toBe('Ethan Chac');
+    expect(tidyName('david chen', 'dchen')).toBe('David Chen');
+    expect(tidyName('Jacob Mobin', 'jacobamobin')).toBe('Jacob Mobin');
+    expect(tidyName('Gioia de Leonardis', null)).toBe('Gioia de Leonardis');
+  });
+});
