@@ -4,7 +4,7 @@ import { buildDoorResponse, bestSource, inGraph, type Answer, type Block, type S
 import { sql } from './sql';
 import { loadGraph, projectsOf, HERE_NOW } from './db';
 import { parseCityQuestion, torontoDate, torontoDateTime } from './cityq';
-import { findEventsByWords, listCityEvents, listPosts } from './citydb';
+import { findEventsByWords, listAttendees, listCityEvents, listPosts } from './citydb';
 import { draftMessage, draftFacts, momentsBetween, pickChannel, type Channel, type Draft } from './draft';
 import { computeDoor, knows, pathBetween, sharedHistory } from './graph';
 import { searchWeb } from './fetch';
@@ -121,6 +121,32 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
       ? { blocks: [{ type: 'text', text: `${events.length} tech ${cq.hackathonsOnly ? 'hackathon' : 'event'}${events.length === 1 ? '' : 's'} in Toronto ${cq.label}${events.length > shown.length ? `, showing the first ${shown.length}` : ''}.` }, { type: 'cityEvents', title: `${cq.hackathonsOnly ? 'Hackathons' : 'Tech events'} ${cq.label}`, events: shown }], followUps: ['Who is going to HackAI Toronto?', 'What hackathons are coming up?', 'Who should I meet next?'] }
       : { blocks: [{ type: 'text', text: `I don't have any Toronto tech ${cq.hackathonsOnly ? 'hackathons' : 'events'} listed ${cq.label}.` }], followUps: ['What hackathons are coming up?', "What's on in Toronto this week?"] };
     emit('answer', answer); emit('done', {}); return;
+  }
+
+  // "Who is at X?" / "Who else is registered for X?": the stored attendee list (hosts, judges, project teams, public guests), no model.
+  const atQ = /\bwho(?:'s| is| are| else is| else are)?\s+(?:else\s+)?(?:registered|going|attending|at|coming|signed up|joining)(?:\s+(?:for|to|at))?\s+(.+?)\s*[?.!]*$/i.exec(text);
+  if (atQ && !/\b(?:meet|know|connect)\b/i.test(text)) {
+    const words = atQ[1].toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !['the', 'a', 'an', 'this', 'that', 'event', 'hackathon', 'there', 'here', 'right', 'now'].includes(w));
+    const inG = words.length ? Object.values(g.events).find((e) => words.every((w) => e.name.toLowerCase().includes(w))) : undefined;
+    const ev = inG ? { id: inG.id, name: inG.name } : (await findEventsByWords(words, 1).catch(() => []))[0];
+    const list = ev ? await listAttendees(ev.id, { limit: 200 }).catch(() => null) : null;
+    if (ev && list) {
+      step({ tool: 'attendees', label: `Looking up who is at ${ev.name}`, nodes: inG ? [{ kind: 'event', id: ev.id }] : [] });
+      const count = (r: string) => list.attendees.filter((x) => x.role === r).length;
+      const door = inG ? computeDoor(g, { kind: 'event', id: ev.id }) : null;
+      const tier = new Map<string, number>();
+      door?.known.forEach((r) => tier.set(r.personId, 0)); door?.oneHop.forEach((r) => tier.set(r.personId, 1));
+      const rank = { host: 0, judge: 1, participant: 2, guest: 2 } as const;
+      const shown = list.attendees.filter((x) => x.personId in g.people && x.personId !== g.meId)
+        .sort((x, y) => rank[x.role] - rank[y.role] || (tier.get(x.personId) ?? 2) - (tier.get(y.personId) ?? 2)).slice(0, 12);
+      const why = (x: (typeof shown)[number]) => (x.role === 'host' ? `Hosts ${ev.name}` : x.role === 'judge' ? `Judge at ${ev.name}` : x.role === 'guest' ? `Public guest of ${ev.name}` : `Has a project at ${ev.name}`) + (tier.get(x.personId) === 0 ? '; someone you know' : tier.get(x.personId) === 1 ? '; one hop away' : '');
+      const parts = [count('host') ? `${count('host')} host${count('host') === 1 ? '' : 's'}` : '', count('judge') ? `${count('judge')} judge${count('judge') === 1 ? '' : 's'}` : '', count('participant') + count('guest') ? `${count('participant') + count('guest')} with a project or on the public guest list` : ''].filter(Boolean);
+      const reg = list.registeredCount ? ` ${list.registeredCount} are registered in total; the full registration list is not public.` : '';
+      const answer: Answer = list.total
+        ? { blocks: [{ type: 'text', text: `${list.total} ${list.total === 1 ? 'person is' : 'people are'} tied to ${ev.name} publicly: ${parts.join(', ')}.${reg}` }, ...(shown.length ? [{ type: 'people' as const, title: `At ${ev.name}`, people: shown.map((x) => ({ personId: x.personId, reason: why(x), sourceUrl: x.source })) }] : [])], followUps: [`Who can get me into ${ev.name}?`, `Who should I team up with at ${ev.name}?`, "What's on in Toronto this week?"] }
+        : { blocks: [{ type: 'text', text: `I don't have a public list of people for ${ev.name}.${reg}` }], followUps: [`What are people posting from ${ev.name}?`, "What's on in Toronto this week?"] };
+      emit('answer', answer); emit('done', {}); return;
+    }
   }
 
   // "What are people posting from HackAI?": public posts stored for the event, no model.
@@ -278,7 +304,7 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
       const pd = await projectsOf(pool);
       const fromPast = pool.map((id) => ({ id, name: P(id)?.name, headline: P(id)?.headline, projects: pd[id]?.projects ?? [], hackathonsEntered: pd[id]?.hackathons ?? 0, sharedEventsWithMe: sharedHistory(g, g.meId, id).events.length }))
         .filter((r) => r.name && r.projects.length).sort((x, y) => y.sharedEventsWithMe - x.sharedEventsWithMe || y.hackathonsEntered - x.hackathonsEntered).slice(0, 10);
-      return { out: { event: ev.name, startsAt: ev.startsAt, startsLocal: torontoDateTime(ev.startsAt), total: rows.size, people: list, fromYourPastHackathons: fromPast, note: 'Hosts (role host) are not teammates; label them as hosts. If few people have projects, give group 1 (confirmed here, ranked) then a second people block titled "From your past hackathons: likely worth a message" using fromYourPastHackathons with one-line project reasons.' }, label: `Checking who is at ${ev.name}`, nodes: [{ kind: 'event', id: ev.id }, ...list.slice(0, 8).map((p) => person(p.id))] };
+      return { out: { event: ev.name, startsAt: ev.startsAt, startsLocal: torontoDateTime(ev.startsAt), total: rows.size, people: list, fromYourPastHackathons: fromPast, note: 'The people in `people` are confirmed at THIS event (registered with a project, hosts or judges): always list them first and ahead of anyone from fromYourPastHackathons, and give each a reason from its fields (shared past hackathons, the project, a shared teammate). Hosts (role host) are not teammates; label them as hosts. If few people have projects, give group 1 (confirmed here, ranked) then a second people block titled "From your past hackathons: likely worth a message" using fromYourPastHackathons with one-line project reasons.' }, label: `Checking who is at ${ev.name}`, nodes: [{ kind: 'event', id: ev.id }, ...list.slice(0, 8).map((p) => person(p.id))] };
     }
     case 'path_between': {
       const steps = pathBetween(g, a.fromId, a.toId);

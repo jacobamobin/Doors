@@ -6,6 +6,8 @@ export interface LumaEvent {
   name: string; url: string; startsAt: string | null; endsAt: string | null; venueName: string | null;
   address: string | null; lat: number | null; lng: number | null; placeExternalId: string | null;
   hosts: LumaPerson[]; guests: LumaPerson[];
+  /** Public guest count, and whether the host shows the guest list to visitors (featured guests are only kept when they do). */
+  guestCount: number | null; showGuestList: boolean;
 }
 
 const LUMA_HOSTS = new Set(['lu.ma', 'luma.com', 'www.luma.com', 'www.lu.ma']);
@@ -47,7 +49,9 @@ export function parseLumaEvent(html: string, url: string): LumaEvent {
     lng: typeof coord?.longitude === 'number' ? coord.longitude : null,
     placeExternalId: geo.place_id ? `luma:${geo.place_id}` : null,
     hosts: people(data.hosts),
-    guests: people(data.featured_guests),
+    guests: ev.show_guest_list ? people(data.featured_guests) : [],
+    guestCount: typeof data.guest_count === 'number' ? data.guest_count : null,
+    showGuestList: ev.show_guest_list === true,
   };
 }
 

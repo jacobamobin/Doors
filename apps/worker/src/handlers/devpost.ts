@@ -1,6 +1,6 @@
 import {
   addEdge, fetchPage, findPersonByNameRole, parseDevpostGallery, parseDevpostHackathon, parseDevpostProfile, parseDevpostProject,
-  safeTitle, upsertEvent, upsertPerson, type Handler, type JobSpec, type NodeRef,
+  safeTitle, sql, upsertEvent, upsertPerson, type Handler, type JobSpec, type NodeRef,
 } from '@rooms/core';
 import { geocode } from './geocode';
 
@@ -58,6 +58,8 @@ export const devpostHackathon: Handler = async (payload, ctx) => {
   await ctx.emit('devpost', `Reading ${h.name} on Devpost`, url);
   const geo = h.location ? await geocode(h.location).catch(() => null) : null;
   const ev = await upsertEvent({ name: h.name, kind: 'hackathon', url, startsAt: h.startsAt, endsAt: h.endsAt, lat: geo?.lat ?? null, lng: geo?.lng ?? null, placeId: geo?.placeId ?? null });
+
+  if (h.participantsCount != null) await sql()`update events set attendee_count = ${h.participantsCount} where id = ${ev.id}`;
 
   // Named judges are public roles stated by the page itself.
   const judgeNodes: NodeRef[] = [];
