@@ -36,6 +36,8 @@ export interface CityEvent {
   /** a hackathon's Devpost projects and judges, when the ingest has them (details: /api/events/:id/details) */
   projectCount?: number;
   judgeCount?: number;
+  /** the listing's category, when the API sends one (e.g. "tech", "arts", "sports") */
+  category?: string | null;
   /** "You're registered", "On now · you're registered" or "You were there", for your own events */
   mineLabel?: string | null;
 }
@@ -64,6 +66,16 @@ export function kindOf(e: Pick<CityEvent, 'name' | 'tags' | 'hackathon'>): CityK
   return 'other';
 }
 
+/** What the layer shows: hackathons only (the default), every tech event, or everything. */
+export type CityLayerFilter = 'hackathons' | 'tech' | 'all';
+const TECH = /\b(ai|ml|tech|startup|founder|developer|dev|code|coding|data|web3|crypto|blockchain|product|design|ux|security|cyber|cloud|robotics|hardware|software|engineering|python|javascript|react|llm|gpt|saas|vc|venture|hack)/i;
+export function inLayer(e: CityEvent, f: CityLayerFilter): boolean {
+  if (f === 'all') return true;
+  if (f === 'hackathons') return kindOf(e) === 'hackathon';
+  if (e.category) return /tech|hackathon/i.test(e.category);
+  return kindOf(e) === 'hackathon' || e.source === 'devpost' || TECH.test(`${e.tags.join(' ')} ${e.name}`);
+}
+
 const DAY = 86400e3;
 const param = (k: string) => typeof window !== 'undefined' && new URLSearchParams(window.location.search).has(k);
 export const cityFixture = () => param('cityfix');
@@ -85,6 +97,9 @@ export interface CityState {
   calendar: boolean;
   events: CityEvent[];
   status: Status;
+  /** which events the layer shows */
+  filter: CityLayerFilter;
+  setFilter(f: CityLayerFilter): void;
   /** the city event whose card is open */
   open: CityEvent | null;
   hovered: string | null;
@@ -114,6 +129,8 @@ async function fetchEvents(q = ''): Promise<CityEvent[]> {
   const sid = useRooms.getState().sessionId;
   const u = new URLSearchParams({ from, to });
   if (q.trim()) u.set('q', q.trim());
+  // the whole GTA plus the towns at its edge; per-viewport requests come once the API takes bbox
+  u.set('bbox', '-80.6,43.0,-78.3,44.5');
   if (sid) u.set('sessionId', sid);
   const res = await fetch(`/api/city/events?${u}`);
   if (!res.ok) throw new Error(`city events ${res.status}`);
@@ -136,6 +153,8 @@ export async function fetchPosts(eventId: string): Promise<Post[]> {
 export const useCity = create<CityState>((set, get) => ({
   on: param('city'),
   calendar: false,
+  filter: 'hackathons',
+  setFilter(filter) { set({ filter }); },
   events: [],
   status: 'idle',
   open: null,

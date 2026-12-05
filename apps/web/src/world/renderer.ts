@@ -24,7 +24,7 @@ import { clearWorld, setWorld, type WorldApi } from './instance';
 import { NetworkLayout } from './network';
 import { CityLayer } from './city';
 import { GtaMap } from './gta';
-import { useCity, type CityEvent } from '@/state/city';
+import { inLayer, useCity, type CityEvent } from '@/state/city';
 
 const EXTENT = 1600;
 const PERSON_Y = 18;
@@ -42,6 +42,8 @@ interface Marker {
   spot: Spot;
   group: THREE.Group;
   alpha: number; ta: number;
+  /** label strength: 1, or less while the city view stands far up */
+  lk: number;
   rise: number; vr: number; tr: number;
   /** measured label size, for overlap tests */
   lw?: number; lh?: number;
@@ -161,11 +163,11 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     // events already standing as your rooms keep their own pillar
     const skip = new Set<string>();
     if (s.graph) for (const e of Object.values(s.graph.events)) if (e.url) skip.add(e.url);
-    cityLayer.setEvents(c.events, origin, wet, skip);
+    cityLayer.setEvents(c.filter === 'all' ? c.events : c.events.filter((e) => inLayer(e, c.filter)), origin, wet, skip);
     cityLayer.setTime(s.timeCursor);
   }
   const unsubCity = useCity.subscribe((c, prev) => {
-    if (c.events !== prev.events) cityDirty = true;
+    if (c.events !== prev.events || c.filter !== prev.filter) cityDirty = true;
     if (c.hovered !== prev.hovered) cityLayer.hovered = c.hovered;
   });
 
@@ -225,7 +227,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     s.textContent = sub;
     label.append(b, s);
     dom.labels.appendChild(label);
-    return { id, kind, spot, group, alpha: 0, ta: 0, rise: 0, vr: 0, tr: 0, height: 80, label, opacity, sx: 0, sy: 0, topY: 0, onScreen: false, revealedAt: clock.now };
+    return { id, kind, spot, group, alpha: 0, ta: 0, lk: 1, rise: 0, vr: 0, tr: 0, height: 80, label, opacity, sx: 0, sy: 0, topY: 0, onScreen: false, revealedAt: clock.now };
   }
 
   /* ---------- people ---------- */
@@ -891,10 +893,12 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (layoutDirty) relayout();
     if (cityDirty) syncCity();
     // the whole GTA, north up: Burlington to Oshawa, the lake shore to Newmarket
-    const pts = [[GTA.s + 0.06, GTA.w + 0.12], [GTA.s + 0.06, GTA.e - 0.12], [GTA.n - 0.22, GTA.w + 0.12], [GTA.n - 0.22, GTA.e - 0.12]]
+    const pts = [[GTA.s + 0.09, GTA.w + 0.12], [GTA.s + 0.09, GTA.e - 0.12], [GTA.n - 0.24, GTA.w + 0.12], [GTA.n - 0.24, GTA.e - 0.12]]
       .map(([lat, lng]) => { const l = toLocal(origin, { lat, lng }); return new THREE.Vector3(l.x, 0, l.z); });
     // one eased move of about a second and a half, then the camera holds still until the user acts
-    fit(pts, insets(), { heading: 0, tilt: 0.5, minD: 1800, maxD: 220000, dur: 1.4 });
+    // the free area: under the top bar, above the ask bar, beside whatever panel is open
+    const ins = insets();
+    fit(pts, { ...ins, t: 84, b: 140 }, { heading: 0, tilt: 0.16, minD: 1800, maxD: 280000, dur: 1.4 });
   }
 
   function flyHome(dimmedToo = false, right = 0) {
@@ -1140,10 +1144,14 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       p.hidden = dragging?.kind === 'person' && dragging.id === p.id;
       list.push(p);
     }
+    const pinScale = cityView ? 1 + Math.max(0, rig.current().distance - 12000) / 2600 : 1;
     for (const m of markers.values()) {
       for (let i = 0; i < sub; i++) [m.rise, m.vr] = spring(m.rise, m.vr, m.tr, 34, 0.55, h);
       m.alpha += (m.ta - m.alpha) * Math.min(1, dt * 6);
       { const gp = m.group.position, f = Math.min(1, dt * 5); gp.x += (m.spot.x - gp.x) * f; gp.z += (m.spot.z - gp.z) * f; }
+      // from the whole-GTA height a room is a small accent pin: it grows with the camera's distance
+      // so it stays a few pixels on screen instead of vanishing
+      m.group.scale.setScalar(pinScale);
       m.opacity.value = m.alpha * Math.min(1, m.rise * 1.5);
       if (m.kind === 'event') {
         const beam = m.group.children[0], cap = m.group.children[1];
@@ -1171,7 +1179,15 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     { const ph = rooms().phase; rig.drift = ph === 'enter' || ph === 'candidates' ? 0.035 : ph === 'building' ? 0.012 : ph === 'ready' && !rooms().selected && !rooms().highlight && rooms().view === 'map' && !useCity.getState().on ? 0.008 : 0; }
     // the city view may stand further back; on the way home the limit follows the camera down
     ground.scale.setScalar(cityView ? 60 : 1); // the plane's edge would show from the city view's height
-    rig.controls.maxDistance = cityView ? 240000 : Math.max(7000, Math.min(240000, rig.current().distance + 1));
+    // the city view stands near top-down from far up and tilts back as you zoom in toward the street
+    {
+      const c = rig.controls, d = rig.current().distance;
+      const ss = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+      const free = !cityView || rig.flying;
+      c.minPolarAngle = free ? 0 : 0.72 * ss(30000, 5000, d);
+      c.maxPolarAngle = free ? 1.22 : 0.3 + 0.92 * ss(70000, 9000, d);
+    }
+    rig.controls.maxDistance = cityView ? 300000 : Math.max(7000, Math.min(300000, rig.current().distance + 1));
     { const ph = rooms().phase; const want = ph === 'building' ? 1 : ph === 'candidates' ? 0.55 : 0; scan.value += (want - scan.value) * Math.min(1, dt * 1.5); }
     cityFade.value += ((rooms().view === 'network' ? 1 : 0) - cityFade.value) * Math.min(1, dt * 3);
     if (cityDirty) syncCity();
@@ -1203,13 +1219,17 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (sel && s.graph) for (const e of connectionsOf(s.graph, sel)) focusLabels.add(otherEnd(e, sel).id);
     // labels: the most important first, none drawn over another, over a portrait or under the top bar
     const cands: { m: Marker; x: number; y: number; pri: number }[] = [];
+    // the city view from far up: room names give way to the town names, the lake and the freeways,
+    // and fade back in on the way down to about the downtown scale (hover and selection always show)
+    const roomNames = cityView ? Math.min(1, Math.max(0, (16000 - rig.current().distance) / 6000)) : 1;
     for (const m of markers.values()) {
-      const topY = m.kind === 'event' ? m.height * m.rise : 34;
+      const topY = (m.kind === 'event' ? m.height * m.rise : 34) * m.group.scale.y;
       const base = project(v3.set(m.spot.x, 0, m.spot.z));
       const top = project(v3.set(m.spot.x, topY, m.spot.z));
       m.sx = base.x; m.sy = base.y; m.topY = top.y; m.onScreen = base.ok && top.ok;
       const forced = sel?.id === m.id || focusLabels.has(m.id) || s.hovered?.id === m.id;
-      const want = m.onScreen && m.alpha > 0.3 && m.rise > 0.4 && (forced || (!sel && !netOn));
+      const want = m.onScreen && m.alpha > 0.3 && m.rise > 0.4 && (forced || (!sel && !netOn && roomNames > 0.02));
+      m.lk = forced ? 1 : roomNames;
       m.lr = null;
       if (want) cands.push({ m, x: top.x, y: top.y, pri: (s.hovered?.id === m.id ? 1e6 : 0) + (sel?.id === m.id ? 1e5 : 0) + (forced ? 1e4 : 0) + (m.kind === 'event' ? 1000 + m.height : 40) });
       else m.label.style.opacity = '0';
@@ -1293,7 +1313,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         placed.push(best.r);
         c.m.lr = best.r;
         c.m.label.style.transform = `translate3d(${best.x.toFixed(1)}px, ${best.y.toFixed(1)}px, 0)`;
-        c.m.label.style.opacity = String(Math.min(1, c.m.alpha));
+        c.m.label.style.opacity = String(Math.min(1, c.m.alpha) * c.m.lk);
       } else { c.m.label.style.opacity = '0'; c.m.lr = null; }
     }
     gta.draw(project, rig.current().distance, chrome, placed, TOP);
