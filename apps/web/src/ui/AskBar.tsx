@@ -6,6 +6,7 @@ import { useRooms } from '@/state/store';
 import { eventTime, indexGraph, knows, nodeName } from '@/state/graph';
 import { Avatar } from './Avatar';
 import { hereNowEvent } from './HereNow';
+import { world } from '@/world/instance';
 
 const short = (s: string, n = 28) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
 
@@ -42,17 +43,24 @@ function demoQuestions(g: Graph | null): string[] {
   const ix = indexGraph(g);
   const known = knows(g, ix);
   // someone a teammate built with whom you have not met (else anyone you have not met): the intro question
+  // (a teammate of one of your own teammates: two real built-together links, so there is always a route)
+  const mateOf = (id: string) => g.edges.filter((e) => e.kind === 'teammate' && (e.src.id === id || e.dst.id === id)).map((e) => (e.src.id === id ? e.dst.id : e.src.id));
+  const myMates = new Set(mateOf(g.meId));
   let far: string | null = null;
-  for (const k of known) for (const m of ix.mates.get(k)?.keys() ?? []) if (!far && m !== g.meId && !known.has(m) && g.people[m]) far = g.people[m].name;
+  for (const m of myMates) for (const b of mateOf(m)) if (!far && b !== g.meId && !myMates.has(b) && g.people[b]) far = g.people[b].name;
   if (!far) far = Object.values(g.people).find((p) => p.id !== g.meId && !known.has(p.id))?.name ?? null;
   // the venue of your latest room, and the place with the most public ties
   const mine = [...(ix.attended.get(g.meId) ?? [])].map((id) => g.events[id]).filter(Boolean).sort((a, b) => (b.startsAt ?? '').localeCompare(a.startsAt ?? ''));
   const venue = mine.map((e) => (e.placeId ? g.places[e.placeId] : null)).find((p) => p && p.name.length <= 40) ?? null;
   const company = Object.values(g.places).find((p) => /company|office|startup|employer/i.test(p.kind));
-  const door = base.find((q) => /hired at|get me into/.test(q)) ?? (company ? `Who can get me hired at ${company.name}?` : venue ? `Who can get me into ${venue.name}?` : 'Who do I know near here?');
+  // the rehearsed door: Hack the Valley X shows all three tiers (known, one hop, judges)
+  const htv = Object.values(g.events).find((e) => /hack the valley x\b/i.test(e.name));
+  const door = (htv ? `Who can get me into ${htv.name}?` : null) ?? base.find((q) => /hired at|get me into/.test(q)) ?? (company ? `Who can get me hired at ${company.name}?` : venue ? `Who can get me into ${venue.name}?` : 'Who do I know near here?');
   const two = [...known].filter((id) => g.people[id]).slice(0, 2);
+  // key 1 is always the team-up question for where you are right now (the full name, never shortened)
+  const here = hereNowEvent(g);
   const all = [
-    base[0] ?? 'Who should I team with?',
+    here && g.events[here] ? `Who should I team with at ${g.events[here].name}?` : base[0] ?? 'Who should I team with?',
     door,
     'Who have I built the most with?',
     far ? `How do I get introduced to ${far}?` : 'Who should I meet next?',
@@ -62,14 +70,20 @@ function demoQuestions(g: Graph | null): string[] {
   return all;
 }
 
+/** A name being typed (a person, room or place), not a question: only then does the list open. */
+const QWORD = /^(who|what|whats|what's|how|where|when|why|which|can|could|should|do|does|did|is|are|show|find|tell|list|give|help|i|my|me)\b/i;
+const nameLike = (q: string) => q.length >= 2 && q.length <= 48 && !/[?]/.test(q) && q.split(/\s+/).length <= 4 && !QWORD.test(q);
+
 type Hit = { key: string; label: string; sub: string; ref?: NodeRef; ask?: string };
 
 /** As-you-type matches: people, rooms and places on your map, then places from the web search. */
 function useTypeahead(text: string, graph: Graph | null, origin: { lat: number; lng: number } | null, on: boolean) {
   const [remote, setRemote] = useState<Hit[]>([]);
+  // the web search is in flight for this query (shown as a shimmer row straight away)
+  const [searching, setSearching] = useState(false);
   const q = text.trim().toLowerCase();
   const local = useMemo((): Hit[] => {
-    if (!on || !graph || q.length < 2) return [];
+    if (!on || !graph || !nameLike(q)) return [];
     const out: Hit[] = [];
     const hit = (name: string) => name.toLowerCase().split(/\s+/).some((w) => w.startsWith(q)) || name.toLowerCase().startsWith(q);
     for (const p of Object.values(graph.people)) if (p.id !== graph.meId && hit(p.name)) out.push({ key: 'p' + p.id, label: p.name, sub: p.headline ?? 'Person', ref: { kind: 'person', id: p.id } });
@@ -79,7 +93,8 @@ function useTypeahead(text: string, graph: Graph | null, origin: { lat: number; 
   }, [graph, q, on]);
   useEffect(() => {
     setRemote([]);
-    if (!on || q.length < 2 || isFixture()) return;
+    if (!on || !nameLike(q) || isFixture()) { setSearching(false); return; }
+    setSearching(true);
     const ac = new AbortController();
     const t = setTimeout(() => {
       const u = `/api/places/search?q=${encodeURIComponent(q)}${origin ? `&lat=${origin.lat}&lng=${origin.lng}` : ''}`;
@@ -88,11 +103,12 @@ function useTypeahead(text: string, graph: Graph | null, origin: { lat: number; 
         .then((j: { places?: { id: string; name: string; kind: string; address?: string }[] }) =>
           setRemote((j.places ?? []).filter((pl) => !graph?.places[pl.id]).slice(0, 3).map((pl) => ({ key: 'r' + pl.id, label: pl.name, sub: pl.address || pl.kind, ask: /company|office|startup|employer/i.test(pl.kind) ? `Who can get me hired at ${pl.name}?` : `Who can get me into ${pl.name}?` }))),
         )
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => { if (!ac.signal.aborted) setSearching(false); });
     }, 220);
     return () => { clearTimeout(t); ac.abort(); };
   }, [q, on, origin, graph]);
-  return [...local, ...remote].slice(0, 6);
+  return { hits: [...local, ...remote].slice(0, 6), searching, typed: on && nameLike(q) };
 }
 
 export function AskBar() {
@@ -114,7 +130,9 @@ export function AskBar() {
   useEffect(() => {
     if (!isDemo()) return;
     const k = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.metaKey || e.ctrlKey || e.altKey) return;
+      // the ask bar keeps focus after an answer, so an empty ask bar takes the keys too
+      const typing = (e.target instanceof HTMLInputElement && !(e.target === inputRef.current && !e.target.value)) || e.target instanceof HTMLTextAreaElement;
+      if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
       const n = Number(e.key);
       if (!(n >= 1 && n <= 6) || useRooms.getState().phase !== 'ready') return;
       const q = demoQuestions(useRooms.getState().graph)[n - 1];
@@ -122,16 +140,25 @@ export function AskBar() {
       e.preventDefault();
       setText(q);
       setClosed(true);
+      // focus now, so an Enter pressed straight after lands in the input; the caret goes to the end
+      // once React has written the value
+      inputRef.current?.focus();
       requestAnimationFrame(() => { const el = inputRef.current; if (el) { el.focus(); el.setSelectionRange(q.length, q.length); } });
     };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
   }, []);
-  const hits = useTypeahead(text, graph, origin, phase === 'ready' && view === 'map' && !/^https?:/i.test(text.trim()));
-  const showHits = hits.length > 0 && !closed;
+  const { hits, searching, typed } = useTypeahead(text, graph, origin, phase === 'ready' && view === 'map' && !/^https?:/i.test(text.trim()));
+  // the list opens as soon as a name is being typed: own-map matches, then a shimmer row while the web
+  // search runs, then its places; or a plain "nothing found" line
+  const showHits = typed && !closed && (hits.length > 0 || searching || text.trim().length >= 3);
+  const select = useRooms((s) => s.select);
   const choose = (h: Hit) => {
-    if (h.ref) { addChip(h.ref); setText(''); }
-    else if (h.ask) { ask(h.ask); setText(''); }
+    if (!h) return;
+    // a place on your map opens its card (with "Who can get me in?"); nothing is ever sent from here
+    if (h.ref?.kind === 'place') { select(h.ref); world()?.flyTo(h.ref); setText(''); inputRef.current?.blur(); }
+    else if (h.ref) { addChip(h.ref); setText(''); }
+    else if (h.ask) { setText(h.ask); setClosed(true); requestAnimationFrame(() => { const el = inputRef.current; if (el) { el.focus(); el.setSelectionRange(h.ask!.length, h.ask!.length); } }); }
   };
   const show = phase === 'building' || phase === 'ready';
   const name = (n: NodeRef) => (graph ? nodeName(graph, n) : '');
@@ -166,9 +193,11 @@ export function AskBar() {
           {hits.map((h, i) => (
             <button key={h.key} type="button" role="option" aria-selected={i === sel} className={`hit ${i === sel ? 'on' : ''}`} onPointerEnter={() => setSel(i)} onMouseDown={(e) => e.preventDefault()} onClick={() => choose(h)}>
               <i className={h.ref?.kind === 'person' ? 'mk-pe' : h.ref?.kind === 'event' ? 'mk-ev' : 'mk-pl'} />
-              <b>{h.label}</b><small>{h.sub}</small>
+              <b>{h.label}</b><small>{h.ref ? h.sub : `${h.sub} · on the web`}</small>
             </button>
           ))}
+          {searching && <div className="hit wait" aria-live="polite"><i className="mk-pl" /><span className="skel" /><small>Searching places…</small></div>}
+          {!searching && !hits.length && <div className="hit none" aria-live="polite"><small>No people, rooms or places match “{text.trim()}”. Press Enter to ask anyway.</small></div>}
         </div>
       )}
       {phase === 'ready' && suggestions.length > 0 && !showHits && (
@@ -198,10 +227,10 @@ export function AskBar() {
         <input ref={inputRef} value={text} onChange={(e) => { setText(e.target.value); setSel(0); setClosed(false); if (view === 'network') setFilter(e.target.value); }}
           onKeyDown={(e) => {
             if (!showHits) return;
-            if (e.key === 'ArrowDown') { e.preventDefault(); setSel((sel + 1) % hits.length); }
-            else if (e.key === 'ArrowUp') { e.preventDefault(); setSel((sel - 1 + hits.length) % hits.length); }
+            if (e.key === 'ArrowDown' && hits.length) { e.preventDefault(); setSel((sel + 1) % hits.length); }
+            else if (e.key === 'ArrowUp' && hits.length) { e.preventDefault(); setSel((sel - 1 + hits.length) % hits.length); }
             else if (e.key === 'Escape') setClosed(true);
-            else if (e.key === 'Tab' || (e.key === 'Enter' && sel > 0)) { e.preventDefault(); choose(hits[sel]); }
+            else if (hits.length && (e.key === 'Tab' || (e.key === 'Enter' && sel > 0))) { e.preventDefault(); choose(hits[sel]); }
           }}
           onBlur={() => setClosed(true)} onFocus={() => setClosed(false)} placeholder={view === 'network' && !chips.length ? 'Type to filter everyone you know' : placeholder} aria-label="Ask Rooms" />
         <button className="go" type="submit" aria-label="Ask">

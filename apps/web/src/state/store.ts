@@ -116,12 +116,14 @@ export const useRooms = create<RoomsState>((set, get) => {
     });
   };
 
-  // Drain the reveal queue: at least 8 per second, faster when it is long, so a cached name still
+  // Drain the reveal queue: at least 18 per second, faster when it is long, so a cached name still
   // finishes quickly and a 2,000-person graph arrives as a swarm rather than a 4-minute trickle.
   let credit = 0;
   clock.onTick((dt) => {
     if (!queue.length) return;
-    const rate = Math.min(400, Math.max(14, queue.length / 3));
+    // a long queue means the stream is already far ahead: catch up faster; once the server says ready,
+    // land the rest within about a second so ready follows the server's beat instead of our pacing
+    const rate = firmReady ? Math.max(80, queue.length * 2.5) : Math.min(400, Math.max(18, queue.length / 1.6));
     credit += dt * rate;
     if (credit < 1) return;
     const { revealed } = get();
@@ -305,7 +307,9 @@ export const useRooms = create<RoomsState>((set, get) => {
       set({ timeCursor: t });
     },
     toggleView() {
-      set({ view: get().view === 'map' ? 'network' : 'map', filter: '', highlight: null, selected: null });
+      // the network view takes the whole screen: open answers close as it comes in
+      const toNet = get().view === 'map';
+      set({ view: toNet ? 'network' : 'map', filter: '', highlight: null, selected: null, ...(toNet ? { answers: [] } : {}) });
     },
     setFilter(f) {
       set({ filter: f });
@@ -322,7 +326,7 @@ export const useRooms = create<RoomsState>((set, get) => {
       const s = get();
       const id = answerId++;
       const a: Answer = { id, query, chips: s.chips, at: clock.now, steps: [], blocks: blocks ?? null, followUps: [], status: blocks ? 'done' : 'thinking' };
-      set({ answers: [a, ...get().answers].slice(0, 4), chips: [] });
+      set({ answers: [a, ...get().answers].slice(0, 4), chips: [], selected: null });
       if (blocks) return;
       const patch = (f: (x: Answer) => Partial<Answer>) => set({ answers: get().answers.map((x) => (x.id === id ? { ...x, ...f(x) } : x)) });
       const step = (st: Step) => {

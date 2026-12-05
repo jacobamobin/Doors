@@ -35,7 +35,7 @@ export class CameraRig {
     c.screenSpacePanning = false;
     c.maxPolarAngle = 1.22;
     c.minDistance = 120;
-    c.maxDistance = 5200;
+    c.maxDistance = 7000; // fit() never asks for more (a flight past it would never land)
     c.zoomToCursor = true;
     c.zoomSpeed = 0.9;
     c.rotateSpeed = 0.5;

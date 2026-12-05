@@ -31,18 +31,24 @@ function Screen({ d, to, pending }: { d: Draft; to: Person; pending?: boolean })
   const typed = useTyped(pending ? '' : d.body);
   // the full text is laid out invisibly underneath, so the bubble has its final size from the first
   // letter and nothing below it moves while it types
-  const shown: React.ReactNode = pending ? <span className="dots"><i /><i /><i /></span> : <span className="tw"><span className="tw-full" aria-hidden>{d.body}</span><span className="tw-live">{typed.shown}</span></span>;
+  // while the server writes, the local draft holds the space invisibly and a quiet typing indicator
+  // sits in it: never an empty coloured bubble, and only one small settle when the real text lands
   const typing = !pending && typed.typing;
+  const shown: React.ReactNode = (
+    <span className="tw">
+      <span className="tw-full" aria-hidden>{d.body}</span>
+      {pending ? <span className="tw-live tw-pend"><span className="dots"><i /><i /><i /></span></span> : <span className={`tw-live ${typing ? 'caret' : ''}`}>{typed.shown}</span>}
+    </span>
+  );
   const handle = to.x ?? to.instagram ?? to.devpost ?? to.name.toLowerCase().replace(/\s+/g, '');
-  const bubble = <div className={`bub ${typing ? 'typing' : ''}`}>{shown}</div>;
+  const bubble = <div className={`bub ${pending ? 'pend' : ''}`}>{shown}</div>;
   if (d.channel === 'gmail')
     return (
       <div className="scr s-gm">
         <div className="top"><span>New message</span><span>— ⤢ ✕</span></div>
         <div className="fld"><label>To</label>{to.email ?? `${to.name}`}</div>
-        <div className="fld"><label>Subject</label>{pending ? '' : d.subject}</div>
-        <div className={`body ${typing ? 'typing' : ''}`}>{shown}</div>
-        <div className="bot"><span className="send">Send</span><i /><i /></div>
+        <div className="fld"><label>Subject</label>{pending ? <span className="skel" style={{ display: 'inline-block', width: 140, height: 10 }} /> : d.subject}</div>
+        <div className="body">{shown}</div>
       </div>
     );
   if (d.channel === 'instagram')
@@ -119,12 +125,12 @@ export function MessagePreview({ toId, aboutId, target, mode, initial }: { toId:
       </div>
       {d.blurb && (
         <div className={`blurb ${pending ? 'wait' : ''}`}>
-          <div className="bh">{aboutId ? `A blurb ${to.name.split(' ')[0]} can forward` : `A blurb about you ${to.name.split(' ')[0]} can pass on`}</div>
-          {pending ? <span className="skel" style={{ display: 'block', height: 34 }} /> : d.blurb}
-          <div className="acts" style={{ marginTop: 8 }}>
-            <button className="btn sm" disabled={pending} onClick={() => copy(aboutId ? intro : d.blurb, 'link')}>{copied === 'link' ? 'Copied' : aboutId ? 'Copy one-tap intro link' : 'Copy blurb'}</button>
-            {aboutId && <a className="btn sm" href={intro} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }}>Preview</a>}
+          <div className="bh">
+            <span>{aboutId ? `A blurb ${to.name.split(' ')[0]} can forward` : `A blurb ${to.name.split(' ')[0]} can pass on`}</span>
+            <button className="btn xs" disabled={pending} onClick={() => copy(aboutId ? intro : d.blurb, 'link')}>{copied === 'link' ? 'Copied' : aboutId ? 'Copy intro link' : 'Copy blurb'}</button>
+            {aboutId && <a className="btn xs ghost" href={intro} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }}>Preview</a>}
           </div>
+          {pending ? <span className="skel" style={{ display: 'block', height: 34 }} /> : d.blurb}
         </div>
       )}
     </div>

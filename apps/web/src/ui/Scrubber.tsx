@@ -67,19 +67,35 @@ export function Scrubber() {
     return out;
   }, [t0, t1]);
 
-  const onDown = (e: React.PointerEvent) => {
+  // The scrubber owns its pointer: a press anywhere (a tick included) captures it, and dragging always
+  // scrubs. A press on a tick that does not move is a click and opens that event.
+  const onDown = (e: React.PointerEvent, tick?: string) => {
+    e.preventDefault();
+    e.stopPropagation();
     const el = ref.current!;
     el.setPointerCapture(e.pointerId);
     const r = el.getBoundingClientRect();
+    const x0 = e.clientX;
+    let dragged = !tick;
     const set = (cx: number) => {
       const t = Math.min(now, Math.max(t0, tOf(cx - r.left)));
       setTime(now - t < 5 * DAY ? null : t);
     };
-    set(e.clientX);
-    const move = (m: PointerEvent) => set(m.clientX);
-    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); };
+    if (!tick) set(e.clientX);
+    const move = (m: PointerEvent) => {
+      if (!dragged && Math.abs(m.clientX - x0) < 4) return;
+      dragged = true;
+      set(m.clientX);
+    };
+    const up = () => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+      if (tick && !dragged) select({ kind: 'event', id: tick });
+    };
     el.addEventListener('pointermove', move);
     el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
   };
 
   const cx = cursor == null ? x(now) : x(cursor);
@@ -99,7 +115,7 @@ export function Scrubber() {
             <text key={y} className="yr" x={x(Date.UTC(y, 0, 1))} y={H - 4} textAnchor="middle">{y}</text>
           ))}
           {events.map(({ e, t, n, mine }) => (
-            <g key={e.id} className={`tick ${t > now ? 'upcoming' : ''} ${cursor != null && t > cursor ? 'after' : ''}`} style={{ cursor: 'pointer' }} onPointerDown={(ev) => { ev.stopPropagation(); select({ kind: 'event', id: e.id }); }}>
+            <g key={e.id} className={`tick ${t > now ? 'upcoming' : ''} ${cursor != null && t > cursor ? 'after' : ''}`} style={{ cursor: 'pointer' }} onPointerDown={(ev) => onDown(ev, e.id)}>
               <title>{e.name}</title>
               <line x1={x(t)} x2={x(t)} y1={B} y2={B - 8 - Math.min(14, Math.sqrt(n) * 3)} stroke="rgba(212,85,42,0.5)" strokeWidth="1.2" />
               <circle cx={x(t)} cy={B - 10 - Math.min(14, Math.sqrt(n) * 3)} r={mine ? 4.2 : 3.2} />

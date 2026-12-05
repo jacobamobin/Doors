@@ -34,11 +34,11 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
     const once = (r: DoorResponseRow) => ok(r) && !seen.has(r.personId) && !!seen.add(r.personId);
     return { known: door.known.filter(once), oneHop: door.oneHop.filter(once), outside: door.outside.filter(once) };
   }, [door, g]);
-  const CAP: Record<Tier, number> = { known: 3, oneHop: 3, outside: 2 };
+  const CAP: Record<Tier, number> = { known: 3, oneHop: 3, outside: 5 };
   const shown = useMemo(() => ({
-    known: rows.known.slice(0, more === 'known' ? 12 : CAP.known),
-    oneHop: rows.oneHop.slice(0, more === 'oneHop' ? 12 : CAP.oneHop),
-    outside: rows.outside.slice(0, more === 'outside' ? 12 : CAP.outside),
+    known: rows.known.slice(0, more === 'known' ? 40 : CAP.known),
+    oneHop: rows.oneHop.slice(0, more === 'oneHop' ? 40 : CAP.oneHop),
+    outside: rows.outside.slice(0, more === 'outside' ? 40 : CAP.outside),
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [rows, more]);
 
@@ -116,7 +116,7 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
             <div key={t.id} className={`tier t-${t.id}`}>
               <div className="th"><i />{t.label}<small>{t.hint}</small></div>
               {shown[t.id].map((r) => row(t.id, r))}
-              {rows[t.id].length > CAP[t.id] && <More n={Math.min(12, rows[t.id].length) - CAP[t.id]} open={more === t.id} onClick={() => setMore(more === t.id ? null : t.id)} />}
+              {rows[t.id].length > CAP[t.id] && <More n={Math.min(40, rows[t.id].length) - CAP[t.id]} open={more === t.id} onClick={() => setMore(more === t.id ? null : t.id)} />}
             </div>
           ) : null,
         )

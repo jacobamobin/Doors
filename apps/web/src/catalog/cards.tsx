@@ -183,7 +183,7 @@ export function IntroCard({ personId, why, history, path }: { personId: string; 
           <div className="ifact"><span>Together</span><b>{h.events.length} event{h.events.length === 1 ? '' : 's'}</b>{h.totalHours ? <em>about {Math.round(h.totalHours)} hours</em> : null}</div>
         </div>
       )}
-      {(h.events.length > 0 || h.projects.length > 0) && (
+      {!draft && (h.events.length > 0 || h.projects.length > 0) && (
         <div className="chiprow">
           {h.events.slice(0, 5).map((e) => (
             <button key={e.eventId} className="hchip" title={e.name} onClick={() => { select({ kind: 'event', id: e.eventId }); world()?.flyTo({ kind: 'event', id: e.eventId }); }}><i className="mk-ev" />{e.name}</button>
@@ -191,7 +191,7 @@ export function IntroCard({ personId, why, history, path }: { personId: string; 
           {h.projects.slice(0, 4).map((pr) => <a key={pr.sourceUrl} className="hchip proj" href={pr.sourceUrl} target="_blank" rel="noreferrer" title={pr.title}>“{pr.title}”<span className="ext">↗</span></a>)}
         </div>
       )}
-      {mutual.length > 0 && (
+      {!draft && mutual.length > 0 && (
         <div className="imutual">
           <span className="stack">{mutual.slice(0, 7).map((id) => <Avatar key={id} name={g.people[id].name} photoUrl={g.people[id].photoUrl} size={26} refNode={P(id)} />)}</span>
           <span>{mutual.length} {mutual.length === 1 ? 'person' : 'people'} you both know{mutual.length <= 2 ? `: ${mutual.map((id) => first(g.people[id].name)).join(' and ')}` : ''}</span>

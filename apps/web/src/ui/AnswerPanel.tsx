@@ -16,7 +16,7 @@ export function AnswerPanel() {
       {answers.map((a) => {
         const folded = a.id !== (open ?? newest);
         return (
-        <div key={a.id} className={`card glass glass-strong ${folded ? 'folded' : 'open'}`} style={folded ? undefined : { maxHeight: `calc(100vh - 178px - ${foldedN * 52}px)` }} onClick={folded ? () => setOpen(a.id) : undefined}>
+        <div key={a.id} className={`card glass glass-strong ${folded ? 'folded' : 'open'}`} style={folded ? undefined : { maxHeight: `calc(100vh - 164px - ${foldedN * 52}px)` }} onClick={folded ? () => setOpen(a.id) : undefined}>
           <button className="x" aria-label="Close" onClick={(e) => { e.stopPropagation(); dismiss(a.id); }}>
             <svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
           </button>

@@ -225,7 +225,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     for (let i = 0; i < 200; i++) net.tick(); // settle first, so the frame fits where people will be
     const wasOn = netOn;
     netOn = true;
-    if (!wasOn) { frameNetwork(); clock.after(1.4, () => { if (netOn) frameNetwork(); }); }
+    if (!wasOn) { netWall = performance.now(); frameNetwork(); }
     for (const g of net.groups) {
       if (hulls.has(g.id)) continue;
       const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
@@ -239,10 +239,28 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     layoutDirty = true;
   }
   /** Fit the whole graph, top-down enough to read the clusters. */
-  function frameNetwork() {
+  const NET_INS = { l: 72, t: 176, r: 72, b: 136 };
+  let netWall = 0, netFitAt = 0;
+  function netPoints() {
     const pts: THREE.Vector3[] = [new THREE.Vector3(0, NET_Y, 0)];
     for (const id of sprites.keys()) { const np = net.pos(id); if (np) pts.push(new THREE.Vector3(np.x, NET_Y, np.z)); }
-    fit(pts, { l: 32, t: 130, r: 32, b: 170 }, { heading: HOME_HEADING, tilt: 0.42, k: 4, minD: 600, maxD: 5200 });
+    return pts;
+  }
+  /** the groups keep settling after the first fit: true while every face is inside the free area */
+  function netInFrame() {
+    camera.updateMatrixWorld();
+    for (const p of netPoints()) {
+      pv.copy(p).project(camera);
+      const x = ((pv.x + 1) / 2) * W, y = ((1 - pv.y) / 2) * H;
+      if (pv.z > 1 || x < NET_INS.l - 30 || x > W - NET_INS.r + 30 || y < NET_INS.t - 40 || y > H - NET_INS.b + 30) return false;
+    }
+    return true;
+  }
+  function frameNetwork() {
+    netFitAt = performance.now();
+    const pts = netPoints();
+    // group hulls reach ~40 px past their faces and carry a label above: clear the top bar, pills and ask bar
+    fit(pts, NET_INS, { heading: HOME_HEADING, tilt: 0.42, k: 4, minD: 600, maxD: 6800 });
   }
   function leaveNetwork() {
     netOn = false;
@@ -477,25 +495,28 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         discs.push({ id: ev, x: m.spot.x, z: m.spot.z, r: (rings(shownN) + 0.7) * REF, fixed: frozen && settled.has(ev), ax: anchor.x, az: anchor.z });
       }
       discs.push({ id: '', x: 0, z: 0, r: REF * 1.3, fixed: true, ax: 0, az: 0 }); // you
-      const gap = REF * 0.9;
-      for (let it = 0; it < 60; it++) {
+      const gap = REF * 1.1;
+      // the tilted home camera squashes depth to about 0.62 on screen (and each room's name sits above
+      // it), so rooms behind one another need more ground between them than rooms side by side
+      const SQ = 0.62;
+      for (let it = 0; it < 80; it++) {
         let moved = false;
+        // a gentle pull home keeps each room near its true place (before the push, so the push wins)
+        for (const d of discs) if (!d.fixed) { d.x += (d.ax - d.x) * 0.02; d.z += (d.az - d.z) * 0.02; }
         for (let i = 0; i < discs.length; i++) for (let j = i + 1; j < discs.length; j++) {
           const a = discs[i], b = discs[j];
           if (a.fixed && b.fixed) continue;
-          let dx = b.x - a.x, dz = b.z - a.z;
+          let dx = b.x - a.x, dz = (b.z - a.z) * SQ;
           let d = Math.hypot(dx, dz);
           const want = a.r + b.r + gap;
           if (d >= want) continue;
           if (d < 1e-3) { dx = 1; dz = 0.3; d = Math.hypot(dx, dz); }
-          const push = want - d, ux = dx / d, uz = dz / d;
+          const push = want - d, ux = dx / d, uz = dz / d / SQ;
           const wa = a.fixed ? 0 : b.fixed ? 1 : 0.5, wb = 1 - wa;
           a.x -= ux * push * wa; a.z -= uz * push * wa;
           b.x += ux * push * wb; b.z += uz * push * wb;
           moved = true;
         }
-        // a gentle pull home keeps each room near its true place
-        for (const d of discs) if (!d.fixed) { d.x += (d.ax - d.x) * 0.02; d.z += (d.az - d.z) * 0.02; }
         if (!moved && it > 4) break;
       }
       for (const d of discs) {
@@ -626,6 +647,12 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   });
   let lastFrameAt = -10;
   let readyWall = Infinity;
+  // after an answer frames its people, the camera eases back home once it has sat ~4 s untouched
+  let settleHome = false, settledAt = 0, lastInput = 0;
+  const noteInput = () => { lastInput = performance.now(); };
+  window.addEventListener('pointerdown', noteInput, true);
+  window.addEventListener('keydown', noteInput, true);
+  window.addEventListener('wheel', noteInput, { capture: true, passive: true });
 
   let rippleStart: number | null = null;
   function onPhase(phase: RoomsState['phase'], prev: RoomsState['phase']) {
@@ -710,15 +737,15 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   }
 
   /** Home: me, my rooms (pillar tops and labels included) and the people standing round them. */
-  function homePoints(): THREE.Vector3[] {
+  function homePoints(min = 0.5): THREE.Vector3[] {
     const pts = [new THREE.Vector3(0, PERSON_Y, 0)];
     for (const m of markers.values()) {
-      if (m.ta < 0.5 || m.tr <= 0) continue;
+      if (m.ta < min || m.tr <= 0) continue;
       pts.push(new THREE.Vector3(m.spot.x, 0, m.spot.z));
       // the cap, and the label above it
       pts.push(new THREE.Vector3(m.spot.x, Math.max(LABEL_Y + 1, m.kind === 'event' ? m.height : 34), m.spot.z));
     }
-    for (const p of sprites.values()) if (p.ta > 0.5) pts.push(new THREE.Vector3(p.tx, PERSON_Y, p.tz));
+    for (const p of sprites.values()) if (p.ta >= min) pts.push(new THREE.Vector3(p.tx, PERSON_Y, p.tz));
     return pts;
   }
   /** every home point inside the free area (with a little slack), as the camera stands now */
@@ -749,12 +776,13 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       pts.push(new THREE.Vector3(p.x / 2, Math.min(260, 16 + span * 0.32) * 0.75, p.z / 2));
     }
     if (pts.length < 2) return flyHome();
-    fit(pts, insets(rightPx), { heading: HOME_HEADING, tilt: 0.84, k, minD: 900, maxD: 4600 });
+    fit(pts, insets(rightPx), { heading: HOME_HEADING, tilt: 0.84, k, minD: 1500, maxD: 4600 }); // never closer than a few blocks
   }
 
-  function flyHome() {
+  function flyHome(dimmedToo = false, right = 0) {
     if (layoutDirty) relayout(); // a just-cleared highlight must not leave everything dimmed out of the frame
-    fit(homePoints(), insets(), { heading: HOME_HEADING, tilt: 0.86, k: 3.2, minD: 700 });
+    // with an answer still open, home is the whole world (dimmed rooms included) beside its column
+    fit(homePoints(dimmedToo ? 0.2 : 0.5), insets(right), { heading: HOME_HEADING, tilt: 0.86, k: 3.2, minD: 700 });
   }
 
   // a spark per page read, from me towards the thing it found (or a random bearing)
@@ -897,6 +925,22 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   });
   ro.observe(host);
 
+  /** The screen rects of the UI panels, so no label hides under one (refreshed a few times a second). */
+  let chromeAt = 0, chromeCache: [number, number, number, number][] = [];
+  const CHROME = '.topbar, .side, .herenow, .answers > .card, .conn-card:not(.off), .askwrap .ask, .askwrap .sugg, .askwrap .hits, .corner .mode';
+  function chromeRects() {
+    const t = performance.now();
+    if (t - chromeAt < 250) return chromeCache;
+    chromeAt = t;
+    chromeCache = [];
+    for (const el of document.querySelectorAll<HTMLElement>(CHROME)) {
+      if (el.closest('.off') || getComputedStyle(el).opacity === '0') continue;
+      const b = el.getBoundingClientRect();
+      if (b.width > 0 && b.height > 0) chromeCache.push([b.left, b.top, b.width, b.height]);
+    }
+    return chromeCache;
+  }
+
   /* ---------- per-frame simulation ---------- */
   const spring = (x: number, v: number, to: number, k: number, z: number, dt: number): [number, number] => {
     const c = 2 * Math.sqrt(k) * z;
@@ -912,6 +956,14 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     { const ph = rooms().phase, st = rooms();
       const watch = ph === 'building' || (ph === 'ready' && st.readyAt != null && now - st.readyAt < 25 && rig.touchedAt < readyWall && !st.selected && !st.highlight && !st.answers.length && st.view === 'map');
       if (watch && !rig.flying && now - lastFrameAt > 1.6 && !inFrame()) { lastFrameAt = now; flyHome(); } }
+    // for the first seconds in the network view, refit whenever the settling groups drift out of frame
+    if (netOn && !rig.flying && rig.touchedAt < netWall && performance.now() - netWall < 10000 && performance.now() - netFitAt > 900 && !netInFrame()) frameNetwork();
+    if (settleHome) {
+      const st = rooms(), w = performance.now();
+      if (!st.answers.length || st.view !== 'map' || rig.touchedAt > settledAt) settleHome = false;
+      else if (rig.flying) settledAt = w;
+      else if (w - Math.max(settledAt, lastInput) > 4000) { settleHome = false; flyHome(true, 432); }
+    }
     { const close = rig.current().distance < 950; if (close !== wasClose) { wasClose = close; layoutDirty = true; } }
     if (layoutDirty) relayout();
     // ripple: the wave front moves out from the user at ~420 m/s once the build starts
@@ -964,6 +1016,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       }
     }
     youRing.scale.setScalar(30 + Math.sin(now * 1.8) * 2);
+    // the network view stands further back: keep its faces out of the haze
+    { const f = scene.fog as THREE.Fog; f.near = netOn ? 9000 : 3200; f.far = netOn ? 16000 : 9000; }
     { const ph = rooms().phase; rig.drift = ph === 'enter' || ph === 'candidates' ? 0.035 : ph === 'building' ? 0.012 : ph === 'ready' && !rooms().selected && !rooms().highlight && rooms().view === 'map' ? 0.008 : 0; }
     { const ph = rooms().phase; const want = ph === 'building' ? 1 : ph === 'candidates' ? 0.55 : 0; scan.value += (want - scan.value) * Math.min(1, dt * 1.5); }
     cityFade.value += ((rooms().view === 'network' ? 1 : 0) - cityFade.value) * Math.min(1, dt * 3);
@@ -1005,35 +1059,11 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     for (const p of list) if (p.onScreen && p.ta > 0.5) faces.push([p.sx - 15, p.sy - 15, 30, 30]);
     const clash = (r: [number, number, number, number], set: [number, number, number, number][], pad: number) =>
       set.some((p) => r[0] < p[0] + p[2] + pad && p[0] < r[0] + r[2] + pad && r[1] < p[1] + p[3] + pad && p[1] < r[1] + r[3] + pad);
-    const TOP = 92; // below the top bar and scrubber
-    for (const c of cands) {
-      const w = (c.m.lw ||= c.m.label.offsetWidth || 120), h = (c.m.lh ||= c.m.label.offsetHeight || 36);
-      // events sit above their cap (see .wl-event), places beside their diamond (.wl-place); when the
-      // natural spot is taken, try a step higher, then either side
-      const opts: [number, number][] = c.m.kind === 'event'
-        ? [[0, 0], [0, -(h + 6)], [w / 2 + 16, h / 2 + 12], [-(w / 2 + 16), h / 2 + 12], [w / 2 + 16, -(h / 2)], [-(w / 2 + 16), -(h / 2)], [0, -2 * (h + 6)]]
-        : [[0, 0], [-(w + 20), 0]];
-      let done = false;
-      let placedTries = 0;
-      // a room of mine always gets its name: if every spot is near a face, take the first free of labels
-      const mustShow = c.m.kind === 'event' && c.m.ta >= 0.5;
-      for (const [dx, dy] of mustShow ? [...opts, ...opts] : opts) {
-        let x = c.x + dx, y = c.y + dy;
-        const r: [number, number, number, number] = c.m.kind === 'event' ? [x - w / 2, y - h - 12, w, h] : [x + 10, y - h / 2, w, h];
-        if (r[1] < TOP) { y += TOP - r[1]; r[1] = TOP; }
-        const second = mustShow && opts.length && placedTries++ >= opts.length;
-        if (clash(r, placed, 4) || (c.pri < 1e4 && !second && clash(r, faces, 0))) continue;
-        placed.push(r);
-        c.m.label.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
-        c.m.label.style.opacity = String(Math.min(1, c.m.alpha));
-        done = true;
-        break;
-      }
-      if (!done) {
-        if (c.pri >= 1e4) { c.m.label.style.transform = `translate3d(${c.x.toFixed(1)}px, ${Math.max(c.y, TOP + h + 12).toFixed(1)}px, 0)`; c.m.label.style.opacity = '1'; }
-        else c.m.label.style.opacity = '0';
-      }
-    }
+    const overlap = (r: [number, number, number, number], set: [number, number, number, number][]) => {
+      let a = 0;
+      for (const p of set) a += Math.max(0, Math.min(r[0] + r[2], p[0] + p[2]) - Math.max(r[0], p[0])) * Math.max(0, Math.min(r[1] + r[3], p[1] + p[3]) - Math.max(r[1], p[1]));
+      return a;
+    };
     // "+N" badges under rooms that hold more people than they show
     for (const [ev, c] of crowdOf) {
       const m = markers.get(ev);
@@ -1056,6 +1086,44 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       b.style.transform = `translate3d(${ctr.x.toFixed(1)}px, ${(ctr.y + px * 2 + 22).toFixed(1)}px, 0)`;
       b.style.opacity = String(Math.min(1, m!.alpha));
       b.style.pointerEvents = 'auto';
+      // the badge is ~40x24 centred there; labels keep clear of it
+      placed.push([ctr.x - 22, ctr.y + px * 2 + 22 - 12, 44, 24]);
+    }
+    const chrome = chromeRects();
+    const TOP = 92; // below the top bar and scrubber
+    const W = innerWidth;
+    for (const c of cands) {
+      const w = (c.m.lw ||= c.m.label.offsetWidth || 120), h = (c.m.lh ||= c.m.label.offsetHeight || 36);
+      // events sit above their cap (see .wl-event), places beside their diamond (.wl-place); when the
+      // natural spot is taken, try higher, then either side, then below
+      const up = h + 6;
+      const opts: [number, number][] = c.m.kind === 'event'
+        ? [[0, 0], [0, -up], [w / 2 + 16, h / 2 + 12], [-(w / 2 + 16), h / 2 + 12], [w / 2 + 16, -(h / 2)], [-(w / 2 + 16), -(h / 2)], [0, -2 * up], [w + 8, -up], [-(w + 8), -up], [0, -3 * up], [w / 2 + 16, h + 34], [-(w / 2 + 16), h + 34]]
+        : [[0, 0], [-(w + 20), 0], [0, -(h + 4)], [0, h + 4]];
+      // every spot is a rect kept on screen, under the top bar and clear of the panels
+      const spot = (dx: number, dy: number) => {
+        let x = c.x + dx, y = c.y + dy;
+        const r: [number, number, number, number] = c.m.kind === 'event' ? [x - w / 2, y - h - 12, w, h] : [x + 10, y - h / 2, w, h];
+        if (r[1] < TOP) { y += TOP - r[1]; r[1] = TOP; }
+        if (r[0] < 8) { x += 8 - r[0]; r[0] = 8; }
+        if (r[0] + w > W - 8) { x -= r[0] + w - (W - 8); r[0] = W - 8 - w; }
+        return { x, y, r };
+      };
+      let best: { x: number; y: number; r: [number, number, number, number]; cost: number } | null = null;
+      // a room of mine always gets its name: when every spot touches a face, take the one touching least
+      const mustShow = (c.m.kind === 'event' && c.m.ta >= 0.5) || c.pri >= 1e4;
+      for (const [dx, dy] of opts) {
+        const o = spot(dx, dy);
+        if (clash(o.r, placed, 4) || clash(o.r, chrome, 6)) continue;
+        const cost = overlap(o.r, faces);
+        if (!best || cost < best.cost) best = { ...o, cost };
+        if (cost === 0) break;
+      }
+      if (best && (mustShow || best.cost === 0)) {
+        placed.push(best.r);
+        c.m.label.style.transform = `translate3d(${best.x.toFixed(1)}px, ${best.y.toFixed(1)}px, 0)`;
+        c.m.label.style.opacity = String(Math.min(1, c.m.alpha));
+      } else c.m.label.style.opacity = '0';
     }
     if (tagFor) {
       const p = sprites.get(tagFor);
@@ -1097,6 +1165,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     },
     frame(nodes, rightPx = 0) {
       frameNodes(nodes, rightPx, 4);
+      if (rooms().answers.length) { settleHome = true; settledAt = performance.now(); }
     },
     pick,
     screenOf(n) {
@@ -1118,6 +1187,9 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       dragging = n;
     },
     dispose() {
+      window.removeEventListener('pointerdown', noteInput, true);
+      window.removeEventListener('keydown', noteInput, true);
+      window.removeEventListener('wheel', noteInput, true);
       unsub(); unTick(); ro.disconnect();
       host.removeEventListener('pointerdown', onDown, { capture: true });
       host.removeEventListener('pointermove', onMove);

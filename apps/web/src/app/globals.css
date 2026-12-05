@@ -624,3 +624,45 @@ html.demo nextjs-portal, html.demo [data-dev-only] { display: none !important; }
   background: radial-gradient(circle, rgba(var(--acc), 0.0) 38%, rgba(var(--acc), 0.28) 52%, rgba(var(--acc), 0) 70%);
   animation: bloom 1.8s var(--ease-out) forwards; }
 @keyframes bloom { from { scale: 0.2; opacity: 0; } 15% { opacity: 1; } to { scale: 9; opacity: 0; } }
+
+/* ---------- QA round 2 ---------- */
+/* draft card: the tab row never moves (same weight on and off), every channel's screen keeps one
+   height, the caret lives inside the text so it never adds a line, pending is a grey indicator */
+.chs { flex: none; }
+.chs button, .chs button.on { font-weight: 500; }
+.scr { display: flex; flex-direction: column; min-height: 214px; }
+.scr .th { flex: 1; min-height: 0; justify-content: flex-end; }
+.s-gm .body { flex: 1; min-height: 0; font-size: var(--t-sm); line-height: 1.45; padding: 8px 12px; }
+.scr .bub { font-size: var(--t-sm); line-height: 1.38; }
+.s-gm .bot { padding: 4px 12px 10px; }
+.scr .inp { flex: none; }
+.bub.typing::after, .body.typing::after { content: none; }
+.tw-live.caret::after { content: ""; display: inline-block; width: 1.5px; height: 1em; background: currentColor; margin-left: 1px; margin-right: -2.5px; vertical-align: -2px; animation: blink 1s steps(1) infinite; }
+.bub.pend { background: #e9e9eb !important; color: #8e8e93 !important; }
+.tw-pend { display: flex; align-items: flex-end; }
+.blurb { margin-top: 8px; padding: 8px 10px; }
+.msg .acts { flex-wrap: nowrap; }
+/* the Gmail screen is the longest: a tighter compose window (no fake send row, "Open in Gmail" is
+   the real send) so the email and the blurb fit at 1440x900 */
+.s-gm .top { padding: 6px 12px; }
+.s-gm .fld { padding: 5px 12px; }
+.s-gm .body { font-size: 12px; line-height: 1.42; padding: 8px 12px 10px; }
+.s-gm .bot { display: none; }
+.blurb .bh { display: flex; align-items: center; gap: var(--s-2); min-height: 26px; margin-bottom: 4px; }
+.blurb .bh > span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.msg { padding: 8px 10px; }
+.blurb { font-size: 12px; line-height: 1.42; }
+.answers { bottom: 12px; }
+.ticker-line { text-overflow: ellipsis; }
+/* ask bar: one width whether or not an answer is open, so focusing or asking never resizes it */
+.askwrap, .askwrap.beside { width: min(660px, calc(100vw - 2 * 432px)); }
+@media (max-width: 1100px) { .askwrap, .askwrap.beside { width: min(660px, 92vw); } }
+.hit.wait { cursor: default; }
+.hit.wait .skel { width: 120px; height: 10px; border-radius: 5px; flex: none; }
+.hit.none { cursor: default; height: auto; min-height: 36px; padding: 8px 10px; }
+.hit.none small { white-space: normal; }
+.scrub { touch-action: none; }
+/* text that sits straight on the map always has a plate or a halo under it */
+.who h2 { text-shadow: 0 0 2px rgba(244,242,238,0.95), 0 0 14px rgba(244,242,238,0.95), 0 0 28px rgba(244,242,238,0.8); }
+.who p { width: fit-content; max-width: min(560px, 92vw); margin: 10px auto 26px; padding: 7px 16px; border-radius: var(--r-pill); color: #3f3f4a; background: rgba(255,255,255,0.84); -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter); box-shadow: var(--glass-edge), var(--shadow-xs); }
+.hull-label { text-shadow: 0 0 2px rgba(244,242,238,0.95), 0 0 10px rgba(244,242,238,0.95); }
