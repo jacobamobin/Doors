@@ -889,6 +889,27 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     }
   }
   /** Hold the visible city: you, your rooms and every venue inside the city's reach. */
+  /** The ground the city view shows, as a lat/lng box with some margin (for per-viewport requests). */
+  const ray = new THREE.Raycaster();
+  const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  function viewBBox(): [number, number, number, number] {
+    const hits: THREE.Vector3[] = [];
+    const d = rig.current().distance;
+    for (const [x, y] of [[-1, 1], [1, 1], [-1, -1], [1, -1], [0, 0]]) {
+      ray.setFromCamera(new THREE.Vector2(x, y), camera);
+      const p = new THREE.Vector3();
+      // a corner above the horizon reaches out along its ray as far as the haze
+      if (!ray.ray.intersectPlane(groundPlane, p) || p.distanceTo(camera.position) > d * 4) p.copy(ray.ray.at(d * 4, new THREE.Vector3())).setY(0);
+      hits.push(p);
+    }
+    const lls = hits.map((p) => toLatLng(origin, { x: p.x, z: p.z }));
+    let w = Math.min(...lls.map((l) => l.lng)), e = Math.max(...lls.map((l) => l.lng)), s = Math.min(...lls.map((l) => l.lat)), n = Math.max(...lls.map((l) => l.lat));
+    const mx = (e - w) * 0.15, my = (n - s) * 0.15;
+    w -= mx; e += mx; s -= my; n += my;
+    return [w, s, e, n];
+  }
+  rig.onIdle(() => { if (cityView) useCity.getState().setViewport(viewBBox()); });
+
   function frameCity() {
     if (layoutDirty) relayout();
     if (cityDirty) syncCity();
