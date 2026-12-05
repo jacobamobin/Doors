@@ -1,5 +1,5 @@
 import { sql } from './sql';
-import { upsertPerson, addEdge, HERE_NOW, forgetGraphs } from './db';
+import { upsertPerson, addEdge, HERE_NOW, LUMA_GOING, forgetGraphs } from './db';
 import { emptyCandidate, normName, type Candidate } from './candidates';
 import { PgJobStore } from './queue.pg';
 import { enqueue, type EnqueueOutcome } from './queue';
@@ -59,9 +59,19 @@ export async function pickCandidate(sessionId: string, candidateId: string): Pro
     await markPresence(sessionId, person.id, s.lat, s.lng, !!s.test);
     if (cand.devpost) await enqueue(jobs, sessionId, { kind: 'devpost_profile', key: cand.devpost.toLowerCase(), payload: { username: cand.devpost } }, 0);
     if (cand.github) await enqueue(jobs, sessionId, { kind: 'github_profile', key: cand.github.toLowerCase(), payload: { login: cand.github } }, 0);
+    await enqueueRemembered(sessionId, person.id);
     await db`update sessions set status = 'building' where id = ${sessionId}`;
   })().catch(async (e) => { console.error('pick follow-up failed (presence or first jobs)', sessionId, String(e)); await sql()`update sessions set status = 'building' where id = ${sessionId}`; });
   return { personId: person.id };
+}
+
+/** Events this person is registered for on Luma (their own data, added with scripts/attended.mts) are read again in every new session, so their hosts come in. */
+export async function enqueueRemembered(sessionId: string, personId: string): Promise<number> {
+  const rows = await sql()`select ev.url from edges ed join events ev on ev.id = ed.dst_id
+    where ed.src_id = ${personId} and ed.kind = 'attended' and ed.evidence like ${LUMA_GOING + '%'} and not ed.hidden and ev.merged_into is null`;
+  const jobs = rows.map((r) => classifyEventUrl(r.url as string)).filter((x): x is NonNullable<typeof x> => x !== null);
+  await Promise.all(jobs.map((spec) => enqueue(store(), sessionId, spec, 1)));
+  return jobs.length;
 }
 
 const HERE_RADIUS_M = 300;
@@ -71,7 +81,7 @@ export async function markPresence(sessionId: string, personId: string, lat: num
   if (lat == null || lng == null) return [];
   const db = sql();
   const rows = await db`select id, name, url, kind from events
-    where merged_into is null and lat is not null and lng is not null and starts_at is not null and starts_at <= now()
+    where merged_into is null and (not city or kind = 'hackathon') and lat is not null and lng is not null and starts_at is not null and starts_at <= now()
       and coalesce(ends_at, starts_at + (case when kind = 'hackathon' then interval '48 hours' else interval '4 hours' end)) >= now()
       and 6371000 * 2 * asin(sqrt(power(sin(radians(lat - ${lat}) / 2), 2) + cos(radians(${lat})) * cos(radians(lat)) * power(sin(radians(lng - ${lng}) / 2), 2))) <= ${HERE_RADIUS_M}`;
   for (const ev of rows) {
@@ -160,6 +170,7 @@ export async function startSessionForDevpost(name: string, devpost: string, test
   await db`update sessions set person_id = ${person.id}, status = 'building' where id = ${sessionId}`;
   await db`insert into session_items (session_id, kind, node_id) values (${sessionId}, 'person', ${person.id}) on conflict do nothing`;
   await enqueue(store(), sessionId, { kind: 'devpost_profile', key: devpost.toLowerCase(), payload: { username: devpost } }, 0);
+  await enqueueRemembered(sessionId, person.id);
   return sessionId;
 }
 
