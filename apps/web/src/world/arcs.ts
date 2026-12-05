@@ -8,7 +8,7 @@ export interface ArcSpec {
   key: string;
   from: () => Vector3 | null;
   to: () => Vector3 | null;
-  strength: 'strong' | 'weak' | 'path' | 'confirmed' | 'dashed';
+  strength: 'strong' | 'weak' | 'path' | 'confirmed' | 'dashed' | 'net';
   evidence: string;
   sourceUrl: string;
 }
@@ -56,7 +56,7 @@ export class Arcs {
       hit.addEventListener('pointerleave', () => this.tip.classList.remove('on'));
       hit.addEventListener('click', () => spec.sourceUrl && window.open(spec.sourceUrl, '_blank', 'noopener'));
       let pulse: SVGPathElement | null = null;
-      if (spec.strength !== 'weak') {
+      if (spec.strength !== 'weak' && spec.strength !== 'net') {
         pulse = document.createElementNS(NS, 'path');
         pulse.setAttribute('class', 'arc-pulse');
         pulse.setAttribute('pathLength', '1');
@@ -100,7 +100,7 @@ export class Arcs {
       }
       const dx = b.x - a.x, dz = b.z - a.z;
       const span = Math.hypot(dx, dz);
-      const lift = Math.min(260, 16 + span * 0.32);
+      const lift = l.spec.strength === 'net' ? Math.min(90, 8 + span * 0.1) : Math.min(260, 16 + span * 0.32);
       const cx = (a.x + b.x) / 2, cy = Math.max(a.y, b.y) + lift, cz = (a.z + b.z) / 2;
       let d = '';
       let ok = true;

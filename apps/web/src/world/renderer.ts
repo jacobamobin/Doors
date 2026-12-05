@@ -409,6 +409,18 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     }
     // while the world builds, links draw themselves in as they are found: me to each room I was in,
     // and me to each person I built something with
+    // the network view shows who built with whom
+    if (netOn && !sel && !hl) {
+      const seen = new Set<string>();
+      for (const e of g.edges) {
+        if (specs.length >= 180) break;
+        if (e.kind !== 'teammate' || e.src.id === g.meId || e.dst.id === g.meId || !s.revealed.has(e.src.id) || !s.revealed.has(e.dst.id)) continue;
+        const k = e.src.id < e.dst.id ? e.src.id + e.dst.id : e.dst.id + e.src.id;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        specs.push({ key: `n:${k}`, from: () => posOf(e.src), to: () => posOf(e.dst), strength: 'net', evidence: e.evidence, sourceUrl: e.sourceUrl });
+      }
+    }
     if (s.phase === 'building' && !sel && !hl) {
       const me: NodeRef = { kind: 'person', id: g.meId };
       for (const e of g.edges) {
