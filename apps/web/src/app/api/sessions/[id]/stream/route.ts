@@ -39,6 +39,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       let lastChange = Date.now();
       let sentCandidates = false;
       let sentGraph = false;
+      const mono: Record<string, number> = {};
       const tick = async () => {
         if (closed) return;
         try {
@@ -51,7 +52,17 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
           }
           if (stObj.ready && !sentGraph) {
             sentGraph = true;
-            try { send(`id: ${cursor()}\nevent: graph\ndata: ${JSON.stringify(await loadGraph(id, { fresh: true }))}\n\n`); } catch { sentGraph = false; }
+            try {
+              const g = await loadGraph(id, { fresh: true });
+              send(`id: ${cursor()}\nevent: graph\ndata: ${JSON.stringify(g)}\n\n`);
+              // From here on the totals agree with the graph the client just received and never go down.
+              mono.peopleFound = Math.max(0, Object.keys(g.people).length - (g.people[g.meId] ? 1 : 0));
+              mono.eventsFound = Object.keys(g.events).length;
+            } catch { sentGraph = false; }
+          }
+          for (const k of ['pagesRead', 'sourcesSearched', 'peopleFound', 'eventsFound', 'linksFound'] as const) {
+            mono[k] = Math.max(mono[k] ?? 0, stObj[k] as number);
+            (stObj as Record<string, unknown>)[k] = mono[k];
           }
           const st = JSON.stringify(stObj);
           if (st !== lastStatus) { lastStatus = st; lastChange = Date.now(); send(`id: ${cursor()}\nevent: status\ndata: ${st}\n\n`); }
@@ -61,7 +72,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
         } catch (e) {
           console.error('stream poll failed', String(e));
         }
-        if (!closed) timer = setTimeout(tick, 1000);
+        if (!closed) timer = setTimeout(tick, sentGraph ? 1000 : 700);
       };
       await tick();
     },

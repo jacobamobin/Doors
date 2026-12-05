@@ -14,16 +14,16 @@ export function cleanName(raw: string, max = 120): string {
   return [...t].slice(0, max).join('').trim();
 }
 
-export async function createSession(name: string, lat: number | null, lng: number | null): Promise<string> {
-  const [s] = await sql()`insert into sessions (name_input, lat, lng, accepted_terms_at, status)
-    values (${cleanName(name)}, ${lat}, ${lng}, now(), 'candidates') returning id`;
+export async function createSession(name: string, lat: number | null, lng: number | null, test = false): Promise<string> {
+  const [s] = await sql()`insert into sessions (name_input, lat, lng, accepted_terms_at, status, test)
+    values (${cleanName(name)}, ${lat}, ${lng}, now(), 'candidates', ${test}) returning id`;
   const id = s.id as string;
   await enqueue(store(), id, { kind: 'resolve_candidates', key: normName(name), payload: { name: name.trim() } }, 0);
   return id;
 }
 
 export async function getSession(id: string) {
-  const [s] = await sql()`select id, name_input, lat, lng, person_id, status from sessions where id = ${id}`;
+  const [s] = await sql()`select id, name_input, lat, lng, person_id, status, test from sessions where id = ${id}`;
   return s ?? null;
 }
 
@@ -57,7 +57,7 @@ export async function pickCandidate(sessionId: string, candidateId: string): Pro
     const jobs = store();
     if (cand.devpost) await enqueue(jobs, sessionId, { kind: 'devpost_profile', key: cand.devpost.toLowerCase(), payload: { username: cand.devpost } }, 0);
     if (cand.github) await enqueue(jobs, sessionId, { kind: 'github_profile', key: cand.github.toLowerCase(), payload: { login: cand.github } }, 0);
-    await markPresence(sessionId, person.id, s.lat, s.lng);
+    await markPresence(sessionId, person.id, s.lat, s.lng, !!s.test);
   })().catch((e) => console.error('pick follow-up failed (presence or first jobs)', sessionId, String(e)));
   return { personId: person.id };
 }
@@ -65,7 +65,7 @@ export async function pickCandidate(sessionId: string, candidateId: string): Pro
 const HERE_RADIUS_M = 300;
 
 /** If the session's location is at an event that is on right now, the owner is there: add the attended edge and pull in the event page. */
-export async function markPresence(sessionId: string, personId: string, lat: number | null, lng: number | null) {
+export async function markPresence(sessionId: string, personId: string, lat: number | null, lng: number | null, test = false) {
   if (lat == null || lng == null) return [];
   const db = sql();
   const rows = await db`select id, name, url, kind from events
@@ -73,7 +73,8 @@ export async function markPresence(sessionId: string, personId: string, lat: num
       and coalesce(ends_at, starts_at + (case when kind = 'hackathon' then interval '48 hours' else interval '4 hours' end)) >= now()
       and 6371000 * 2 * asin(sqrt(power(sin(radians(lat - ${lat}) / 2), 2) + cos(radians(${lat})) * cos(radians(lat)) * power(sin(radians(lng - ${lng}) / 2), 2))) <= ${HERE_RADIUS_M}`;
   for (const ev of rows) {
-    await addEdge({ src: { kind: 'person', id: personId }, dst: { kind: 'event', id: ev.id }, kind: 'attended', evidence: HERE_NOW, sourceUrl: ev.url + '#here', confidence: 0.9 });
+    // Test sessions never leave a presence edge that other sessions could see.
+    if (!test) await addEdge({ src: { kind: 'person', id: personId }, dst: { kind: 'event', id: ev.id }, kind: 'attended', evidence: HERE_NOW, sourceUrl: ev.url + '#here', confidence: 0.9 });
     await db`insert into session_items (session_id, kind, node_id) values (${sessionId}, 'event', ${ev.id}) on conflict do nothing`;
     await db`insert into agent_events (session_id, agent, status, message, url) values (${sessionId}, 'rooms', 'done', ${`Your shared location is at ${ev.name}, which is on now, so you're marked as attending`}, ${ev.url})`;
     const spec = classifyEventUrl(ev.url);
@@ -118,7 +119,7 @@ export async function sessionStatus(sessionId: string) {
       coalesce((select max(added_at) from session_items where session_id = ${sessionId}), 'epoch')))::float as quiet_s`;
   // ready: the owner's own profile, teammates and hackathons (depth 0-1) are in; later depth-2 results are quiet additions.
   // settled: nothing left to do at all. Both need a short quiet period so cached chains that are still delivering do not count.
-  const started = s?.person_id != null && (o.total as number) > 0 && (o.quiet_s as number) > 2.5;
+  const started = s?.person_id != null && (o.total as number) > 0 && (o.quiet_s as number) > 1.5;
   return { status: (s?.status as string) ?? 'unknown', pending: o.pending as number, running: o.running as number, done: o.done as number, dead: o.dead as number,
     ready: started && o.open_shallow === 0, settled: started && o.open_all === 0, ...(await sessionTotals(sessionId)) };
 }

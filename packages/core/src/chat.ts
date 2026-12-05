@@ -192,7 +192,13 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
       const digest = await projectsOf([...rows.keys()]);
       const list = [...rows].map(([id, role]) => ({ id, name: P(id)?.name, headline: P(id)?.headline, role, known: known.has(id), here: g.edges.some((x) => x.src.id === id && x.dst.id === ev.id && x.evidence === HERE_NOW), projects: digest[id]?.projects ?? [], hackathonsEntered: digest[id]?.hackathons ?? 0, sharedEventsWithMe: sharedHistory(g, g.meId, id).events.length })).filter((r) => r.name)
         .sort((x, y) => Number(y.here) - Number(x.here) || Number(y.known) - Number(x.known) || y.sharedEventsWithMe - x.sharedEventsWithMe || y.hackathonsEntered - x.hackathonsEntered).slice(0, 30);
-      return { out: { event: ev.name, startsAt: ev.startsAt, total: rows.size, people: list }, label: `Checking who is at ${ev.name}`, nodes: [{ kind: 'event', id: ev.id }, ...list.slice(0, 8).map((p) => person(p.id))] };
+      // Second group for team-ups: people the user already knows from past hackathons (not hosts), ranked by their Devpost projects.
+      const hostIds = new Set([...rows].filter(([, role]) => role === 'host').map(([id]) => id));
+      const pool = Object.keys(g.people).filter((id) => id !== g.meId && !rows.has(id) && !hostIds.has(id) && known.has(id));
+      const pd = await projectsOf(pool);
+      const fromPast = pool.map((id) => ({ id, name: P(id)?.name, headline: P(id)?.headline, projects: pd[id]?.projects ?? [], hackathonsEntered: pd[id]?.hackathons ?? 0, sharedEventsWithMe: sharedHistory(g, g.meId, id).events.length }))
+        .filter((r) => r.name && r.projects.length).sort((x, y) => y.sharedEventsWithMe - x.sharedEventsWithMe || y.hackathonsEntered - x.hackathonsEntered).slice(0, 10);
+      return { out: { event: ev.name, startsAt: ev.startsAt, total: rows.size, people: list, fromYourPastHackathons: fromPast, note: 'Hosts (role host) are not teammates; label them as hosts. If few people have projects, give group 1 (confirmed here, ranked) then a second people block titled "From your past hackathons: likely worth a message" using fromYourPastHackathons with one-line project reasons.' }, label: `Checking who is at ${ev.name}`, nodes: [{ kind: 'event', id: ev.id }, ...list.slice(0, 8).map((p) => person(p.id))] };
     }
     case 'path_between': {
       const steps = pathBetween(g, a.fromId, a.toId);

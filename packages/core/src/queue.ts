@@ -115,7 +115,7 @@ async function deliver(store: JobStore, sessionId: string, job: JobRow, result: 
   await store.addItems(sessionId, result.nodes);
   if (depth === 0 && (job.kind === 'luma_event' || job.kind === 'devpost_hackathon') && store.userAddedEvents)
     await store.userAddedEvents(sessionId, result.nodes.filter((n) => n.kind === 'event').map((n) => n.id));
-  await store.addEvent(sessionId, {
+  if (result.summary !== '') await store.addEvent(sessionId, {
     agent: job.kind,
     status: 'done',
     message: singularCounts(result.summary ?? `${job.kind} finished: ${result.nodes.length} found`),
