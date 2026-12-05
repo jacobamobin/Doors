@@ -1,0 +1,136 @@
+import { sql } from './sql';
+import { mergePerson, strongKeys } from './identity';
+import { visible } from './graph';
+import type { Edge, Event, Graph, Person, Place } from './types';
+
+type R = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+export const personOf = (r: R): Person => ({
+  id: r.id, name: r.name, photoUrl: r.photo_url, headline: r.headline, devpost: r.devpost, github: r.github,
+  lumaId: r.luma_id, x: r.x, instagram: r.instagram, email: r.email, site: r.site, publicRole: r.public_role,
+  confidence: r.confidence, hidden: r.hidden,
+});
+export const eventOf = (r: R): Event => ({
+  id: r.id, name: r.name, kind: r.kind, url: r.url, startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null,
+  endsAt: r.ends_at ? new Date(r.ends_at).toISOString() : null, lat: r.lat, lng: r.lng, placeId: r.place_id,
+});
+export const placeOf = (r: R): Place => ({
+  id: r.id, name: r.name, kind: r.kind, address: r.address, lat: r.lat, lng: r.lng, photoUrl: r.photo_url, externalId: r.external_id,
+});
+export const edgeOf = (r: R): Edge => ({
+  id: r.id, src: { kind: r.src_kind, id: r.src_id }, dst: { kind: r.dst_kind, id: r.dst_id }, kind: r.kind,
+  evidence: r.evidence, sourceUrl: r.source_url, confidence: r.confidence, confirmed: r.confirmed,
+});
+
+const isUnique = (e: unknown) => (e as { code?: string })?.code === '23505';
+
+async function findByKeys(p: Partial<Person>): Promise<Person | null> {
+  const db = sql();
+  const rows = await db`select * from people where
+    (${p.devpost ?? null}::text is not null and lower(devpost) = lower(${p.devpost ?? null}::text))
+    or (${p.github ?? null}::text is not null and lower(github) = lower(${p.github ?? null}::text))
+    or (${p.lumaId ?? null}::text is not null and luma_id = ${p.lumaId ?? null}::text)
+    order by created_at limit 1`;
+  return rows[0] ? personOf(rows[0]) : null;
+}
+
+/** Finds by strong key and merges, or creates. A bare name always creates a new, low-confidence person. */
+export async function upsertPerson(incoming: Partial<Person> & { name: string }, sourceUrl: string): Promise<Person> {
+  const db = sql();
+  const keyed = strongKeys(incoming).length > 0;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const existing = keyed ? await findByKeys(incoming) : null;
+    if (existing) {
+      const m = mergePerson(existing, incoming);
+      const write = async (mm: Person) => db`update people set name = ${mm.name}, photo_url = ${mm.photoUrl}, headline = ${mm.headline},
+        devpost = ${mm.devpost}, github = ${mm.github}, luma_id = ${mm.lumaId}, x = ${mm.x}, instagram = ${mm.instagram},
+        email = ${mm.email}, site = ${mm.site}, public_role = ${mm.publicRole}, confidence = ${mm.confidence}, hidden = ${mm.hidden}
+        where id = ${existing.id}`;
+      try { await write(m); } catch (e) {
+        if (!isUnique(e)) throw e;
+        // A strong key already belongs to another row: keep ours, drop the colliding key.
+        await write({ ...m, devpost: existing.devpost, github: existing.github, lumaId: existing.lumaId });
+        return { ...m, devpost: existing.devpost, github: existing.github, lumaId: existing.lumaId, id: existing.id };
+      }
+      return { ...m, id: existing.id };
+    }
+    const m = mergePerson(null, { ...incoming, confidence: incoming.confidence ?? (keyed ? 0.9 : 0.5) });
+    try {
+      const [r] = await db`insert into people (name, photo_url, headline, devpost, github, luma_id, x, instagram, email, site, public_role, confidence, hidden, source_url)
+        values (${m.name}, ${m.photoUrl}, ${m.headline}, ${m.devpost}, ${m.github}, ${m.lumaId}, ${m.x}, ${m.instagram}, ${m.email}, ${m.site}, ${m.publicRole}, ${m.confidence}, ${m.hidden}, ${sourceUrl})
+        returning *`;
+      return personOf(r);
+    } catch (e) {
+      if (!isUnique(e)) throw e; // lost a race: loop once and merge instead
+    }
+  }
+  throw new Error(`upsertPerson: could not upsert ${incoming.name}`);
+}
+
+export async function upsertEvent(e: Omit<Event, 'id'>): Promise<Event> {
+  const [r] = await sql()`insert into events (name, kind, url, starts_at, ends_at, lat, lng, place_id)
+    values (${e.name}, ${e.kind}, ${e.url}, ${e.startsAt}, ${e.endsAt}, ${e.lat}, ${e.lng}, ${e.placeId})
+    on conflict (url) do update set
+      name = excluded.name,
+      kind = case when events.kind = 'other' then excluded.kind else events.kind end,
+      starts_at = coalesce(events.starts_at, excluded.starts_at),
+      ends_at = coalesce(events.ends_at, excluded.ends_at),
+      lat = coalesce(events.lat, excluded.lat),
+      lng = coalesce(events.lng, excluded.lng),
+      place_id = coalesce(events.place_id, excluded.place_id)
+    returning *`;
+  return eventOf(r);
+}
+
+export async function upsertPlace(p: Omit<Place, 'id'>): Promise<Place> {
+  const db = sql();
+  if (p.externalId) {
+    const [r] = await db`insert into places (name, kind, address, lat, lng, photo_url, external_id)
+      values (${p.name}, ${p.kind}, ${p.address}, ${p.lat}, ${p.lng}, ${p.photoUrl}, ${p.externalId})
+      on conflict (external_id) do update set address = coalesce(places.address, excluded.address), photo_url = coalesce(places.photo_url, excluded.photo_url)
+      returning *`;
+    return placeOf(r);
+  }
+  const [hit] = await db`select * from places where lower(name) = lower(${p.name})
+    and round(lat::numeric, 3) = round(${p.lat}::numeric, 3) and round(lng::numeric, 3) = round(${p.lng}::numeric, 3) limit 1`;
+  if (hit) return placeOf(hit);
+  const [r] = await db`insert into places (name, kind, address, lat, lng, photo_url) values (${p.name}, ${p.kind}, ${p.address}, ${p.lat}, ${p.lng}, ${p.photoUrl}) returning *`;
+  return placeOf(r);
+}
+
+export async function addEdge(e: Omit<Edge, 'id' | 'confirmed'>): Promise<void> {
+  let { src, dst } = e;
+  // A teammate link is symmetric: store it once, smaller id first.
+  if (e.kind === 'teammate' && src.id > dst.id) [src, dst] = [dst, src];
+  if (src.kind === dst.kind && src.id === dst.id) return;
+  await sql()`insert into edges (src_kind, src_id, dst_kind, dst_id, kind, evidence, source_url, confidence)
+    values (${src.kind}, ${src.id}, ${dst.kind}, ${dst.id}, ${e.kind}, ${e.evidence}, ${e.sourceUrl}, ${e.confidence})
+    on conflict (src_kind, src_id, dst_kind, dst_id, kind, source_url) do nothing`;
+}
+
+/** The session's graph: everything in session_items, plus the session owner, the places of its events, and edges among them. Already visible(). */
+export async function loadGraph(sessionId: string): Promise<Graph> {
+  const db = sql();
+  const [s] = await db`select person_id from sessions where id = ${sessionId}`;
+  if (!s) throw new Error('unknown session');
+  const items = await db`select kind, node_id from session_items where session_id = ${sessionId}`;
+  const ids = (k: string) => items.filter((i) => i.kind === k).map((i) => i.node_id as string);
+  const personIds = [...new Set([...ids('person'), ...(s.person_id ? [s.person_id as string] : [])])];
+  const eventIds = ids('event');
+  const people = personIds.length ? await db`select * from people where id = any(${personIds}::uuid[])` : [];
+  const events = eventIds.length ? await db`select * from events where id = any(${eventIds}::uuid[])` : [];
+  const placeIds = [...new Set([...ids('place'), ...events.map((e) => e.place_id).filter(Boolean)])] as string[];
+  const places = placeIds.length ? await db`select * from places where id = any(${placeIds}::uuid[])` : [];
+  const all = [...personIds, ...eventIds, ...placeIds];
+  const edges = all.length
+    ? await db`select * from edges where src_id = any(${all}::uuid[]) and dst_id = any(${all}::uuid[])`
+    : [];
+  const g: Graph = {
+    meId: (s.person_id as string | null) ?? '',
+    people: Object.fromEntries(people.map((r) => [r.id, personOf(r)])),
+    events: Object.fromEntries(events.map((r) => [r.id, eventOf(r)])),
+    places: Object.fromEntries(places.map((r) => [r.id, placeOf(r)])),
+    edges: edges.map(edgeOf),
+  };
+  return visible(g);
+}

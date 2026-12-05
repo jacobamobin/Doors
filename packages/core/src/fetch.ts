@@ -1,0 +1,192 @@
+import * as cheerio from 'cheerio';
+import { sql } from './sql';
+
+export interface Page { url: string; html: string; markdown: string; title: string }
+export class HttpError extends Error {
+  constructor(public status: number, public url: string) { super(`HTTP ${status} for ${url}`); }
+}
+
+export interface PageCache {
+  get(url: string, maxAgeMs: number, now: number): Promise<Page | null>;
+  put(page: Page, now: number): Promise<void>;
+}
+export class MemoryPageCache implements PageCache {
+  private m = new Map<string, { page: Page; at: number }>();
+  async get(url: string, maxAgeMs: number, now: number) {
+    const e = this.m.get(url);
+    return e && now - e.at < maxAgeMs ? e.page : null;
+  }
+  async put(page: Page, now: number) { this.m.set(page.url, { page, at: now }); }
+}
+export class PgPageCache implements PageCache {
+  async get(url: string, maxAgeMs: number) {
+    const [r] = await sql()<{ html: string; markdown: string; title: string }[]>`
+      select html, markdown, title from sources where url = ${url} and fetched_at > now() - ${maxAgeMs / 1000} * interval '1 second'`;
+    return r ? { url, html: r.html ?? '', markdown: r.markdown ?? '', title: r.title ?? '' } : null;
+  }
+  async put(p: Page) {
+    let host = '';
+    try { host = new URL(p.url).host; } catch { /* keep empty */ }
+    // Postgres text cannot hold NUL bytes.
+    const clean = (s: string) => s.replace(/\0/g, '');
+    await sql()`insert into sources (url, host, title, html, markdown, fetched_at)
+      values (${p.url}, ${host}, ${clean(p.title)}, ${clean(p.html)}, ${clean(p.markdown)}, now())
+      on conflict (url) do update set title = excluded.title, html = excluded.html, markdown = excluded.markdown, fetched_at = now()`;
+  }
+}
+
+export function htmlToMarkdown(html: string): { title: string; markdown: string } {
+  const $ = cheerio.load(html);
+  const title = ($('title').first().text() || $('h1').first().text()).trim();
+  $('script, style, noscript, svg, iframe, nav, footer').remove();
+  $('a[href]').each((_, el) => {
+    const a = $(el);
+    const t = a.text().trim();
+    if (t) a.text(`[${t}](${a.attr('href')})`);
+  });
+  $('h1,h2,h3,h4').each((_, el) => { $(el).prepend('\n\n# '); $(el).append('\n'); });
+  $('li').each((_, el) => { $(el).prepend('\n- '); });
+  $('p, div, br, tr, section, article').each((_, el) => { $(el).append('\n'); });
+  const markdown = $('body').text().replace(/[ \t]+/g, ' ').replace(/\n\s*\n\s*\n+/g, '\n\n').trim();
+  return { title, markdown };
+}
+
+export interface FetcherDeps {
+  fetchImpl?: typeof fetch;
+  cache?: PageCache;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  firecrawlKey?: string;
+}
+const WEEK = 7 * 24 * 3600 * 1000;
+const UA = 'RoomsBot/0.1 (hackathon project; public pages only)';
+
+export function createFetcher(deps: FetcherDeps = {}) {
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const cache = deps.cache ?? new PgPageCache();
+  const clock = deps.now ?? Date.now;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const nextSlot = new Map<string, number>();
+  const inflight = new Map<string, Promise<Page>>();
+
+  /** One request per second per host: reserve the next free slot synchronously, then wait for it. */
+  async function pace(host: string) {
+    const slot = Math.max(clock(), nextSlot.get(host) ?? 0);
+    nextSlot.set(host, slot + 1000);
+    const wait = slot - clock();
+    if (wait > 0) await sleep(wait);
+  }
+
+  async function plain(url: string): Promise<{ html: string; status: number }> {
+    const host = new URL(url).host;
+    let last: unknown;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await pace(host);
+      try {
+        const res = await fetchImpl(url, { headers: { 'user-agent': UA, accept: 'text/html,*/*' }, redirect: 'follow', signal: AbortSignal.timeout(20_000) });
+        if (res.status === 429 || res.status >= 500) {
+          last = new HttpError(res.status, url);
+          if (attempt < 3) await sleep(1000 * 2 ** (attempt - 1));
+          continue;
+        }
+        if (res.status >= 400) throw new HttpError(res.status, url);
+        return { html: await res.text(), status: res.status };
+      } catch (e) {
+        if (e instanceof HttpError) {
+          if (e.status < 500 && e.status !== 429) throw e;
+          last = e;
+        } else {
+          last = e;
+          if (attempt < 3) await sleep(1000 * 2 ** (attempt - 1));
+        }
+      }
+    }
+    throw last instanceof Error ? last : new Error(String(last));
+  }
+
+  async function firecrawl(url: string): Promise<Page> {
+    const key = deps.firecrawlKey ?? process.env.FIRECRAWL_API_KEY;
+    if (!key) throw new Error(`blocked and no FIRECRAWL_API_KEY for ${url}`);
+    await pace('api.firecrawl.dev');
+    const res = await fetchImpl('https://api.firecrawl.dev/v2/scrape', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ url, formats: ['markdown', 'html'] }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!res.ok) throw new HttpError(res.status, url);
+    const j = (await res.json()) as { data?: { html?: string; markdown?: string; metadata?: { title?: string } } };
+    return { url, html: j.data?.html ?? '', markdown: j.data?.markdown ?? '', title: j.data?.metadata?.title ?? '' };
+  }
+
+  async function load(url: string, opts: { render?: boolean; now?: number }): Promise<Page> {
+    const now = opts.now ?? clock();
+    const hit = await cache.get(url, WEEK, now);
+    if (hit) return hit;
+    let page: Page | null = null;
+    if (!opts.render) {
+      try {
+        const { html } = await plain(url);
+        const md = htmlToMarkdown(html);
+        if (html.length >= 2048) page = { url, html, ...md };
+      } catch (e) {
+        // Only a block (not a missing page or a rate limit) is worth a rendered fetch.
+        if (!(e instanceof HttpError && (e.status === 403 || e.status === 401 || e.status === 451))) throw e;
+      }
+    }
+    if (!page) page = await firecrawl(url);
+    await cache.put(page, now);
+    return page;
+  }
+
+  return {
+    fetchPage(url: string, opts: { render?: boolean; now?: number } = {}): Promise<Page> {
+      const existing = inflight.get(url);
+      if (existing) return existing;
+      const p = load(url, opts).finally(() => inflight.delete(url));
+      inflight.set(url, p);
+      return p;
+    },
+  };
+}
+
+const shared = createFetcher();
+export const fetchPage = (url: string, opts?: { render?: boolean }) => shared.fetchPage(url, opts);
+
+// ---------------------------------------------------------------- search
+
+export interface SearchHit { url: string; title: string; snippet: string }
+let exaBroken = false;
+
+/** `site:host` tokens in the query become a domain filter. Exa first; Firecrawl search when Exa rejects the key. */
+export async function searchWeb(query: string, limit = 8): Promise<SearchHit[]> {
+  const exaKey = process.env.EXA_API_KEY;
+  if (exaKey && !exaBroken) {
+    const domains = [...query.matchAll(/site:(\S+)/g)].map((m) => m[1]);
+    const q = query.replace(/site:\S+/g, '').trim();
+    const res = await fetch('https://api.exa.ai/search', {
+      method: 'POST',
+      headers: { 'x-api-key': exaKey, 'content-type': 'application/json' },
+      body: JSON.stringify({ query: q, numResults: limit, ...(domains.length ? { includeDomains: domains } : {}), contents: { text: { maxCharacters: 400 } } }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (res.ok) {
+      const j = (await res.json()) as { results?: { url: string; title?: string; text?: string }[] };
+      return (j.results ?? []).map((r) => ({ url: r.url, title: r.title ?? '', snippet: (r.text ?? '').slice(0, 400) }));
+    }
+    if (res.status === 401 || res.status === 403) exaBroken = true;
+    else throw new Error(`Exa search HTTP ${res.status}`);
+  }
+  const key = process.env.FIRECRAWL_API_KEY;
+  if (!key) throw new Error('no working search provider (Exa key rejected, FIRECRAWL_API_KEY unset)');
+  const res = await fetch('https://api.firecrawl.dev/v2/search', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ query, limit }),
+    signal: AbortSignal.timeout(45_000),
+  });
+  if (!res.ok) throw new Error(`Firecrawl search HTTP ${res.status}`);
+  const j = (await res.json()) as { data?: { web?: { url: string; title?: string; description?: string }[] } | { url: string; title?: string; description?: string }[] };
+  const rows = Array.isArray(j.data) ? j.data : j.data?.web ?? [];
+  return rows.map((r) => ({ url: r.url, title: r.title ?? '', snippet: r.description ?? '' }));
+}
