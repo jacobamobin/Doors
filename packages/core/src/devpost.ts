@@ -112,3 +112,7 @@ export function parseDevpostGallery(html: string): { projectSlugs: string[]; has
   });
   return { projectSlugs: [...slugs], hasNext: $('a[rel="next"]').length > 0 };
 }
+
+const CRUDE = /\b(fuck\w*|shit\w*|dick\w*|cock\w*|porn\w*|sex\w*|nigg\w*|cunt\w*|bitch\w*|penis|vagina|nazi\w*|rape\w*|whore|slut\w*|cum|boob\w*|nsfw|anal)\b/i;
+/** Project titles shown in the trail or as evidence: crude ones become "a project". */
+export const safeTitle = (t: string) => (CRUDE.test(t) ? 'a project' : t);

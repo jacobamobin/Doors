@@ -1,6 +1,6 @@
 import {
   addEdge, fetchPage, parseDevpostGallery, parseDevpostHackathon, parseDevpostProfile, parseDevpostProject,
-  upsertEvent, upsertPerson, type Handler, type JobSpec, type NodeRef,
+  safeTitle, upsertEvent, upsertPerson, type Handler, type JobSpec, type NodeRef,
 } from '@rooms/core';
 import { geocode } from './geocode';
 
@@ -14,12 +14,12 @@ export const devpostProfile: Handler = async (payload, ctx) => {
   await ctx.emit('devpost', `Opening ${username}'s Devpost profile`, url);
   const page = await fetchPage(url);
   const p = parseDevpostProfile(page.html, username);
-  await ctx.emit('devpost', `Reading ${p.name} on Devpost: ${p.projectSlugs.length} projects`, url);
+  if (p.projectSlugs.length) await ctx.emit('devpost', `Reading ${p.name.split(' ')[0]}'s Devpost projects`, url);
   const person = await upsertPerson(
     { name: p.name, devpost: username, photoUrl: p.photoUrl, headline: p.headline, github: p.github, x: p.x, site: p.site, confidence: 0.95 }, url);
   const next: JobSpec[] = p.projectSlugs.map(projectJob);
   if (p.github) next.push({ kind: 'github_profile', key: p.github.toLowerCase(), payload: { login: p.github } });
-  return { nodes: [{ kind: 'person', id: person.id }], next, summary: `Found ${p.name} on Devpost with ${p.projectSlugs.length} ${p.projectSlugs.length === 1 ? 'project' : 'projects'}`, url };
+  return { nodes: [{ kind: 'person', id: person.id }], next, summary: p.projectSlugs.length ? `${p.name.split(' ')[0]}'s Devpost: ${p.projectSlugs.length} ${p.projectSlugs.length === 1 ? 'project' : 'projects'} to read` : `Found ${p.name.split(' ')[0]} on Devpost`, url };
 };
 
 export const devpostProject: Handler = async (payload, ctx) => {
@@ -28,6 +28,7 @@ export const devpostProject: Handler = async (payload, ctx) => {
   await ctx.emit('devpost', `Opening Devpost project ${slug.replace(/-[a-z0-9]{5,6}$/, '').replace(/-/g, ' ')}`, url);
   const page = await fetchPage(url);
   const pr = parseDevpostProject(page.html, slug);
+  pr.title = safeTitle(pr.title);
   await ctx.emit('devpost', `Reading ${pr.title} on Devpost`, url);
 
   const people = [];
@@ -67,5 +68,5 @@ export const devpostHackathon: Handler = async (payload, ctx) => {
     g.projectSlugs.forEach((s) => slugs.add(s));
     if (!g.hasNext) break;
   }
-  return { nodes: [{ kind: 'event', id: ev.id }], next: [...slugs].slice(0, payload.full ? 24 : 3).map((s) => ({ ...projectJob(s), depthStep: 0 })), summary: `${h.name}: found ${slugs.size} gallery ${slugs.size === 1 ? 'project' : 'projects'}${geo ? ' and placed it on the map' : ''}`, url };
+  return { nodes: [{ kind: 'event', id: ev.id }], next: [...slugs].slice(0, payload.full ? 24 : 3).map((s) => ({ ...projectJob(s), depthStep: 0 })), summary: slugs.size === 0 ? '' : `${h.name}: found ${slugs.size} gallery ${slugs.size === 1 ? 'project' : 'projects'}${geo ? ' and placed it on the map' : ''}`, url };
 };
