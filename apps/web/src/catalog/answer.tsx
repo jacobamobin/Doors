@@ -127,8 +127,14 @@ export function AnswerView({ answer }: { answer: Answer }) {
     if (answer.status === 'thinking') return;
     const card = box.current?.closest('.card');
     if (!card || fit >= 3) return;
-    if (card.scrollHeight > card.clientHeight + 1) setFit(fit + 1);
-  });
+    const check = () => { if (card.scrollHeight > card.clientHeight + 1) setFit((f) => Math.min(3, Math.max(f, fit + 1))); };
+    check();
+    // the card grows open and its rows animate in: look again as its size settles
+    const ro = new ResizeObserver(check);
+    ro.observe(card);
+    if (box.current) ro.observe(box.current);
+    return () => ro.disconnect();
+  }, [answer.status, fit]);
   const cap = fit >= 3 ? 2 : fit >= 2 ? 3 : 4;
   return (
     <div ref={box} className={fit >= 1 ? 'fit-trail' : ''}>

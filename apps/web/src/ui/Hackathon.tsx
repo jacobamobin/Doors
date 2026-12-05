@@ -4,7 +4,7 @@
  * builders, who signed up), Projects (winners first, paged) and Posts, from
  * GET /api/events/:id/details. Only the panel under the tabs scrolls; the card's head stays put.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useRooms } from '@/state/store';
 import { useCity, type CityEvent } from '@/state/city';
 import { world } from '@/world/instance';
@@ -24,6 +24,34 @@ export interface Project { id: string; name: string; tagline: string | null; url
 
 const PAGE = 40;
 const cache = new Map<string, Details>();
+
+const inflight = new Map<string, Promise<Details>>();
+/** First page of an event's details, fetched once and shared (rooms are prefetched when the map is ready). */
+export function details(id: string): Promise<Details> {
+  const hit = cache.get(id);
+  if (hit) return Promise.resolve(hit);
+  let p = inflight.get(id);
+  if (!p) {
+    p = fetchDetails(id).then((r) => { cache.set(id, r); return r; }).finally(() => inflight.delete(id));
+    inflight.set(id, p);
+  }
+  return p;
+}
+export const cachedDetails = (id: string) => cache.get(id) ?? null;
+/** Enough to fill the tabs: projects, winners or a real judging panel (one listed judge is not). */
+export const richEnough = (d: Details | null) => !!d && (d.stats.projects > 0 || d.winners.length > 0 || d.judges.length >= 3);
+/** An event's details, or null while they load or when there are none. */
+export function useDetails(id: string | null) {
+  const [d, setD] = useState<Details | null>(() => (id ? cache.get(id) ?? null : null));
+  useEffect(() => {
+    if (!id) { setD(null); return; }
+    setD(cache.get(id) ?? null);
+    let live = true;
+    details(id).then((r) => { if (live) setD(r); }).catch(() => {});
+    return () => { live = false; };
+  }, [id]);
+  return d;
+}
 
 async function fetchDetails(id: string, offset = 0): Promise<Details> {
   const res = await fetch(`/api/events/${encodeURIComponent(id)}/details?limit=${PAGE}&offset=${offset}`);
@@ -61,7 +89,10 @@ function PersonChip({ p, sub }: { p: { personId: string | null; name: string }; 
 
 type Tab = 'overview' | 'people' | 'projects' | 'posts';
 
-export function HackathonSection({ e }: { e: CityEvent }) {
+/** What the tabs need to know about the event, from a city event or one of your rooms. */
+export interface HackathonRef { id: string; attendeeCount: number | null; postCount: number; coverUrl?: string | null; projectCount?: number }
+
+export function HackathonSection({ e, lead }: { e: HackathonRef | CityEvent; lead?: ReactNode }) {
   const [d, setD] = useState<Details | null>(() => cache.get(e.id) ?? null);
   const [err, setErr] = useState(false);
   const [tab, setTab] = useState<Tab>('overview');
@@ -73,7 +104,7 @@ export function HackathonSection({ e }: { e: CityEvent }) {
     setD(hit ?? null);
     if (hit) return;
     let live = true;
-    fetchDetails(e.id).then((r) => { cache.set(e.id, r); if (live) setD(r); }).catch(() => { if (live) setErr(true); });
+    details(e.id).then((r) => { if (live) setD(r); }).catch(() => { if (live) setErr(true); });
     return () => { live = false; };
   }, [e.id]);
 
@@ -118,6 +149,7 @@ export function HackathonSection({ e }: { e: CityEvent }) {
         {!d && !err && tab !== 'posts' && (
           <div className="hk-wait">{[70, 90, 55, 80].map((w, i) => <div key={i} className="skel" style={{ width: `${w}%` }} />)}</div>
         )}
+        {tab === 'overview' && lead}
         {d && tab === 'overview' && (
           <>
             <div className="hk-stats">

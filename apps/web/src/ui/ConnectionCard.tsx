@@ -9,6 +9,7 @@ import { grabbable } from './drag';
 import { More } from '@/catalog/cards';
 import { CoverHero, PostsSection } from './Posts';
 import { AttendeesSection } from './Attendees';
+import { details, HackathonSection, richEnough, useDetails } from './Hackathon';
 
 /** rows per group before "+N more"; tighter when several groups share the card */
 const capFor = (groups: number) => (groups > 1 ? 4 : 6);
@@ -52,6 +53,12 @@ export function ConnectionCard() {
 
   const nkey = n ? n.kind + n.id : '';
   useEffect(() => setOpen(null), [nkey]);
+  // your hackathon rooms carry the same tabs as a city hackathon: details are fetched ahead, once the
+  // map is ready, so a room's card opens complete
+  const hackIds = useMemo(() => (g ? Object.values(g.events).filter((e) => e.kind === 'hackathon').map((e) => e.id) : []), [g]);
+  useEffect(() => { if (phase === 'ready') for (const id of hackIds) void details(id).catch(() => {}); }, [phase, hackIds]);
+  const det = useDetails(n?.kind === 'event' && hackIds.includes(n.id) ? n.id : null);
+  const rich = n?.kind === 'event' && richEnough(det);
   const data = useMemo(() => {
     if (!g || !ix || !n) return null;
     const conns = connectionsOf(g, n);
@@ -101,8 +108,8 @@ export function ConnectionCard() {
           <div className="title">{e.name}</div>
           <div className="sub">{e.placeId && g.places[e.placeId] ? g.places[e.placeId].name : ''}</div>
           <div style={{ marginTop: 8 }}><SourceLink url={e.url} /></div>
-          <AttendeesSection eventId={n.id} attendeeCount={(e as { attendeeCount?: number | null }).attendeeCount ?? null} />
-          <PostsSection eventId={n.id} count={(e as { postCount?: number }).postCount ?? 0} cover={e.coverUrl ?? null} />
+          {!rich && <AttendeesSection eventId={n.id} attendeeCount={(e as { attendeeCount?: number | null }).attendeeCount ?? null} />}
+          {!rich && <PostsSection eventId={n.id} count={(e as { postCount?: number }).postCount ?? 0} cover={e.coverUrl ?? null} />}
         </div>
       );
     }
@@ -120,12 +127,8 @@ export function ConnectionCard() {
       </div>
     );
   })();
-  return (
-    <div className={`conn-card glass glass-strong card ${sel ? '' : 'off'} ${phase === 'ready' ? 'below' : 'below'}`} key={n.kind + n.id}>
-      <button className="x" aria-label="Close" onClick={() => select(null)}>
-        <svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
-      </button>
-      {sub}
+  const groupsView = (
+    <>
       {[...data.groups.entries()].map(([label, list], _i, all) => { const CAP = capFor(all.length); return (
         <div key={label}>
           <div className="sect">{label} · {list.length}</div>
@@ -134,6 +137,20 @@ export function ConnectionCard() {
         </div>
       ); })}
       {data.groups.size === 0 && <div className="sub" style={{ marginTop: 12 }}>No connections found yet.</div>}
+    </>
+  );
+  return (
+    <div className={`conn-card glass glass-strong card ${rich ? 'hk-card' : ''} ${sel ? '' : 'off'} ${phase === 'ready' ? 'below' : 'below'}`} key={n.kind + n.id}>
+      <button className="x" aria-label="Close" onClick={() => select(null)}>
+        <svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+      </button>
+      {sub}
+      {rich && n.kind === 'event' ? (
+        <HackathonSection
+          e={{ id: n.id, attendeeCount: (g.events[n.id] as { attendeeCount?: number | null }).attendeeCount ?? null, postCount: (g.events[n.id] as { postCount?: number }).postCount ?? 0, coverUrl: g.events[n.id].coverUrl ?? null }}
+          lead={groupsView}
+        />
+      ) : groupsView}
     </div>
   );
 }

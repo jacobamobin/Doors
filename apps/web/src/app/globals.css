@@ -767,7 +767,7 @@ html.demo nextjs-portal, html.demo [data-dev-only] { display: none !important; }
 .cc-acts .btn .spin { margin-right: 6px; }
 .cc-hint { flex-basis: 100%; font-size: var(--t-xs); color: var(--faint); }
 /* a hackathon's card: the head stays, only the panel under the tabs scrolls */
-.city-card.hk-card { display: flex; flex-direction: column; overflow: hidden; width: 340px; height: calc(100vh - 210px); }
+.conn-card.hk-card { display: flex; flex-direction: column; overflow: hidden; width: 340px; height: calc(100vh - 210px); }
 .cal:not(.off) ~ .city-card.hk-card { height: calc(100vh - 336px); }
 .hk-card > * { flex: none; }
 .hk-card .cc-hero { aspect-ratio: 16 / 6; }
