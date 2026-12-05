@@ -8,7 +8,7 @@ import { sql } from './sql';
 import { loadGraph, projectsOf, HERE_NOW } from './db';
 import { eventDetails, hackathonsOfPerson, techUsers, topJudges } from './hackq';
 import { routeOf, INTRO_RE, CONNECT_RE, DOOR_RE, TEAM_RE, COMING_UP_RE, BUILT_MOST_RE } from './route';
-import { parseCityQuestion, torontoDate, torontoDateTime } from './cityq';
+import { parseCityQuestion, torontoDate, torontoDateTime, upcomingOnly } from './cityq';
 import { findEventsByWords, listAttendees, listCityEvents, listPosts } from './citydb';
 import { draftMessage, draftFacts, momentsBetween, pickChannel, type Channel, type Draft } from './draft';
 import { computeDoor, knows, pathBetween, sharedHistory } from './graph';
@@ -188,11 +188,12 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
     step({ tool: 'city_events', label: 'Looking through Toronto tech events', nodes: [] });
     let events = await listCityEvents({ from: cq.from.toISOString(), to: cq.to.toISOString(), sessionId: a.sessionId });
     if (cq.hackathonsOnly) events = events.filter((e) => e.hackathon);
+    events = upcomingOnly(events);
     // Hackathon questions show the next eight by date, with the area when it is not Toronto.
     const shown = events.slice(0, cq.hackathonsOnly ? 8 : 12);
     const when = (e: (typeof events)[number]) => torontoDateTime(e.startsAt, e.endsAt) ?? 'date to be confirmed';
     const answer: Answer = shown.length
-      ? { blocks: [{ type: 'text', text: cq.hackathonsOnly ? `The next ${shown.length} hackathon${shown.length === 1 ? '' : 's'}${events.length > shown.length ? ` (of ${events.length})` : ''}, starting ${when(shown[0])}.` : `${events.length} tech event${events.length === 1 ? '' : 's'} in Toronto ${cq.label}${events.length > shown.length ? `, showing the first ${shown.length}` : ''}.` }, { type: 'cityEvents', title: `${cq.hackathonsOnly ? 'Hackathons' : 'Tech events'} ${cq.label}`, events: shown }], followUps: ['Who is going to HackAI Toronto?', 'What hackathons are coming up?', 'Who should I meet next?'] }
+      ? { blocks: [{ type: 'text', text: cq.hackathonsOnly ? `The next ${shown.length} hackathon${shown.length === 1 ? '' : 's'}${events.length > shown.length ? ` (of ${events.length})` : ''}, starting ${when(shown[0]).replace(/\.$/, '')}.` : `${events.length} tech event${events.length === 1 ? '' : 's'} in Toronto ${cq.label}${events.length > shown.length ? `, showing the first ${shown.length}` : ''}.` }, { type: 'cityEvents', title: `${cq.hackathonsOnly ? 'Hackathons' : 'Tech events'} ${cq.label}`, events: shown }], followUps: ['Who is going to HackAI Toronto?', 'What hackathons are coming up?', 'Who should I meet next?'] }
       : { blocks: [{ type: 'text', text: `I don't have any Toronto tech ${cq.hackathonsOnly ? 'hackathons' : 'events'} listed ${cq.label}.` }], followUps: ['What hackathons are coming up?', "What's on in Toronto this week?"] };
     emit('answer', answer); emit('done', {}); return;
   }

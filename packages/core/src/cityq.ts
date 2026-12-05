@@ -62,3 +62,19 @@ export function torontoDate(iso: string | null | undefined): string | null {
   const d = iso ? new Date(iso) : null;
   return d && !Number.isNaN(+d) ? new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d) : null;
 }
+
+/**
+ * "Coming up" lists: events that start from now on, or that are on right now and last at most five days (a month-long online run that
+ * began in the past is not "coming up"). Sorted by start, earliest first.
+ */
+export function upcomingOnly<T extends { startsAt: string | null; endsAt: string | null }>(events: T[], now = Date.now()): T[] {
+  const DAY = 86400_000;
+  return events.filter((e) => {
+    if (!e.startsAt) return false;
+    const s = Date.parse(e.startsAt);
+    if (!Number.isFinite(s)) return false;
+    if (s >= now) return true;
+    const end = e.endsAt ? Date.parse(e.endsAt) : s + 2 * DAY;
+    return end >= now && end - s <= 5 * DAY;
+  }).sort((x, y) => Date.parse(x.startsAt!) - Date.parse(y.startsAt!));
+}

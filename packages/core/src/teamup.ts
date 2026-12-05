@@ -33,17 +33,25 @@ export function teamUpBlocks(g: Graph, ev: Event, now = Date.now()): Block[] {
     else if (e.kind === 'attended') attendees.set(e.src.id, e.evidence);
   }
   for (const id of hosts.keys()) attendees.delete(id);
-  const shared = (id: string) => sharedHistory(g, g.meId, id);
+  const cache = new Map<string, ReturnType<typeof sharedHistory>>();
+  const shared = (id: string) => cache.get(id) ?? (cache.set(id, sharedHistory(g, g.meId, id)), cache.get(id)!);
   const line = (id: string, role: string | null) => {
-    const p: Person = g.people[id];
     const h = shared(id);
-    const bits = [role, why.get(id) ?? null, h.events.length ? `you share ${h.events.length} event${h.events.length === 1 ? '' : 's'}` : null, titlesOf(g, id).length && !why.has(id) ? `built ${titlesOf(g, id).join(' and ')}` : null].filter(Boolean);
+    const built = h.projects.slice(0, 2).map((x) => x.title);
+    const bits = [
+      role,
+      built.length ? `Built ${built.join(' and ')} with you` : why.get(id) ?? null,
+      h.events.length ? `${h.events.length} event${h.events.length === 1 ? '' : 's'} together` : null,
+      !built.length && !why.has(id) && titlesOf(g, id).length ? `built ${titlesOf(g, id).join(' and ')}` : null,
+    ].filter(Boolean);
     return { personId: id, reason: (bits.join('; ') || 'Named at this event') + '.', sourceUrl: url(id) };
   };
-  const rank = (ids: string[]) => ids.sort((x, y) => Number(why.has(y)) - Number(why.has(x)) || shared(y).events.length - shared(x).events.length || g.people[x].name.localeCompare(g.people[y].name));
+  // Real shared projects first, then real shared events, then known tie, then name (same order as "Who have I built the most with?").
+  const rank = (ids: string[]) => ids.sort((x, y) => shared(y).projects.length - shared(x).projects.length || shared(y).events.length - shared(x).events.length || Number(why.has(y)) - Number(why.has(x)) || g.people[x].name.localeCompare(g.people[y].name));
   const hostIds = rank([...hosts.keys()]);
   const attIds = rank([...attendees.keys()]).slice(0, 8);
-  const past = rank([...why.keys()].filter((id) => !hosts.has(id) && !attendees.has(id) && id in g.people)).slice(0, 5);
+  // Only people the asker really built something with (not meetup hosts or co-attendees).
+  const past = rank([...why.keys()].filter((id) => !hosts.has(id) && !attendees.has(id) && id in g.people && shared(id).projects.length > 0)).slice(0, 5);
 
   const start = ev.startsAt ? Date.parse(ev.startsAt) : NaN;
   const end = ev.endsAt ? Date.parse(ev.endsAt) : start + (ev.kind === 'hackathon' ? 48 : 4) * 3600_000;
