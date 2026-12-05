@@ -55,6 +55,8 @@ export interface RoomsState {
 
   start(name: string, loc: { lat: number; lng: number }): Promise<void>;
   pick(candidateId: string): Promise<void>;
+  /** Reopen a session from the URL (?s=<id>) after a reload or Back. */
+  resume(id: string): Promise<void>;
   skip(): void;
   select(n: NodeRef | null): void;
   hover(n: NodeRef | null): void;
@@ -78,6 +80,10 @@ let lastRefetch = -10;
 let lastAgentAt = 0;
 /** null until the stream reports build status (the fixture never does) */
 let buildDone: boolean | null = null;
+/** the server said the shallow build (depth 0-1) is done; deeper work may continue behind it */
+let firmReady = false;
+let hasReady = false;
+let readySyncing = false;
 let answerId = 1;
 
 export const useRooms = create<RoomsState>((set, get) => {
@@ -113,7 +119,7 @@ export const useRooms = create<RoomsState>((set, get) => {
   let credit = 0;
   clock.onTick((dt) => {
     if (!queue.length) return;
-    const rate = Math.min(400, Math.max(8, queue.length / 4));
+    const rate = Math.min(400, Math.max(14, queue.length / 3));
     credit += dt * rate;
     if (credit < 1) return;
     const { revealed } = get();
@@ -136,11 +142,37 @@ export const useRooms = create<RoomsState>((set, get) => {
         set({ agentEvents: [...get().agentEvents, e] });
       },
       item: () => scheduleRefetch(),
+      candidates: (c) => {
+        if (c.status === 'ready' && get().sessionId === id && get().phase === 'candidates' && !get().candidates) set({ candidates: c.candidates });
+      },
       status: (st) => {
-        buildDone = st.pending + st.running === 0 && st.done + st.dead > 0;
+        // the server's own ready beat (depth 0-1 done) wins; anything after it is a quiet addition
+        if (st.ready != null) hasReady = true;
+        // the ready beat waits for a fresh graph, so the world lands with everyone the server has
+        if (st.ready && !firmReady && !readySyncing) {
+          readySyncing = true;
+          refetch().catch(() => {}).finally(() => { firmReady = true; readySyncing = false; });
+        }
+        buildDone = st.settled ?? (st.pending + st.running === 0 && st.done + st.dead > 0);
         if (st.pagesRead != null) set({ totals: { pagesRead: st.pagesRead, sourcesSearched: st.sourcesSearched ?? 0, peopleFound: st.peopleFound ?? 0, eventsFound: st.eventsFound ?? 0, linksFound: st.linksFound ?? 0 } });
       },
     });
+  };
+
+  const watchBuild = (quick: boolean) => {
+    const check = () => {
+        const s = get();
+        if (s.phase !== 'building') return;
+        const quietFor = clock.now - lastAgentAt;
+        const elapsed = clock.now - (s.builtAt ?? 0);
+        // done when the server says the queue is empty (or, without status, after 5 s of quiet),
+        // the reveal queue has drained, and the build has been on screen a few seconds
+        const settled = buildDone ?? quietFor > 5;
+        const beat = hasReady ? firmReady : settled && quietFor > 1.5;
+        if ((beat && !queue.length && elapsed > 3) || elapsed > 90) goReady();
+        else clock.after(0.5, check);
+      };
+    clock.after(quick ? 1.5 : 3, check);
   };
 
   const goReady = () => {
@@ -183,13 +215,16 @@ export const useRooms = create<RoomsState>((set, get) => {
         const a = await api();
         const { sessionId } = await a.createSession({ name: name.trim(), lat: loc.lat, lng: loc.lng, acceptedTerms: true });
         set({ sessionId });
+        remember(sessionId, loc);
         openStream(a, sessionId);
-        // sequential: the next request only after the last one answered, and only while choosing
+        // one look now (a cached name is ready at once); after that the stream delivers them. The
+        // fixture has no candidates event, so it keeps polling.
         const poll = async () => {
-          if (get().phase !== 'candidates' || get().sessionId !== sessionId) return;
+          if (get().phase !== 'candidates' || get().sessionId !== sessionId || get().candidates) return;
           const r = await a.candidates(sessionId);
-          if (r.status === 'ready') set({ candidates: r.candidates });
-          else clock.after(0.8, () => void poll().catch(fail));
+          if (r.status === 'ready') { if (!get().candidates) set({ candidates: r.candidates }); }
+          else if (isFixture()) clock.after(0.8, () => void poll().catch(fail));
+          else clock.after(6, () => void poll().catch(fail)); // a slow safety net if the stream drops
         };
         const fail = (e: unknown) => set({ error: 'Could not look you up. ' + String(e) });
         await poll().catch(fail);
@@ -205,24 +240,38 @@ export const useRooms = create<RoomsState>((set, get) => {
       set({ phase: 'building', builtAt: clock.now, pickedEmpty: empty });
       lastAgentAt = clock.now;
       buildDone = null;
+      firmReady = false;
+      hasReady = false;
       const a = await api();
       // the stream starts at once; the pick reply can be slow while the server queues the first jobs
       a.pick(id, candidateId)
         .then(() => refetch())
         .catch((e) => console.warn('pick failed', e));
       openStream(a, id);
-      const check = () => {
-        const s = get();
-        if (s.phase !== 'building') return;
-        const quietFor = clock.now - lastAgentAt;
-        const elapsed = clock.now - (s.builtAt ?? 0);
-        // done when the server says the queue is empty (or, without status, after 5 s of quiet),
-        // the reveal queue has drained, and the build has been on screen a few seconds
-        const settled = buildDone ?? quietFor > 5;
-        if ((settled && quietFor > 1.5 && !queue.length && elapsed > 4) || elapsed > 90) goReady();
-        else clock.after(0.5, check);
-      };
-      clock.after(empty ? 1.5 : 3, check);
+      watchBuild(empty);
+    },
+
+    async resume(id) {
+      const a = await api();
+      let loc: { lat: number; lng: number } | null = null;
+      try { loc = JSON.parse(sessionStorage.getItem('rooms:loc:' + id) ?? 'null'); } catch { /* none */ }
+      try {
+        const raw = await a.graph(id);
+        if (!raw?.meId || !raw.people[raw.meId]) throw new Error('no world yet');
+        set({ sessionId: id, name: raw.people[raw.meId].name, origin: loc ?? { lat: 43.6453, lng: -79.3806 }, phase: 'building', builtAt: clock.now, pickedEmpty: false });
+        lastAgentAt = clock.now;
+        buildDone = null; firmReady = false; hasReady = false;
+        openStream(a, id);
+        await refetch();
+        // a world you have already watched build comes back whole
+        const { revealed } = get();
+        for (const k of queue.splice(0)) revealed.set(k, clock.now);
+        set({ revealVersion: get().revealVersion + 1 });
+        watchBuild(true);
+      } catch {
+        // gone or never built: start fresh
+        forget();
+      }
     },
 
     skip() {
@@ -245,7 +294,7 @@ export const useRooms = create<RoomsState>((set, get) => {
       set({ timeCursor: t });
     },
     toggleView() {
-      set({ view: get().view === 'map' ? 'network' : 'map', filter: '' });
+      set({ view: get().view === 'map' ? 'network' : 'map', filter: '', highlight: null, selected: null });
     },
     setFilter(f) {
       set({ filter: f });
@@ -294,9 +343,29 @@ export const useRooms = create<RoomsState>((set, get) => {
       if (!get().introYes.includes(bridgeId)) set({ introYes: [...get().introYes, bridgeId] });
     },
     dismissAnswer(id) {
-      set({ answers: get().answers.filter((a) => a.id !== id) });
+      const answers = get().answers.filter((a) => a.id !== id);
+      set({ answers });
+      // the last answer closed: clear its marks and ease back home
+      if (!answers.length) {
+        set({ highlight: null, selected: null });
+        world()?.flyHome();
+      }
     },
   };
 });
 
 export const rooms = () => useRooms.getState();
+
+/** The session lives in the URL so reload and Back reopen the same world (not in fixture mode). */
+function remember(id: string, loc: { lat: number; lng: number }) {
+  if (isFixture() || typeof window === 'undefined') return;
+  try { sessionStorage.setItem('rooms:loc:' + id, JSON.stringify(loc)); } catch { /* private mode */ }
+  const u = new URL(window.location.href);
+  u.searchParams.set('s', id);
+  window.history.replaceState(null, '', u);
+}
+function forget() {
+  const u = new URL(window.location.href);
+  u.searchParams.delete('s');
+  window.history.replaceState(null, '', u);
+}

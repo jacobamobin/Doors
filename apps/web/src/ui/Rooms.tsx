@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
-import { isDemo } from '@/state/api';
+import { isDemo, isFixture } from '@/state/api';
 import { startLoop } from '@/world/loop';
 import { installSprings } from './springs';
 import { EntryScreen, Candidates } from './EntryScreen';
@@ -11,8 +11,9 @@ import { AskBar } from './AskBar';
 import { ConnectionCard } from './ConnectionCard';
 import { AnswerPanel } from './AnswerPanel';
 import { HereNow } from './HereNow';
+import { world } from '@/world/instance';
 
-function WorldCanvas() {
+export function WorldCanvas() {
   const host = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -48,9 +49,17 @@ function ViewToggle() {
   const phase = useRooms((s) => s.phase);
   const view = useRooms((s) => s.view);
   const toggle = useRooms((s) => s.toggleView);
+  const home = () => {
+    const s = useRooms.getState();
+    s.select(null);
+    s.setHighlight(null);
+    world()?.flyHome();
+  };
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if ((e.key === 'n' || e.key === 'N') && !(e.target instanceof HTMLInputElement) && useRooms.getState().phase === 'ready') toggle();
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || useRooms.getState().phase !== 'ready') return;
+      if (e.key === 'n' || e.key === 'N') toggle();
+      if ((e.key === 'h' || e.key === 'H') && useRooms.getState().view === 'map') home();
     };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
@@ -65,6 +74,11 @@ function ViewToggle() {
         )}
         {view === 'map' ? 'Network' : 'Back to map'}<kbd>N</kbd>
       </button>
+      {view === 'map' && (
+        <button className="mode glass glass-strong home-btn" onClick={home} aria-label="Back to home view" title="Home (H)">
+          <svg className="ic" viewBox="0 0 18 18" fill="none"><path d="M3 8.2 9 3l6 5.2V15H11v-4H7v4H3z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /></svg>
+        </button>
+      )}
     </div>
   );
 }
@@ -98,6 +112,8 @@ export function Rooms() {
   useEffect(() => {
     installSprings(document.documentElement);
     if (isDemo()) document.documentElement.classList.add('demo');
+    const sid = new URLSearchParams(window.location.search).get('s');
+    if (sid && !isFixture()) void useRooms.getState().resume(sid);
     startLoop();
     setMounted(true);
   }, []);

@@ -17,7 +17,7 @@ import { PeopleLayer, type PersonSprite } from './people';
 import { Particles } from './particles';
 import { Arcs, type ArcSpec } from './arcs';
 import { CameraRig } from './camera';
-import { eventSpots, ringSlot, placeLatLng, type Spot } from './layout';
+import { arcSlot, dry, eventSpots, ringSlot, placeLatLng, type Spot } from './layout';
 import { STAN_HQ, toLatLng, distanceM, type LatLng } from './projection';
 import { clearRenderer, setRenderer, startLoop } from './loop';
 import { clearWorld, setWorld, type WorldApi } from './instance';
@@ -26,6 +26,12 @@ import { NetworkLayout } from './network';
 const EXTENT = 1600;
 const PERSON_Y = 18;
 const PORTRAIT_PX = 30;
+/** the home camera heading; the venue-less arc fans out up-screen of the user from it */
+const HOME_HEADING = 0.22;
+const UP = Math.atan2(-Math.cos(HOME_HEADING), -Math.sin(HOME_HEADING));
+const MASK = 2048;
+/** fit(): points above this height are label anchors */
+const LABEL_Y = 30;
 
 interface Marker {
   id: string;
@@ -88,6 +94,15 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   let origin: LatLng = STAN_HQ;
   let areaFor: LatLng | null = null;
   ripple.value = 0;
+  /** R channel of the ground mask: water */
+  let wetMask: Uint8ClampedArray | null = null;
+  const wet = (x: number, z: number) => {
+    if (!wetMask) return false;
+    const k = MASK / (2 * EXTENT);
+    const px = Math.floor((x + EXTENT) * k), pz = Math.floor((z + EXTENT) * k);
+    if (px < 0 || pz < 0 || px >= MASK || pz >= MASK) return false;
+    return wetMask[(pz * MASK + px) * 4] > 128;
+  };
 
   async function loadCity(o: LatLng) {
     if (areaFor && distanceM(areaFor, o) < 150) return;
@@ -96,12 +111,15 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       const area = await loadArea(o);
       if (areaFor !== o) return;
       const mesh = buildCity(area, EXTENT);
-      const g = buildGround(groundMask(area, EXTENT), EXTENT);
+      const mask = groundMask(area, EXTENT, MASK);
+      wetMask = mask.getContext('2d')!.getImageData(0, 0, MASK, MASK).data;
+      const g = buildGround(mask, EXTENT);
       if (city) { scene.remove(city); city.geometry.dispose(); }
       scene.remove(ground);
       city = mesh;
       ground = g;
       scene.add(ground, city);
+      host.dataset.city = "1";
     } catch (e) {
       console.warn('city unavailable', e);
     }
@@ -204,11 +222,10 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (!s.graph || !s.index) return;
     const ids = Object.keys(s.graph.people).filter((id) => id !== s.graph!.meId && s.revealed.has(id));
     net.build(s.graph, s.index, ids, spacing, (id) => { const p = sprites.get(id); return p ? { x: p.x, z: p.z } : { x: 0, z: 0 }; });
-    for (let i = 0; i < 60; i++) net.tick(); // pre-settle a little so the lift reads as one motion
-    let R = 300;
-    for (const a of net.anchors.values()) R = Math.max(R, Math.hypot(a.x, a.z) + spacing * 4);
+    for (let i = 0; i < 200; i++) net.tick(); // settle first, so the frame fits where people will be
+    const wasOn = netOn;
     netOn = true;
-    rig.fly({ target: new THREE.Vector3(0, 0, R * 0.1), distance: Math.min(5200, R * 3.3), tilt: 0.4 }, 4);
+    if (!wasOn) { frameNetwork(); clock.after(1.4, () => { if (netOn) frameNetwork(); }); }
     for (const g of net.groups) {
       if (hulls.has(g.id)) continue;
       const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
@@ -220,6 +237,12 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       hulls.set(g.id, { path, label });
     }
     layoutDirty = true;
+  }
+  /** Fit the whole graph, top-down enough to read the clusters. */
+  function frameNetwork() {
+    const pts: THREE.Vector3[] = [new THREE.Vector3(0, NET_Y, 0)];
+    for (const id of sprites.keys()) { const np = net.pos(id); if (np) pts.push(new THREE.Vector3(np.x, NET_Y, np.z)); }
+    fit(pts, { l: 32, t: 130, r: 32, b: 170 }, { heading: HOME_HEADING, tilt: 0.42, k: 4, minD: 600, maxD: 5200 });
   }
   function leaveNetwork() {
     netOn = false;
@@ -261,6 +284,11 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   }
 
   /* ---------- layout from the store ---------- */
+  type Seat = { home: string | null; k: number; shown: boolean };
+  let seatOf = new Map<string, Seat>();
+  let nextSeat = new Map<string | null, number>();
+  const arcOf = new Map<string, number>();
+  let arcNext = 0;
   let dragging: NodeRef | null = null;
   let layoutDirty = true;
   let lastAgentCount = 0;
@@ -292,7 +320,24 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     const now = clock.now;
     const cursor = s.timeCursor ?? Infinity;
     const known = knows(g, ix);
-    const spots = eventSpots(origin, g);
+    const { spots, homeless } = eventSpots(origin, g, wet);
+    // venue-less events take the next dry slot on the arc and keep it
+    for (const id of homeless) {
+      if (arcOf.has(id)) continue;
+      let k = arcNext;
+      while (k < arcNext + 40 && wet(arcSlot(k, UP).x, arcSlot(k, UP).z)) k++;
+      arcOf.set(id, k);
+      arcNext = k + 1;
+    }
+    const spotOf = (id: string): Spot | undefined => markers.get(id)?.spot ?? spots.get(id) ?? (arcOf.has(id) ? { ...arcSlot(arcOf.get(id)!, UP), far: null } : undefined);
+    // the default view is my own rooms; everything else shows when it is asked about
+    const mineSet = ix.attended.get(g.meId) ?? new Set<string>();
+    const isMine = (ev: string) => mineSet.size === 0 || mineSet.has(ev);
+    // places on my map: where my rooms were held, and where I have a tie of my own
+    const myPlaces = new Set<string>();
+    for (const ev of mineSet) { const pl = g.events[ev]?.placeId; if (pl) myPlaces.add(pl); }
+    for (const e of g.edges) if (e.dst.kind === 'place' && e.src.id === g.meId) myPlaces.add(e.dst.id);
+    if (mineSet.size === 0) for (const id of Object.keys(g.places)) myPlaces.add(id);
 
     // selection context
     const focus = new Set<string>();
@@ -308,7 +353,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     // events and places
     const upcomingCut = Date.now();
     for (const e of Object.values(g.events)) {
-      const spot = spots.get(e.id);
+      const spot = spotOf(e.id);
       if (!spot || !s.revealed.has(e.id)) continue;
       let m = markers.get(e.id);
       const t = eventTime(g, e.id);
@@ -322,53 +367,74 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       m.height = 110 + Math.min(220, n * 10);
       m.tr = 1;
       const after = Number.isFinite(t) && t > cursor;
-      m.ta = after ? 0.12 : dimming && !focus.has(e.id) ? 0.22 : 1;
+      m.ta = !isMine(e.id) && !focus.has(e.id) ? 0 : after ? 0.12 : dimming && !focus.has(e.id) ? 0.22 : 1;
     }
     for (const p of Object.values(g.places)) {
       if (!s.revealed.has(p.id) || !isVenue(p.kind)) continue;
       let m = markers.get(p.id);
       if (!m) {
-        m = makeMarker('place', p.id, placeLatLng(origin, p), false, p.name, p.kind);
+        m = makeMarker('place', p.id, dry(placeLatLng(origin, p), wet), false, p.name, p.kind);
         markers.set(p.id, m);
       }
       m.tr = 1;
-      m.ta = dimming && !focus.has(p.id) ? 0.22 : 1;
+      m.ta = !myPlaces.has(p.id) && !focus.has(p.id) ? 0 : dimming && !focus.has(p.id) ? 0.22 : 1;
     }
 
-    // people stand round the event they most recently shared with me (as of the time cursor)
-    const groups = new Map<string, string[]>();
-    const loose: string[] = [];
+    // People stand round the event they most recently shared with me. After the world is ready each
+    // keeps the seat it was given: late arrivals take the next free seat and nothing already placed
+    // moves. Someone with no room of mine joins a teammate's cluster, or waits until asked about.
+    const frozen = s.phase === 'ready' && s.timeCursor == null;
+    const seats = new Map<string, Seat>();
+    const fresh: string[] = [];
     for (const id of Object.keys(g.people)) {
       if (id === g.meId || !s.revealed.has(id)) continue;
-      const home = homeEvent(g, ix, id, cursor);
-      if (home && spots.has(home) && markers.has(home)) (groups.get(home) ?? groups.set(home, []).get(home)!).push(id);
-      else loose.push(id);
+      const old = frozen ? seatOf.get(id) : undefined;
+      if (old && (old.home == null || markers.has(old.home))) seats.set(id, old);
+      else fresh.push(id);
     }
+    const shownHome = (h: string | null) => !!h && markers.has(h) && isMine(h);
+    const teamHome = (id: string) => {
+      for (const t of ix.mates.get(id)?.keys() ?? []) {
+        const h = seatOf.get(t)?.home ?? homeEvent(g, ix, t, cursor);
+        if (shownHome(h)) return h;
+      }
+      return null;
+    };
     const order = (a: string, b: string) => Number(known.has(b)) - Number(known.has(a)) || a.localeCompare(b);
-    const place = (id: string, x: number, z: number, from: { x: number; z: number }) => {
+    const want = new Map<string | null, { id: string; shown: boolean }[]>();
+    for (const id of fresh) {
+      const h = homeEvent(g, ix, id, cursor);
+      let home = h && markers.has(h) ? h : null;
+      let shown = shownHome(home);
+      if (!shown) { const t = teamHome(id); if (t) { home = t; shown = true; } }
+      (want.get(home) ?? want.set(home, []).get(home)!).push({ id, shown });
+    }
+    for (const [home, list] of want) {
+      list.sort((a, b) => Number(b.shown) - Number(a.shown) || order(a.id, b.id));
+      let k = frozen ? (nextSeat.get(home) ?? 0) : 0;
+      for (const it of list) seats.set(it.id, { home, k: k++, shown: it.shown });
+      if (frozen) nextSeat.set(home, k);
+    }
+    if (!frozen && s.timeCursor == null) {
+      seatOf = seats;
+      nextSeat = new Map();
+      for (const st of seats.values()) nextSeat.set(st.home, Math.max(nextSeat.get(st.home) ?? 0, st.k + 1));
+    } else if (frozen) for (const [id, st] of seats) seatOf.set(id, st);
+
+    for (const [id, st] of seats) {
+      const base = st.home ? markers.get(st.home)!.spot : { x: 0, z: 0 };
+      const [dx, dz] = st.home ? ringSlot(st.k, spacing, (st.home.length * 1.7) % Math.PI) : ringSlot(st.k + 6, spacing, 0.3);
+      const x = base.x + dx, z = base.z + dz;
       const P = g.people[id];
-      const p = spriteFor(id, P.name, P.photoUrl, from.x, from.z);
+      // after ready, newcomers fade in where they will stay instead of flying in
+      const p = spriteFor(id, P.name, P.photoUrl, frozen ? x : base.x, frozen ? z : base.z);
       p.tx = x; p.tz = z; p.ty = PERSON_Y;
       p.ts = 1;
       const firstT = Math.min(...[...(ix.attended.get(id) ?? [])].map((e) => eventTime(g, e)).filter(Number.isFinite), Infinity);
       const before = !Number.isFinite(cursor) || firstT <= cursor;
-      p.ta = !before ? 0.1 : dimming && !focus.has(id) ? 0.22 : 1;
+      p.ta = !st.shown && !focus.has(id) ? 0 : !before ? 0.1 : dimming && !focus.has(id) ? 0.22 : 1;
       p.ring = (sel && sel.kind === 'person' && sel.id === id) || hl?.nodes.some((n) => n.id === id) ? 2 : known.has(id) ? 1 : 0;
-    };
-    for (const [ev, ids] of groups) {
-      ids.sort(order);
-      const sp = spots.get(ev)!;
-      const phase = (ev.length * 1.7) % Math.PI;
-      ids.forEach((id, k) => {
-        const [dx, dz] = ringSlot(k, spacing, phase);
-        place(id, sp.x + dx, sp.z + dz, sp);
-      });
     }
-    loose.sort(order);
-    loose.forEach((id, k) => {
-      const [dx, dz] = ringSlot(k + 6, spacing, 0.3);
-      place(id, dx, dz, { x: 0, z: 0 });
-    });
     if (netOn) {
       const q = s.filter.trim().toLowerCase();
       for (const id of Object.keys(g.people)) {
@@ -451,6 +517,18 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       for (const e of fresh) sparkFor(e.url ?? e.message);
     }
     if (s.hovered !== prev.hovered) hoverTag(s.hovered);
+    // quiet additions just after ready: if the user has not touched the camera, one gentle re-home
+    // at most every 3 s for the first 25 s, so late rooms are never left under the chrome
+    if (s.phase === 'ready' && s.revealVersion !== prev.revealVersion && s.readyAt != null && clock.now - s.readyAt < 25
+        && !s.selected && !s.highlight && !s.answers.length && s.view === 'map' && rig.touchedAt < readyWall && clock.now - lastFrameAt > 3) {
+      let n = 0;
+      for (const m of markers.values()) if (m.ta >= 0.5) n++;
+      let crowd = 0;
+      for (const p of sprites.values()) if (p.ta >= 0.5) crowd++;
+      n = n * 1000 + Math.floor(crowd / 15);
+      if (n !== framedMarkers) { framedMarkers = n; lastFrameAt = clock.now; clock.after(0.3, flyHome); }
+    }
+    if (s.phase === 'ready' && prev.phase !== 'ready') readyWall = performance.now();
     // while the world builds, keep every marker that has risen in frame
     if (s.phase === 'building' && s.revealVersion !== prev.revealVersion) {
       let n = 0;
@@ -460,6 +538,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   });
   let framedMarkers = 0;
   let lastFrameAt = -10;
+  let readyWall = Infinity;
 
   let rippleStart: number | null = null;
   function onPhase(phase: RoomsState['phase'], prev: RoomsState['phase']) {
@@ -472,36 +551,75 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   }
 
   /**
-   * Fly so the points fill the screen between the side panels (`leftPx`/`rightPx` of chrome), with
-   * room for the top bar and the ask bar.
+   * Screen space the world may use: inside the top bar and pills, the side panels and the ask bar.
+   * `right` is extra room for an answer column.
    */
-  function frameXZ(pts: [number, number][], leftPx: number, rightPx: number, o: { heading?: number; tilt?: number; k?: number; minR?: number } = {}) {
-    let cx = 0, cz = 0;
-    for (const [x, z] of pts) { cx += x; cz += z; }
-    cx /= pts.length; cz /= pts.length;
-    let r = o.minR ?? 120;
-    for (const [x, z] of pts) r = Math.max(r, Math.hypot(x - cx, z - cz));
-    const cur = rig.current();
-    const heading = o.heading ?? cur.heading;
-    const tilt = o.tilt ?? Math.min(cur.tilt, 0.8);
-    const usableW = Math.max(0.35, (W - leftPx - rightPx - 60) / W);
-    const usableH = Math.max(0.5, (H - 190) / H);
-    const distance = Math.min(4200, Math.max(520, (r * 2.5) / Math.min(usableW * (W / H), usableH)));
-    const pxPerM = H / (2 * distance * Math.tan((camera.fov * Math.PI) / 360));
-    const off = (rightPx - leftPx) / 2 / pxPerM;
-    // the ask bar is taller than the top bar: nudge the subject up the screen (south of the target)
-    const up = 30 / pxPerM;
-    rig.fly({ target: new THREE.Vector3(cx + Math.cos(heading) * off + Math.sin(heading) * up, 0, cz - Math.sin(heading) * off + Math.cos(heading) * up), distance, tilt, heading }, o.k ?? 3.2);
+  function insets(right = 0) {
+    const ph = rooms().phase;
+    const building = ph === 'building';
+    const left = building ? 330 : rooms().selected ? 360 : 32;
+    return { l: left, t: 150, r: Math.max(building ? 350 : 32, right), b: 200 };
   }
 
-  /** Frame everything on the map: me and every marker that has risen, clear of the panels. */
+  const scratch = new THREE.PerspectiveCamera();
+  const pv = new THREE.Vector3();
+  /**
+   * Fly so every point lands inside the inset rectangle, solved by projecting with the real camera
+   * model (perspective and tilt included) rather than a flat estimate.
+   */
+  function fit(pts: THREE.Vector3[], ins: { l: number; t: number; r: number; b: number }, o: { heading?: number; tilt?: number; k?: number; minD?: number; maxD?: number } = {}) {
+    if (!pts.length) return;
+    const cur = rig.current();
+    const heading = o.heading ?? cur.heading, tilt = o.tilt ?? Math.min(cur.tilt, 0.8);
+    scratch.fov = camera.fov; scratch.aspect = W / H; scratch.near = camera.near; scratch.far = camera.far;
+    scratch.updateProjectionMatrix();
+    const target = new THREE.Vector3();
+    for (const p of pts) target.add(p);
+    target.divideScalar(pts.length).setY(0);
+    const safeW = Math.max(200, W - ins.l - ins.r), safeH = Math.max(200, H - ins.t - ins.b);
+    const scx = ins.l + safeW / 2, scy = ins.t + safeH / 2;
+    const PAD = 26; // half a portrait plus a little air
+    let d = cur.distance;
+    const minD = o.minD ?? 420, maxD = o.maxD ?? 4600;
+    for (let it = 0; it < 14; it++) {
+      CameraRig.position({ target, distance: d, tilt, heading }, scratch.position);
+      scratch.lookAt(target);
+      scratch.updateMatrixWorld();
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (const p of pts) {
+        pv.copy(p).project(scratch);
+        const x = ((pv.x + 1) / 2) * W, y = ((1 - pv.y) / 2) * H;
+        // raised points are pillar caps: their label is ~180 px wide and sits above them
+        const px = p.y > LABEL_Y ? 95 : PAD, pyTop = p.y > LABEL_Y ? 56 : PAD;
+        x0 = Math.min(x0, x - px); x1 = Math.max(x1, x + px); y0 = Math.min(y0, y - pyTop); y1 = Math.max(y1, y + PAD);
+      }
+      const sc = Math.max((x1 - x0) / safeW, (y1 - y0) / safeH, 0.2);
+      const pxPerM = H / (2 * d * Math.tan((scratch.fov * Math.PI) / 360));
+      const dx = ((x0 + x1) / 2 - scx) / pxPerM;
+      const dy = ((y0 + y1) / 2 - scy) / (pxPerM * Math.max(0.35, Math.cos(tilt)));
+      // screen right is (cos h, 0, -sin h) on the ground; screen down is towards the camera
+      target.x += Math.cos(heading) * dx + Math.sin(heading) * dy;
+      target.z += -Math.sin(heading) * dx + Math.cos(heading) * dy;
+      d = Math.min(maxD, Math.max(minD, d * (0.15 + 0.85 * sc)));
+    }
+    rig.fly({ target, distance: d, tilt, heading }, o.k ?? 3.2);
+  }
+
+  /** Home: me, my rooms (pillar tops and labels included) and the people standing round them. */
+  function homePoints(): THREE.Vector3[] {
+    const pts = [new THREE.Vector3(0, PERSON_Y, 0)];
+    for (const m of markers.values()) {
+      if (m.ta < 0.5 || m.tr <= 0) continue;
+      pts.push(new THREE.Vector3(m.spot.x, 0, m.spot.z));
+      // the cap, and the label above it
+      pts.push(new THREE.Vector3(m.spot.x, Math.max(LABEL_Y + 1, m.kind === 'event' ? m.height : 34), m.spot.z));
+    }
+    for (const p of sprites.values()) if (p.ta > 0.5) pts.push(new THREE.Vector3(p.tx, PERSON_Y, p.tz));
+    return pts;
+  }
   function flyHome() {
-    const pts: [number, number][] = [[0, 0]];
-    for (const m of markers.values()) if (m.tr > 0) pts.push([m.spot.x, m.spot.z]);
-    // and the crowds standing round them
-    for (const p of sprites.values()) if (p.ta > 0.5) pts.push([p.tx, p.tz]);
-    const building = rooms().phase === 'building';
-    frameXZ(pts, building ? 330 : 0, building ? 350 : 0, { heading: 0.22, tilt: 0.86, minR: 300 });
+    if (layoutDirty) relayout(); // a just-cleared highlight must not leave everything dimmed out of the frame
+    fit(homePoints(), insets(), { heading: HOME_HEADING, tilt: 0.86, k: 3.2, minD: 700 });
   }
 
   // a spark per page read, from me towards the thing it found (or a random bearing)
@@ -727,8 +845,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     const sel = s.selected;
     const focusLabels = new Set<string>();
     if (sel && s.graph) for (const e of connectionsOf(s.graph, sel)) focusLabels.add(otherEnd(e, sel).id);
-    const ranked = [...markers.values()].filter((m) => m.kind === 'event').sort((a, b) => b.height - a.height).slice(0, 9).map((m) => m.id);
-    // labels: the most important first, and none drawn over another
+    // labels: the most important first, none drawn over another, over a portrait or under the top bar
     const cands: { m: Marker; x: number; y: number; pri: number }[] = [];
     for (const m of markers.values()) {
       const topY = m.kind === 'event' ? m.height * m.rise : 34;
@@ -736,21 +853,44 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       const top = project(v3.set(m.spot.x, topY, m.spot.z));
       m.sx = base.x; m.sy = base.y; m.topY = top.y; m.onScreen = base.ok && top.ok;
       const forced = sel?.id === m.id || focusLabels.has(m.id) || s.hovered?.id === m.id;
-      const want = m.onScreen && m.alpha > 0.3 && m.rise > 0.4 && (forced || (!sel && (m.kind === 'place' || ranked.includes(m.id))));
-      if (m.onScreen) m.label.style.transform = `translate3d(${top.x.toFixed(1)}px, ${top.y.toFixed(1)}px, 0)`;
-      if (want) cands.push({ m, x: top.x, y: top.y, pri: (s.hovered?.id === m.id ? 1e6 : 0) + (sel?.id === m.id ? 1e5 : 0) + (forced ? 1e4 : 0) + (m.kind === 'event' ? m.height : 40) });
+      const want = m.onScreen && m.alpha > 0.3 && m.rise > 0.4 && (forced || (!sel && !netOn));
+      if (want) cands.push({ m, x: top.x, y: top.y, pri: (s.hovered?.id === m.id ? 1e6 : 0) + (sel?.id === m.id ? 1e5 : 0) + (forced ? 1e4 : 0) + (m.kind === 'event' ? 1000 + m.height : 40) });
       else m.label.style.opacity = '0';
     }
     cands.sort((a, b) => b.pri - a.pri);
     const placed: [number, number, number, number][] = [];
+    const faces: [number, number, number, number][] = [];
+    for (const p of list) if (p.onScreen && p.ta > 0.5) faces.push([p.sx - 15, p.sy - 15, 30, 30]);
+    const clash = (r: [number, number, number, number], set: [number, number, number, number][], pad: number) =>
+      set.some((p) => r[0] < p[0] + p[2] + pad && p[0] < r[0] + r[2] + pad && r[1] < p[1] + p[3] + pad && p[1] < r[1] + r[3] + pad);
+    const TOP = 92; // below the top bar and scrubber
     for (const c of cands) {
       const w = (c.m.lw ||= c.m.label.offsetWidth || 120), h = (c.m.lh ||= c.m.label.offsetHeight || 36);
-      // events sit above their cap, places beside their diamond (see .wl-event / .wl-place)
-      const r: [number, number, number, number] = c.m.kind === 'event' ? [c.x - w / 2, c.y - h - 12, w, h] : [c.x + 10, c.y - h / 2, w, h];
-      const hit = placed.some((p) => r[0] < p[0] + p[2] + 4 && p[0] < r[0] + r[2] + 4 && r[1] < p[1] + p[3] + 2 && p[1] < r[1] + r[3] + 2);
-      if (hit && c.pri < 1e4) { c.m.label.style.opacity = '0'; continue; }
-      placed.push(r);
-      c.m.label.style.opacity = String(Math.min(1, c.m.alpha));
+      // events sit above their cap (see .wl-event), places beside their diamond (.wl-place); when the
+      // natural spot is taken, try a step higher, then either side
+      const opts: [number, number][] = c.m.kind === 'event'
+        ? [[0, 0], [0, -(h + 6)], [w / 2 + 16, h / 2 + 12], [-(w / 2 + 16), h / 2 + 12], [w / 2 + 16, -(h / 2)], [-(w / 2 + 16), -(h / 2)], [0, -2 * (h + 6)]]
+        : [[0, 0], [-(w + 20), 0]];
+      let done = false;
+      let placedTries = 0;
+      // a room of mine always gets its name: if every spot is near a face, take the first free of labels
+      const mustShow = c.m.kind === 'event' && c.m.ta >= 0.5;
+      for (const [dx, dy] of mustShow ? [...opts, ...opts] : opts) {
+        let x = c.x + dx, y = c.y + dy;
+        const r: [number, number, number, number] = c.m.kind === 'event' ? [x - w / 2, y - h - 12, w, h] : [x + 10, y - h / 2, w, h];
+        if (r[1] < TOP) { y += TOP - r[1]; r[1] = TOP; }
+        const second = mustShow && opts.length && placedTries++ >= opts.length;
+        if (clash(r, placed, 4) || (c.pri < 1e4 && !second && clash(r, faces, 0))) continue;
+        placed.push(r);
+        c.m.label.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
+        c.m.label.style.opacity = String(Math.min(1, c.m.alpha));
+        done = true;
+        break;
+      }
+      if (!done) {
+        if (c.pri >= 1e4) { c.m.label.style.transform = `translate3d(${c.x.toFixed(1)}px, ${Math.max(c.y, TOP + h + 12).toFixed(1)}px, 0)`; c.m.label.style.opacity = '1'; }
+        else c.m.label.style.opacity = '0';
+      }
     }
     if (tagFor) {
       const p = sprites.get(tagFor);
@@ -790,11 +930,11 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       }
     },
     frame(nodes, rightPx = 0) {
-      const pts = nodes.map(posOf).filter((p): p is THREE.Vector3 => !!p).map((p): [number, number] => [p.x, p.z]);
+      const pts = nodes.map(posOf).filter((p): p is THREE.Vector3 => !!p);
       if (!pts.length) return;
-      // a selection card sits on the left
-      const left = rooms().selected ? 350 : 0;
-      frameXZ(pts, left, rightPx, { k: 5 });
+      // a lone node gets some context round it rather than filling the screen
+      if (pts.length === 1) { const c = pts[0]; pts.push(c.clone().add(new THREE.Vector3(-220, 0, -220)), c.clone().add(new THREE.Vector3(220, 0, 220))); }
+      fit(pts, insets(rightPx), { k: 5 });
     },
     pick,
     screenOf(n) {

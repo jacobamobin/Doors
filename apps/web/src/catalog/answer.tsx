@@ -2,6 +2,7 @@
 import { useEffect } from 'react';
 import { useRooms, type Answer } from '@/state/store';
 import { world } from '@/world/instance';
+import { cleanMsg } from '@/ui/format';
 import type { NodeRef } from '@rooms/core';
 import type { Block } from './blocks';
 import { EventCard, IntroCard, Lead, Note, PathView, PeopleRow, PlaceCard, ScheduleCard } from './cards';
@@ -23,6 +24,16 @@ function refsOf(blocks: Block[]): NodeRef[] {
     else if (b.type === 'flyTo') add(b.ref);
   }
   return out;
+}
+
+/** Each person once per answer: a door's rows win over a people list naming the same people. */
+function tidy(blocks: Block[]): Block[] {
+  const door = blocks.find((b) => b.type === 'door');
+  if (!door || door.type !== 'door') return blocks;
+  const inDoor = new Set([...door.door.known, ...door.door.oneHop, ...door.door.outside].map((r) => r.personId));
+  return blocks
+    .map((b) => (b.type === 'people' ? { ...b, people: b.people.filter((p) => !inDoor.has(p.personId)) } : b))
+    .filter((b) => b.type !== 'people' || b.people.length > 0);
 }
 
 /** The catalogue: every block type an answer may use. Unknown types render nothing. */
@@ -58,7 +69,7 @@ function Trail({ answer }: { answer: Answer }) {
         return (
           <div key={i} className={`tstep ${live ? 'live' : ''}`} onClick={() => world()?.pulse(s.nodes)}>
             <span className={`dot ${live ? 'live' : 'ok'}`} />
-            <span className="tl">{s.label}</span>
+            <span className="tl" title={cleanMsg(s.label)}>{cleanMsg(s.label)}</span>
             {s.nodes.length > 1 && <span className="tn">{s.nodes.length}</span>}
           </div>
         );
@@ -72,6 +83,9 @@ function Trail({ answer }: { answer: Answer }) {
 
 export function AnswerView({ answer }: { answer: Answer }) {
   const ask = useRooms((s) => s.ask);
+  // an intro or draft card already has the primary "draft" button; no chip repeating it
+  const hasDraft = !!answer.blocks?.some((b) => b.type === 'intro' || b.type === 'draft');
+  const followUps = answer.followUps.filter((f) => !(hasDraft && /^(draft|write|send)\b.*\bmessage\b/i.test(f)));
   // blocks that drive the map: a door or a path frames its arcs; otherwise everyone the answer
   // names is lit and framed clear of the answer column
   useEffect(() => {
@@ -102,15 +116,15 @@ export function AnswerView({ answer }: { answer: Answer }) {
   return (
     <div>
       <Trail answer={answer} />
-      {answer.blocks?.map((b, i) => (
+      {answer.blocks && tidy(answer.blocks).map((b, i) => (
         <div key={i} className="blk" style={{ animationDelay: `${i * 70}ms` }}>
           <BlockView block={b} query={answer.query} />
         </div>
       ))}
       {answer.status === 'error' && <Lead text="The agent stopped before answering. Try asking again." />}
-      {answer.followUps.length > 0 && (
+      {followUps.length > 0 && (
         <div className="fups">
-          {answer.followUps.map((f, i) => (
+          {followUps.map((f, i) => (
             <button key={f} className="fup" style={{ animationDelay: `${(answer.blocks?.length ?? 0) * 70 + i * 50 + 120}ms` }} onClick={() => ask(f)}>{f}</button>
           ))}
         </div>

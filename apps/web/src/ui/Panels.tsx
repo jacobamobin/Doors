@@ -5,6 +5,7 @@ import { clock } from '@/state/clock';
 import { isDemo } from '@/state/api';
 import { hostOf } from './Avatar';
 import { loadImage } from './images';
+import { cleanMsg, plural } from './format';
 
 /** A number that counts towards its value on a spring instead of jumping. */
 export function Counter({ value }: { value: number }) {
@@ -58,7 +59,7 @@ function useBuildStats() {
   }, [evs, graph, revealed, revealed.size]);
   // the server's totals (the fixture sends none); never below what is already on screen
   return totals
-    ? { pages: Math.max(local.pages, totals.pagesRead), sites: Math.max(local.sites, totals.sourcesSearched), people: Math.max(local.people, totals.peopleFound), events: Math.max(local.events, totals.eventsFound), links: Math.max(local.links, totals.linksFound) }
+    ? { pages: Math.max(local.pages, totals.pagesRead), sites: Math.max(local.sites, totals.sourcesSearched), people: Math.max(local.people, totals.peopleFound - 1 /* the server counts you */), events: Math.max(local.events, totals.eventsFound), links: Math.max(local.links, totals.linksFound) }
     : local;
 }
 
@@ -82,7 +83,7 @@ export function AgentPanel() {
       if (e.status !== 'running') r.done++;
       r.total++;
       r.status = e.status;
-      r.msg = e.message;
+      r.msg = cleanMsg(e.message);
       m.set(e.agent, r);
     }
     return [...m.values()];
@@ -95,7 +96,7 @@ export function AgentPanel() {
       <div className="side-hd">
         <span className={`dot ${ticker ? 'ok' : 'live'}`} />
         {ticker ? (
-          <span className="ticker-line"><b>Your world</b>&nbsp;&nbsp;<span className="tnum">{st.people}</span> people · <span className="tnum">{st.events}</span> events · <span className="tnum">{st.pages}</span> pages read</span>
+          <span className="ticker-line tnum"><b>Your world</b>&nbsp;&nbsp;{plural(st.people, 'person', 'people')} · {plural(st.events, 'event')} · {plural(st.pages, 'page')} read</span>
         ) : (
           <>
             <b className="ticker-line">Searching for {first}</b>
@@ -153,7 +154,8 @@ export function SourcesPanel() {
   const evs = useRooms((s) => s.agentEvents);
   const graph = useRooms((s) => s.graph);
   const answers = useRooms((s) => s.answers.length);
-  const sources = useMemo(() => {
+  type Row = { url: string; title: string; status: string; result: string | null; people: Set<string>; events: Set<string>; count: number };
+  const sources = useMemo((): Row[] => {
     // one row per page: it appears when an agent starts reading it, and settles when it finishes
     const seen = new Map<string, { url: string; title: string; status: string; result: string | null; people: Set<string>; events: Set<string> }>();
     for (const e of evs) {
@@ -168,16 +170,40 @@ export function SourcesPanel() {
       for (const n of [ed.src, ed.dst]) (n.kind === 'event' ? s.events : s.people).add(n.id);
     }
     if (graph) for (const ev of Object.values(graph.events)) seen.get(ev.url)?.events.add(ev.id);
-    return [...seen.values()].reverse();
+    // many near-identical pages (one per project, say) fold into one card under their event, or
+    // their site section, with a count
+    const all = [...seen.values()].reverse();
+    const keyOf = (s: (typeof all)[number]) => {
+      let seg = '';
+      try { seg = new URL(s.url).pathname.split('/')[1] ?? ''; } catch { /* keep '' */ }
+      return s.events.size === 1 ? 'e:' + [...s.events][0] : `h:${hostOf(s.url)}/${seg}`;
+    };
+    const groups = new Map<string, typeof all>();
+    for (const s of all) (groups.get(keyOf(s)) ?? groups.set(keyOf(s), []).get(keyOf(s))!).push(s);
+    const out: Row[] = [];
+    const done = new Set<string>();
+    for (const s of all) {
+      const k = keyOf(s);
+      if (done.has(k)) continue;
+      const list = groups.get(k)!;
+      if (list.length < 3) { for (const x of list) out.push({ ...x, title: cleanMsg(x.title), result: x.result && cleanMsg(x.result), count: 1 }); done.add(k); continue; }
+      done.add(k);
+      const people = new Set<string>(), events = new Set<string>();
+      for (const x of list) { x.people.forEach((p) => people.add(p)); x.events.forEach((e) => events.add(e)); }
+      const ev = k.startsWith('e:') && graph ? graph.events[k.slice(2)]?.name : null;
+      out.push({ url: list[0].url, title: ev ?? `${hostOf(list[0].url)}/${k.split('/')[1] ?? ''}`, status: list.some((x) => x.status === 'running') ? 'running' : 'done', result: null, people, events, count: list.length });
+    }
+    return out;
   }, [evs, graph]);
-  const show = (phase === 'building' || phase === 'ready') && sources.length > 0 && answers === 0;
+  // once ready it is a pill above the answer column, so an answer never has to hide it
+  const show = (phase === 'building' || phase === 'ready') && sources.length > 0 && (phase === 'ready' || answers === 0);
   return (
     <div className={`side right glass reveal ${show ? '' : 'off'} ${phase === 'ready' ? 'ticker' : ''}`}>
-      <div className="side-hd"><b>Sources</b><span className="sp" /><span className="tnum"><Counter value={sources.length} /> pages</span></div>
+      <div className="side-hd"><b>Sources</b><span className="sp" /><span className="tnum"><Counter value={sources.reduce((n, s) => n + s.count, 0)} /> pages</span></div>
       <div className="side-body">
         {sources.slice(0, 40).map((s) => (
           <a key={s.url} className="scard" href={s.url} target="_blank" rel="noreferrer">
-            <span className="host"><Favicon url={s.url} />{hostOf(s.url)}</span>
+            <span className="host"><Favicon url={s.url} />{hostOf(s.url)}{s.count > 1 && <em className="cnt">{plural(s.count, 'page')}</em>}</span>
             <div className="tt">{s.title}</div>
             <div className={`found ${s.status === 'running' ? 'reading' : ''}`}>
               {s.status === 'running'
@@ -185,7 +211,7 @@ export function SourcesPanel() {
                 : s.result && s.result !== s.title && !/^Reading/.test(s.result)
                   ? s.result.replace(/^[^:]{0,80}:\s*/, '')
                   : s.people.size || s.events.size
-                    ? `Found ${[s.people.size ? `${s.people.size} ${s.people.size === 1 ? 'person' : 'people'}` : '', s.events.size ? `${s.events.size} event${s.events.size === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ')}`
+                    ? `Found ${[s.people.size ? plural(s.people.size, 'person', 'people') : '', s.events.size ? plural(s.events.size, 'event') : ''].filter(Boolean).join(', ')}`
                     : 'Read'}
             </div>
           </a>

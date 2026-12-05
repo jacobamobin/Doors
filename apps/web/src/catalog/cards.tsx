@@ -178,7 +178,7 @@ export function IntroCard({ personId, why, history, path }: { personId: string; 
       {h.events.length > 0 && (
         <div className="ifacts">
           {h.lastSeen && (
-            <div className="ifact"><span>Last together</span><b>{h.lastSeen.name}</b>{fmt(h.lastSeen.startsAt, { month: 'short', year: 'numeric' }) && <em>{fmt(h.lastSeen.startsAt, { month: 'short', year: 'numeric' })}{h.lastSeen.placeName ? ` · ${h.lastSeen.placeName}` : ''}</em>}</div>
+            <div className="ifact"><span>Last together</span><b>{h.lastSeen.name}</b>{fmt(h.lastSeen.startsAt, { month: 'short', year: 'numeric' }) && <em>{fmt(h.lastSeen.startsAt, { month: 'short', year: 'numeric' })}{h.lastSeen.placeName && h.lastSeen.placeName.length <= 22 && !/[&/@]|\b(and|at|x|corner of)\b|\b(st|ave|rd|blvd)\b.*\b(st|ave|rd|blvd)\b/i.test(h.lastSeen.placeName) ? ` · ${h.lastSeen.placeName}` : ''}</em>}</div>
           )}
           <div className="ifact"><span>Together</span><b>{h.events.length} event{h.events.length === 1 ? '' : 's'}</b>{h.totalHours ? <em>about {Math.round(h.totalHours)} hours</em> : null}</div>
         </div>

@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { readIntro, type IntroPayload } from '@/catalog/intro';
 import { installSprings } from './springs';
 import { Avatar, SourceLink } from './Avatar';
+import { WorldCanvas } from './Rooms';
 
 /** The bridge's one-tap page: "Introduce Jacob to Noor?" with the evidence, and Yes / No. */
 export function IntroPage({ token }: { token: string }) {
@@ -22,9 +23,11 @@ export function IntroPage({ token }: { token: string }) {
       fetch('/api/intros', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, status: 'yes' }) }).catch(() => {});
     }
   };
-  if (p === undefined) return null;
   const first = (n: string) => n.split(' ')[0];
   return (
+    <>
+    <WorldCanvas />
+    {p !== undefined && (
     <div className="intro-page">
       <div className="entry glass glass-strong" style={{ width: 460 }}>
         <div className="brand" style={{ marginBottom: 6 }}><i />Rooms</div>
@@ -33,12 +36,14 @@ export function IntroPage({ token }: { token: string }) {
         ) : state === 'ask' ? (
           <>
             <div className="intro-faces">
-              <Avatar name={p.me} photoUrl={null} size={56} kind="me" />
+              <span className="iface"><Avatar name={p.me} photoUrl={null} size={56} kind="me" /><small>{first(p.me)}</small></span>
               <span className="intro-line" />
-              <Avatar name={p.about?.name ?? p.target} photoUrl={p.about?.photoUrl ?? null} size={56} />
+              <span className="iface you"><Avatar name={p.bridge.name} photoUrl={p.bridge.photoUrl ?? null} size={44} /><small>You</small></span>
+              <span className="intro-line" style={{ animationDelay: '0.5s' }} />
+              <span className="iface"><Avatar name={p.about?.name ?? p.target} photoUrl={p.about?.photoUrl ?? null} size={56} /><small>{p.about ? first(p.about.name) : p.target}</small></span>
             </div>
-            <h1 style={{ fontSize: 'var(--t-xl)', display: 'block', textAlign: 'center' }}>Introduce {first(p.me)} to {p.about ? first(p.about.name) : p.target}?</h1>
-            <p style={{ textAlign: 'center' }}>Hi {first(p.bridge.name)}. {first(p.me)} would like an intro{p.about ? ` to ${p.about.name}` : ''}, about {p.target}.</p>
+            <h1 style={{ fontSize: 'var(--t-xl)', display: 'block', textAlign: 'center' }}>{p.about ? `Introduce ${first(p.me)} to ${first(p.about.name)}?` : `Help ${first(p.me)} with ${p.target}?`}</h1>
+            <p style={{ textAlign: 'center' }}>Hi {first(p.bridge.name)}. {p.about ? `${first(p.me)} would like an intro to ${p.about.name}, about ${p.target}.` : `${first(p.me)} would like to talk to you about ${p.target}.`}</p>
             <div className="blurb">{p.blurb}</div>
             {p.evidence.length > 0 && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -60,5 +65,7 @@ export function IntroPage({ token }: { token: string }) {
         )}
       </div>
     </div>
+    )}
+    </>
   );
 }
