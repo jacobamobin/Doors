@@ -8,7 +8,7 @@ export interface ArcSpec {
   key: string;
   from: () => Vector3 | null;
   to: () => Vector3 | null;
-  strength: 'strong' | 'weak' | 'path';
+  strength: 'strong' | 'weak' | 'path' | 'confirmed' | 'dashed';
   evidence: string;
   sourceUrl: string;
 }

@@ -21,6 +21,7 @@ import { eventSpots, ringSlot, placeLatLng, type Spot } from './layout';
 import { STAN_HQ, toLatLng, distanceM, type LatLng } from './projection';
 import { setRenderer, startLoop } from './loop';
 import { setWorld, type WorldApi } from './instance';
+import { NetworkLayout } from './network';
 
 const EXTENT = 1600;
 const PERSON_Y = 18;
@@ -188,6 +189,74 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     return p;
   }
 
+  /* ---------- network view ---------- */
+  const net = new NetworkLayout();
+  let netOn = false;
+  const NET_Y = PERSON_Y + 10;
+  const hullG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  dom.svg.insertBefore(hullG, dom.svg.firstChild);
+  const hulls = new Map<string, { path: SVGPathElement; label: HTMLDivElement }>();
+  function enterNetwork() {
+    const s = rooms();
+    if (!s.graph || !s.index) return;
+    const ids = Object.keys(s.graph.people).filter((id) => id !== s.graph!.meId && s.revealed.has(id));
+    net.build(s.graph, s.index, ids, spacing, (id) => { const p = sprites.get(id); return p ? { x: p.x, z: p.z } : { x: 0, z: 0 }; });
+    for (let i = 0; i < 60; i++) net.tick(); // pre-settle a little so the lift reads as one motion
+    let R = 300;
+    for (const a of net.anchors.values()) R = Math.max(R, Math.hypot(a.x, a.z) + spacing * 4);
+    netOn = true;
+    rig.fly({ target: new THREE.Vector3(0, 0, R * 0.1), distance: Math.min(5200, R * 3.3), tilt: 0.4 }, 4);
+    for (const g of net.groups) {
+      if (hulls.has(g.id)) continue;
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('class', 'hull');
+      hullG.appendChild(path);
+      const label = document.createElement('div');
+      label.className = 'hull-label';
+      dom.labels.appendChild(label);
+      hulls.set(g.id, { path, label });
+    }
+    layoutDirty = true;
+  }
+  function leaveNetwork() {
+    netOn = false;
+    net.stop();
+    for (const h of hulls.values()) { h.path.remove(); h.label.remove(); }
+    hulls.clear();
+    layoutDirty = true;
+    flyHome();
+  }
+  const hullPts: [number, number][] = [];
+  function drawHulls() {
+    for (const g of net.groups) {
+      const h = hulls.get(g.id);
+      if (!h) continue;
+      hullPts.length = 0;
+      let n = 0;
+      for (const id of g.members) {
+        const p = sprites.get(id);
+        if (!p || !p.onScreen || p.a < 0.3) continue;
+        n++;
+        const r = PORTRAIT_PX * 0.9;
+        for (let k = 0; k < 8; k++) hullPts.push([p.sx + Math.cos((k / 8) * Math.PI * 2) * r, p.sy + Math.sin((k / 8) * Math.PI * 2) * r]);
+      }
+      if (n < 2) { h.path.setAttribute('d', ''); h.label.style.opacity = '0'; continue; }
+      const hull = convexHull(hullPts);
+      let d = '';
+      for (let i = 0; i < hull.length; i++) {
+        const a = hull[i], b = hull[(i + 1) % hull.length];
+        const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+        d += (i ? ' Q' : 'M' + ((hull[hull.length - 1][0] + a[0]) / 2).toFixed(1) + ' ' + ((hull[hull.length - 1][1] + a[1]) / 2).toFixed(1) + ' Q') + ` ${a[0].toFixed(1)} ${a[1].toFixed(1)} ${m[0].toFixed(1)} ${m[1].toFixed(1)}`;
+      }
+      h.path.setAttribute('d', d + ' Z');
+      const top = hull.reduce((a, b) => (b[1] < a[1] ? b : a));
+      const cx = hull.reduce((s, p) => s + p[0], 0) / hull.length;
+      h.label.textContent = `${g.label} · ${g.members.length}`;
+      h.label.style.opacity = '1';
+      h.label.style.transform = `translate3d(${cx.toFixed(1)}px, ${(top[1] - 6).toFixed(1)}px, 0)`;
+    }
+  }
+
   /* ---------- layout from the store ---------- */
   let dragging: NodeRef | null = null;
   let layoutDirty = true;
@@ -297,6 +366,19 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       const [dx, dz] = ringSlot(k + 6, spacing, 0.3);
       place(id, dx, dz, { x: 0, z: 0 });
     });
+    if (netOn) {
+      const q = s.filter.trim().toLowerCase();
+      for (const id of Object.keys(g.people)) {
+        const p = sprites.get(id);
+        if (!p || id === g.meId) continue;
+        const P = g.people[id];
+        const match = !q || `${P.name} ${P.headline ?? ''} ${P.publicRole ?? ''}`.toLowerCase().includes(q);
+        p.ty = NET_Y;
+        p.ta = !match ? 0.15 : dimming && !focus.has(id) ? 0.22 : 1;
+        if (net.bridges.has(id) && p.ring < 2) p.ring = 2;
+      }
+      for (const m of markers.values()) m.ta = Math.min(m.ta, 0.12);
+    }
     // me
     const M = g.people[g.meId];
     if (M) {
@@ -321,7 +403,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       }
     }
     if (hl) {
-      hl.edges.forEach((e, i) => specs.push({ key: `hl${i}:${refKey(e.src)}>${refKey(e.dst)}`, from: () => posOf(e.src), to: () => posOf(e.dst), strength: 'path', evidence: e.evidence, sourceUrl: e.sourceUrl }));
+      hl.edges.forEach((e) => specs.push({ key: `hl:${refKey(e.src)}>${refKey(e.dst)}:${e.confirmed ? 'c' : e.kind === 'role_at' ? 'd' : 'p'}`, from: () => posOf(e.src), to: () => posOf(e.dst), strength: e.confirmed ? 'confirmed' : e.kind === 'role_at' ? 'dashed' : 'path', evidence: e.evidence, sourceUrl: e.sourceUrl }));
     }
     arcs.set(specs, now);
   }
@@ -334,6 +416,9 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       if (distanceM(origin, areaFor ?? STAN_HQ) > 150) loadCity(origin);
     }
     if (s.phase !== prev.phase) onPhase(s.phase, prev.phase);
+    if (s.view !== prev.view) (s.view === 'network' ? enterNetwork() : leaveNetwork());
+    if (s.filter !== prev.filter) layoutDirty = true;
+    if (netOn && s.revealVersion !== prev.revealVersion) enterNetwork();
     if (s.agentEvents.length !== lastAgentCount) {
       const fresh = s.agentEvents.slice(lastAgentCount);
       lastAgentCount = s.agentEvents.length;
@@ -352,11 +437,17 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (phase === 'ready') flyHome();
   }
 
+  /** Frame everything on the map: centre on the located markers, leave room for the chrome. */
   function flyHome() {
-    // frame what is on the map: the bounding radius of located markers, within the horizon
-    let r = 500;
-    for (const m of markers.values()) if (!m.spot.far) r = Math.max(r, Math.hypot(m.spot.x, m.spot.z));
-    rig.fly({ target: new THREE.Vector3(0, 0, -40), distance: Math.min(3200, 700 + r * 1.35), tilt: 0.88, heading: 0.28 }, 3.2);
+    let n = 0, cx = 0, cz = 0;
+    const pts: [number, number][] = [[0, 0]];
+    for (const m of markers.values()) if (!m.spot.far) pts.push([m.spot.x, m.spot.z]);
+    for (const [x, z] of pts) { cx += x; cz += z; n++; }
+    cx /= n; cz /= n;
+    let r = 350;
+    for (const [x, z] of pts) r = Math.max(r, Math.hypot(x - cx, z - cz));
+    // the ask bar sits low, so aim a little south of the centroid to lift the subject
+    rig.fly({ target: new THREE.Vector3(cx, 0, cz + r * 0.12), distance: Math.min(3600, 650 + r * 2.1), tilt: 0.86, heading: 0.22 }, 3.2);
   }
 
   // a spark per page read, from me towards the thing it found (or a random bearing)
@@ -509,13 +600,25 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   let hoverId: string | null = null;
   const unTick = clock.onTick((dt, now) => {
     const ws = wantSpacing();
-    if (Math.abs(ws - spacing) / spacing > 0.08) { spacing = ws; layoutDirty = true; }
+    if (!netOn && !rig.flying && Math.abs(ws - spacing) / spacing > 0.08) { spacing = ws; layoutDirty = true; }
     if (layoutDirty) relayout();
     // ripple: the wave front moves out from the user at ~420 m/s once the build starts
     if (rippleStart != null) ripple.value = (now - rippleStart) * 420;
     particles.time.value = now;
     const hv = rooms().hovered;
     hoverId = hv?.kind === 'person' ? hv.id : null;
+    if (netOn) {
+      net.tick();
+      const q = rooms().filter.trim().toLowerCase();
+      const g = rooms().graph;
+      for (const [id, p] of sprites) {
+        const np = net.pos(id);
+        if (!np) continue;
+        const P = g?.people[id];
+        const pull = q && P && `${P.name} ${P.headline ?? ''} ${P.publicRole ?? ''}`.toLowerCase().includes(q) ? 0.35 : 1;
+        p.tx = np.x * pull; p.tz = np.z * pull;
+      }
+    }
     const sub = Math.max(1, Math.ceil(dt / (1 / 90)));
     const h = dt / sub;
     list.length = 0;
@@ -583,6 +686,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       if (p && p.onScreen) tag.style.transform = `translate3d(${p.sx.toFixed(1)}px, ${(p.sy + (PORTRAIT_PX * (1 + p.lift * 0.35)) / 2 + 8).toFixed(1)}px, 0)`;
     }
     arcs.update(clock.now, project);
+    if (netOn) drawHulls();
     renderer.render(scene, camera);
   }
   setRenderer(draw);
@@ -596,6 +700,22 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       rig.fly({ target: new THREE.Vector3(p.x, 0, p.z), distance: Math.min(cur.distance, n.kind === 'person' ? 520 : 760), tilt: Math.min(cur.tilt, 0.9) }, 6);
     },
     flyHome,
+    frame(nodes, rightPx = 0) {
+      const pts = nodes.map(posOf).filter((p): p is THREE.Vector3 => !!p);
+      if (!pts.length) return;
+      const c = pts.reduce((a, p) => a.add(p), new THREE.Vector3()).divideScalar(pts.length);
+      let r = 120;
+      for (const p of pts) r = Math.max(r, Math.hypot(p.x - c.x, p.z - c.z));
+      const cur = rig.current();
+      const tilt = Math.min(cur.tilt, 0.8);
+      const usable = Math.max(0.4, (W - rightPx - 40) / W);
+      const distance = Math.min(4200, Math.max(520, (r * 2.6) / usable));
+      const pxPerM = H / (2 * distance * Math.tan((camera.fov * Math.PI) / 360));
+      const off = rightPx / 2 / pxPerM;
+      const h = cur.heading;
+      const target = new THREE.Vector3(c.x + Math.cos(h) * off, 0, c.z - Math.sin(h) * off);
+      rig.fly({ target, distance, tilt }, 5);
+    },
     pick,
     screenOf(n) {
       const p = posOf(n);
@@ -634,4 +754,15 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   // establishing shot: the city waits, high and still, behind the entry screen
   rig.set({ target: new THREE.Vector3(0, 0, 0), distance: 3100, tilt: 0.62, heading: 0.5 });
   return api;
+}
+
+function convexHull(pts: [number, number][]): [number, number][] {
+  const p = [...pts].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (p.length < 3) return p;
+  const cross = (o: number[], a: number[], b: number[]) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower: [number, number][] = [], upper: [number, number][] = [];
+  for (const q of p) { while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], q) <= 0) lower.pop(); lower.push(q); }
+  for (let i = p.length - 1; i >= 0; i--) { const q = p[i]; while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], q) <= 0) upper.pop(); upper.push(q); }
+  upper.pop(); lower.pop();
+  return lower.concat(upper);
 }

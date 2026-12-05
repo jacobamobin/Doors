@@ -1,0 +1,64 @@
+'use client';
+import { useEffect, useState } from 'react';
+import { readIntro, type IntroPayload } from '@/catalog/intro';
+import { installSprings } from './springs';
+import { Avatar, SourceLink } from './Avatar';
+
+/** The bridge's one-tap page: "Introduce Jacob to Noor?" with the evidence, and Yes / No. */
+export function IntroPage({ token }: { token: string }) {
+  const [p, setP] = useState<IntroPayload | null | undefined>(undefined);
+  const [state, setState] = useState<'ask' | 'yes' | 'no' | 'used'>('ask');
+  const key = 'rooms-intro-' + token.slice(-24);
+  useEffect(() => {
+    installSprings(document.documentElement);
+    setP(readIntro(token));
+    try { if (localStorage.getItem(key)) setState('used'); } catch { /* private mode */ }
+  }, [token, key]);
+  const answer = (yes: boolean) => {
+    setState(yes ? 'yes' : 'no');
+    try { localStorage.setItem(key, yes ? 'yes' : 'no'); } catch { /* private mode */ }
+    if (yes && p) {
+      try { new BroadcastChannel('rooms').postMessage({ type: 'intro-yes', bridgeId: p.bridge.id, aboutId: p.about?.id ?? null }); } catch { /* old browser */ }
+      fetch('/api/intros', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, status: 'yes' }) }).catch(() => {});
+    }
+  };
+  if (p === undefined) return null;
+  const first = (n: string) => n.split(' ')[0];
+  return (
+    <div className="intro-page">
+      <div className="entry glass glass-strong" style={{ width: 460 }}>
+        <div className="brand" style={{ marginBottom: 6 }}><i />Rooms</div>
+        {!p || state === 'used' ? (
+          <p style={{ fontSize: 16, color: 'var(--ink)' }}>This link has already been answered.</p>
+        ) : state === 'ask' ? (
+          <>
+            <div className="intro-faces">
+              <Avatar name={p.me} photoUrl={null} size={56} kind="me" />
+              <span className="intro-line" />
+              <Avatar name={p.about?.name ?? p.target} photoUrl={p.about?.photoUrl ?? null} size={56} />
+            </div>
+            <h1 style={{ fontSize: 24, display: 'block', textAlign: 'center' }}>Introduce {first(p.me)} to {p.about ? first(p.about.name) : p.target}?</h1>
+            <p style={{ textAlign: 'center' }}>Hi {first(p.bridge.name)}. {first(p.me)} would like an intro{p.about ? ` to ${p.about.name}` : ''}, about {p.target}.</p>
+            <div className="blurb">{p.blurb}</div>
+            {p.evidence.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {p.evidence.map((e, i) => <div key={i} className="evd">{e.text} <SourceLink url={e.url} /></div>)}
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: 10, marginTop: 6 }}>
+              <button className="btn go-btn" style={{ flex: 1 }} onClick={() => answer(false)}>Not now</button>
+              <button className="btn primary go-btn" style={{ flex: 2 }} onClick={() => answer(true)}>Yes, introduce them</button>
+            </div>
+            <div className="fine">Rooms never sends messages. Saying yes confirms you know each other.</div>
+          </>
+        ) : (
+          <div className="intro-done">
+            <div className={`intro-check ${state}`}>{state === 'yes' ? '✓' : '–'}</div>
+            <h1 style={{ fontSize: 22, display: 'block', textAlign: 'center' }}>{state === 'yes' ? 'Thanks — link confirmed' : 'No problem'}</h1>
+            <p style={{ textAlign: 'center' }}>{state === 'yes' ? `${first(p.me)} will see that you said yes. Forward the blurb when you're ready.` : `${first(p.me)} won't be told anything more.`}</p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,99 @@
+'use client';
+import { useEffect, useMemo, useState } from 'react';
+import type { Edge, NodeRef } from '@rooms/core';
+import { computeDoor, type DoorRow } from '@rooms/core/src/graph';
+import { useRooms } from '@/state/store';
+import { nodeName } from '@/state/graph';
+import { world } from '@/world/instance';
+import { Avatar, SourceLink } from '@/ui/Avatar';
+import { grabbable } from '@/ui/drag';
+import { MessagePreview } from './MessagePreview';
+
+const P = (id: string): NodeRef => ({ kind: 'person', id });
+type Tier = 'known' | 'oneHop' | 'outside';
+const TIERS: { id: Tier; label: string; hint: string }[] = [
+  { id: 'known', label: 'You know them', hint: 'people in your rooms with a tie here' },
+  { id: 'oneHop', label: 'One hop away', hint: 'a friend can introduce you' },
+  { id: 'outside', label: 'Closest to the door', hint: 'public role here' },
+];
+
+export function DoorAnswer({ target, mode }: { target: NodeRef; mode: 'in' | 'hired' }) {
+  const g = useRooms((s) => s.graph);
+  const setHighlight = useRooms((s) => s.setHighlight);
+  const introYes = useRooms((s) => s.introYes);
+  const [open, setOpen] = useState<string | null>(null);
+  const [focus, setFocus] = useState<string | null>(null);
+  const door = useMemo(() => (g ? computeDoor(g, target) : null), [g, target]);
+  const shown = useMemo(() => (door ? { known: door.known.slice(0, 4), oneHop: door.oneHop.slice(0, 4), outside: door.outside.slice(0, 3) } : null), [door]);
+
+  // arcs: me → (via →) person → door, for every row shown (or just the focused one)
+  useEffect(() => {
+    if (!g || !shown) return;
+    const me = P(g.meId);
+    const nodes: NodeRef[] = [me, target];
+    const edges: Edge[] = [];
+    const edge = (a: NodeRef, b: NodeRef, text: string, url: string, kind: Edge['kind'], confirmed = false) =>
+      edges.push({ id: `door${edges.length}`, src: a, dst: b, kind, evidence: text, sourceUrl: url, confidence: 1, confirmed });
+    for (const t of TIERS)
+      for (const r of shown[t.id]) {
+        if (focus && focus !== r.personId) continue;
+        const p = P(r.personId);
+        nodes.push(p);
+        const tie = r.evidence[0];
+        if (r.via) {
+          const v = P(r.via);
+          nodes.push(v);
+          const bridgeEv = r.evidence[r.evidence.length - 1];
+          edge(me, v, `You know ${g.people[r.via]?.name.split(' ')[0]}`, bridgeEv?.sourceUrl ?? '', 'teammate', introYes.includes(r.via));
+          edge(v, p, bridgeEv?.text ?? '', bridgeEv?.sourceUrl ?? '', 'teammate', introYes.includes(r.via));
+        } else if (t.id === 'known') edge(me, p, tie?.text ?? '', tie?.sourceUrl ?? '', 'teammate', true);
+        edge(p, target, tie?.text ?? '', tie?.sourceUrl ?? '', t.id === 'outside' ? 'role_at' : 'attended');
+      }
+    setHighlight({ nodes, edges });
+  }, [g, shown, focus, target, setHighlight, introYes]);
+  useEffect(() => () => setHighlight(null), [setHighlight]);
+
+  if (!g || !door || !shown) return null;
+  const empty = !door.known.length && !door.oneHop.length && !door.outside.length;
+  const name = nodeName(g, target);
+  const row = (t: Tier, r: DoorRow) => {
+    const p = g.people[r.personId];
+    if (!p) return null;
+    const via = r.via ? g.people[r.via] : null;
+    const isOpen = open === r.personId;
+    return (
+      <div key={r.personId} className={`drow ${focus === r.personId ? 'hl' : ''}`} onPointerEnter={() => setFocus(r.personId)} onPointerLeave={() => setFocus(null)}>
+        <Avatar name={p.name} photoUrl={p.photoUrl} size={38} refNode={P(r.personId)} kind={t === 'known' ? 'known' : t === 'outside' ? 'outside' : undefined} onClick={() => world()?.flyTo(P(r.personId))} />
+        <div className="bd">
+          <div className="nm2">{p.name}<small>{p.publicRole ?? p.headline?.split(' · ')[0]}</small></div>
+          {via && <div className="route">{t === 'outside' ? 'Best route' : 'Via'}: {via.name.split(' ')[0]}{introYes.includes(via.id) ? <span className="yes">Intro confirmed</span> : null}</div>}
+          {r.evidence.slice(0, 2).map((e, i) => (
+            <div key={i} className="evd">{e.text} <SourceLink url={e.sourceUrl} /></div>
+          ))}
+          <div className="ac">
+            <button className="btn sm" onClick={() => setOpen(isOpen ? null : r.personId)}>{isOpen ? 'Hide draft' : `Draft message${via ? ` to ${via.name.split(' ')[0]}` : ''}`}</button>
+          </div>
+          {isOpen && <MessagePreview toId={via ? via.id : r.personId} aboutId={via ? r.personId : null} target={target} mode={mode} />}
+        </div>
+      </div>
+    );
+  };
+  return (
+    <div className="c-door comp">
+      {empty ? (
+        <div className="sub" style={{ padding: 6 }}>No path yet. Rooms will research who runs {name} and who works there.</div>
+      ) : (
+        TIERS.map((t) =>
+          shown[t.id].length ? (
+            <div key={t.id} className={`tier t-${t.id}`}>
+              <div className="th"><i />{t.label}<small>{t.hint}</small></div>
+              {shown[t.id].map((r) => row(t.id, r))}
+            </div>
+          ) : null,
+        )
+      )}
+    </div>
+  );
+}
+
+export { grabbable };

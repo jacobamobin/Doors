@@ -4,14 +4,26 @@ import type { AgentEvent, Edge, Graph, NodeRef } from '@rooms/core';
 import { api, type Candidate, type Stats } from './api';
 import { clock } from './clock';
 import { indexGraph, sameRef, visible, type Index } from './graph';
+import { resolveLocal } from '@/catalog/local';
 
 export type Phase = 'enter' | 'candidates' | 'building' | 'ready';
+
+export type Part =
+  | { type: 'Lead'; props: { text: string } }
+  | { type: 'PersonCard'; props: { personId: string; why?: string } }
+  | { type: 'PeopleRow'; props: { title?: string; people: { personId: string; reason: string; sourceUrl?: string }[] } }
+  | { type: 'PathView'; props: { from: string; to: string } }
+  | { type: 'EventCard'; props: { eventId: string } }
+  | { type: 'PlaceCard'; props: { placeId: string } }
+  | { type: 'DoorAnswer'; props: { target: NodeRef; mode: 'in' | 'hired' } }
+  | { type: 'IntroCard'; props: { personId: string } };
 
 export interface Answer {
   id: number;
   query: string;
   chips: NodeRef[];
   at: number;
+  parts: Part[];
 }
 
 export interface RoomsState {
@@ -34,6 +46,8 @@ export interface RoomsState {
   timeCursor: number | null;
   view: 'map' | 'network';
   chips: NodeRef[];
+  filter: string;
+  introYes: string[];
   answers: Answer[];
   error: string | null;
   /** clock time the build started and the time phase became ready */
@@ -48,9 +62,11 @@ export interface RoomsState {
   setHighlight(h: RoomsState['highlight']): void;
   setTime(t: number | null): void;
   toggleView(): void;
+  setFilter(f: string): void;
   addChip(n: NodeRef): void;
   removeChip(n: NodeRef): void;
-  ask(query: string): void;
+  ask(query: string, parts?: Part[]): void;
+  confirmIntro(bridgeId: string): void;
   dismissAnswer(id: number): void;
 }
 
@@ -138,6 +154,8 @@ export const useRooms = create<RoomsState>((set, get) => {
     timeCursor: null,
     view: 'map',
     chips: [],
+    filter: '',
+    introYes: [],
     answers: [],
     error: null,
     builtAt: null,
@@ -211,7 +229,10 @@ export const useRooms = create<RoomsState>((set, get) => {
       set({ timeCursor: t });
     },
     toggleView() {
-      set({ view: get().view === 'map' ? 'network' : 'map' });
+      set({ view: get().view === 'map' ? 'network' : 'map', filter: '' });
+    },
+    setFilter(f) {
+      set({ filter: f });
     },
     addChip(n) {
       const chips = get().chips.filter((c) => !sameRef(c, n));
@@ -221,9 +242,14 @@ export const useRooms = create<RoomsState>((set, get) => {
     removeChip(n) {
       set({ chips: get().chips.filter((c) => !sameRef(c, n)) });
     },
-    ask(query) {
-      const a: Answer = { id: answerId++, query, chips: get().chips, at: clock.now };
+    ask(query, parts) {
+      const s = get();
+      const resolved = parts ?? (s.graph && s.index ? resolveLocal(query, s.chips, s.graph, s.index) : []);
+      const a: Answer = { id: answerId++, query, chips: s.chips, at: clock.now, parts: resolved };
       set({ answers: [a, ...get().answers].slice(0, 6), chips: [] });
+    },
+    confirmIntro(bridgeId) {
+      if (!get().introYes.includes(bridgeId)) set({ introYes: [...get().introYes, bridgeId] });
     },
     dismissAnswer(id) {
       set({ answers: get().answers.filter((a) => a.id !== id) });

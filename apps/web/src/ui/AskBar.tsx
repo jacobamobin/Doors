@@ -14,6 +14,8 @@ export function AskBar() {
   const ask = useRooms((s) => s.ask);
   const readyAt = useRooms((s) => s.readyAt);
   const [text, setText] = useState('');
+  const view = useRooms((s) => s.view);
+  const setFilter = useRooms((s) => s.setFilter);
   const show = phase === 'building' || phase === 'ready';
   const name = (n: NodeRef) => (graph ? nodeName(graph, n) : '');
   const first = (n: NodeRef) => name(n).split(' ')[0];
@@ -27,7 +29,8 @@ export function AskBar() {
         : chips.length === 1
           ? chips[0].kind === 'place' ? `Who can get me into ${name(chips[0])}?` : `Ask about ${chips[0].kind === 'person' ? first(chips[0]) : name(chips[0])}`
           : 'Ask about these';
-  const suggestions = empty
+  const answered = useRooms((s) => s.answers.length > 0);
+  const suggestions = empty || view === 'network' || answered
     ? []
     : chips.length
       ? []
@@ -39,7 +42,7 @@ export function AskBar() {
     setText('');
   };
   return (
-    <div className={`askwrap reveal ${show ? '' : 'off'}`}>
+    <div className={`askwrap reveal ${show ? '' : 'off'} ${answered ? 'aside' : ''}`}>
       {phase === 'ready' && suggestions.length > 0 && (
         <div className="sugg" key={readyAt ?? 0}>
           {suggestions.map((s, i) => (
@@ -64,7 +67,7 @@ export function AskBar() {
             })}
           </div>
         )}
-        <input value={text} onChange={(e) => setText(e.target.value)} placeholder={placeholder} aria-label="Ask Rooms" />
+        <input value={text} onChange={(e) => { setText(e.target.value); if (view === 'network') setFilter(e.target.value); }} placeholder={view === 'network' && !chips.length ? 'Type to filter everyone you know' : placeholder} aria-label="Ask Rooms" />
         <button className="go" type="submit" aria-label="Ask">
           <svg width="17" height="17" viewBox="0 0 16 16" fill="none"><path d="M3 8h9M8.5 4.5 12 8l-3.5 3.5" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </button>

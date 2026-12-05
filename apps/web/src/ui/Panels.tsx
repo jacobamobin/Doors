@@ -106,7 +106,7 @@ export function SourcesPanel() {
   }, [evs, graph]);
   const show = (phase === 'building' || phase === 'ready') && sources.length > 0 && answers === 0;
   return (
-    <div className={`side right glass reveal ${show ? '' : 'off'}`}>
+    <div className={`side right glass reveal ${show ? '' : 'off'} ${phase === 'ready' ? 'ticker' : ''}`}>
       <div className="side-hd"><b>Sources</b><span className="sp" /><span>{sources.length} pages</span></div>
       <div className="side-body">
         {sources.slice(0, 40).map((s) => (

@@ -35,6 +35,54 @@ function WorldCanvas() {
   );
 }
 
+function ViewToggle() {
+  const phase = useRooms((s) => s.phase);
+  const view = useRooms((s) => s.view);
+  const toggle = useRooms((s) => s.toggleView);
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if ((e.key === 'n' || e.key === 'N') && !(e.target instanceof HTMLInputElement) && useRooms.getState().phase === 'ready') toggle();
+    };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, [toggle]);
+  return (
+    <div className={`corner l reveal ${phase === 'ready' ? '' : 'off'}`}>
+      <button className="mode glass glass-strong" onClick={toggle}>
+        {view === 'map' ? (
+          <svg className="ic" viewBox="0 0 18 18" fill="none"><circle cx="4" cy="5" r="2.2" stroke="currentColor" strokeWidth="1.5" /><circle cx="14" cy="4" r="2.2" stroke="currentColor" strokeWidth="1.5" /><circle cx="9" cy="13.5" r="2.2" stroke="currentColor" strokeWidth="1.5" /><path d="M6 5.6 12 4.4M5.2 6.9l2.7 4.8M12.8 6l-2.6 5.6" stroke="currentColor" strokeWidth="1.3" /></svg>
+        ) : (
+          <svg className="ic" viewBox="0 0 18 18" fill="none"><path d="M2 5.5 6.5 3.5l5 2 4.5-2v9l-4.5 2-5-2L2 14.5z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /><path d="M6.5 3.5v9M11.5 5.5v9" stroke="currentColor" strokeWidth="1.3" /></svg>
+        )}
+        {view === 'map' ? 'Network' : 'Back to map'}<kbd>N</kbd>
+      </button>
+    </div>
+  );
+}
+
+/** Listens for a bridge saying yes on an intro page (any tab) and confirms the link. */
+function IntroListener() {
+  const [msg, setMsg] = useState<string | null>(null);
+  useEffect(() => {
+    let ch: BroadcastChannel | null = null;
+    let t: ReturnType<typeof setTimeout> | null = null;
+    try {
+      ch = new BroadcastChannel('rooms');
+      ch.onmessage = (e) => {
+        if (e.data?.type !== 'intro-yes') return;
+        const s = useRooms.getState();
+        s.confirmIntro(e.data.bridgeId);
+        const b = s.graph?.people[e.data.bridgeId];
+        setMsg(`${b?.name.split(' ')[0] ?? 'They'} said yes. The link is confirmed.`);
+        if (t) clearTimeout(t);
+        t = setTimeout(() => setMsg(null), 3200);
+      };
+    } catch { /* no BroadcastChannel */ }
+    return () => { ch?.close(); if (t) clearTimeout(t); };
+  }, []);
+  return <div className={`toast ${msg ? 'on' : ''}`}>{msg}</div>;
+}
+
 export function Rooms() {
   const phase = useRooms((s) => s.phase);
   const [mounted, setMounted] = useState(false);
@@ -58,6 +106,8 @@ export function Rooms() {
         <ConnectionCard />
         <AnswerPanel />
         <AskBar />
+        <ViewToggle />
+        <IntroListener />
       </div>
       <Candidates />
       <EntryScreen />

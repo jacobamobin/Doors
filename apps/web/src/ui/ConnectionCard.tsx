@@ -33,6 +33,7 @@ export function ConnectionCard() {
   const ix = useRooms((s) => s.index);
   const phase = useRooms((s) => s.phase);
   const select = useRooms((s) => s.select);
+  const ask = useRooms((s) => s.ask);
   const last = useRef<NodeRef | null>(null);
   if (sel) last.current = sel;
   const n = sel ?? last.current; // hold the previous card while it animates out
@@ -94,11 +95,16 @@ export function ConnectionCard() {
       );
     }
     const p = g.places[n.id];
+    const company = /company|office|startup/i.test(p.kind);
+    const q = company ? `Who can get me hired at ${p.name}?` : `Who can get me into ${p.name}?`;
     return (
       <div>
         <div className="kicker" style={{ textTransform: 'capitalize' }}>{p.kind}</div>
         <div className="title">{p.name}</div>
         <div className="sub">{p.address}</div>
+        <button className="btn accent" style={{ marginTop: 12 }} onClick={() => { select(null); ask(q, [{ type: 'PlaceCard', props: { placeId: p.id } }, { type: 'DoorAnswer', props: { target: n, mode: company ? 'hired' : 'in' } }]); }}>
+          {company ? 'Who can get me hired here?' : 'Who can get me in?'}
+        </button>
       </div>
     );
   })();

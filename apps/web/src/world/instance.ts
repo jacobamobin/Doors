@@ -4,6 +4,8 @@ import type { NodeRef } from '@rooms/core';
 export interface WorldApi {
   flyTo(n: NodeRef): void;
   flyHome(): void;
+  /** Fly to show every node, leaving `rightPx` of the screen free for the answer column. */
+  frame(nodes: NodeRef[], rightPx?: number): void;
   pick(x: number, y: number): NodeRef | null;
   screenOf(n: NodeRef): { x: number; y: number } | null;
   viewBounds(): { south: number; west: number; north: number; east: number };
