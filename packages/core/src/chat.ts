@@ -1,5 +1,6 @@
 import type OpenAI from 'openai';
 import { z } from 'zod';
+import { isJunkTitle } from './city';
 import { buildDoorResponse, bestSource, inGraph, type Answer, type Block, type Step } from './blocks';
 import { sql } from './sql';
 import { loadGraph, projectsOf, HERE_NOW } from './db';
@@ -164,9 +165,8 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
     // Hackathon questions show the next eight by date, with the area when it is not Toronto.
     const shown = events.slice(0, cq.hackathonsOnly ? 8 : 12);
     const when = (e: (typeof events)[number]) => torontoDateTime(e.startsAt, e.endsAt) ?? 'date to be confirmed';
-    const lines = cq.hackathonsOnly ? shown.map((e) => `${e.name}${e.area ? ` (${e.area})` : ''}, ${when(e)}`) : [];
     const answer: Answer = shown.length
-      ? { blocks: [{ type: 'text', text: cq.hackathonsOnly ? `The next ${shown.length} hackathon${shown.length === 1 ? '' : 's'}${events.length > shown.length ? ` (of ${events.length})` : ''}: ${lines.join('; ')}.` : `${events.length} tech event${events.length === 1 ? '' : 's'} in Toronto ${cq.label}${events.length > shown.length ? `, showing the first ${shown.length}` : ''}.` }, { type: 'cityEvents', title: `${cq.hackathonsOnly ? 'Hackathons' : 'Tech events'} ${cq.label}`, events: shown }], followUps: ['Who is going to HackAI Toronto?', 'What hackathons are coming up?', 'Who should I meet next?'] }
+      ? { blocks: [{ type: 'text', text: cq.hackathonsOnly ? `The next ${shown.length} hackathon${shown.length === 1 ? '' : 's'}${events.length > shown.length ? ` (of ${events.length})` : ''}, starting ${when(shown[0])}.` : `${events.length} tech event${events.length === 1 ? '' : 's'} in Toronto ${cq.label}${events.length > shown.length ? `, showing the first ${shown.length}` : ''}.` }, { type: 'cityEvents', title: `${cq.hackathonsOnly ? 'Hackathons' : 'Tech events'} ${cq.label}`, events: shown }], followUps: ['Who is going to HackAI Toronto?', 'What hackathons are coming up?', 'Who should I meet next?'] }
       : { blocks: [{ type: 'text', text: `I don't have any Toronto tech ${cq.hackathonsOnly ? 'hackathons' : 'events'} listed ${cq.label}.` }], followUps: ['What hackathons are coming up?', "What's on in Toronto this week?"] };
     emit('answer', answer); emit('done', {}); return;
   }
@@ -553,6 +553,13 @@ export async function performConfirm(sessionId: string, action: string, payload:
 
 
 const STOP = new Set(['the', 'a', 'an', 'this', 'that', 'event', 'hackathon', 'there', 'at', 'in', 'for', 'of']);
+const LIST_CAP = 8;
+/** A list block of at most 8 items; the rest are counted in `more`. Junk titles never show. */
+export function listBlock(title: string, items: { title: string; subtitle?: string | null; url?: string | null }[]): Block {
+  const ok = items.filter((i) => i.title && !isJunkTitle(i.title));
+  return { type: 'list', title, items: ok.slice(0, LIST_CAP).map((i) => ({ title: i.title, subtitle: i.subtitle ?? null, url: i.url ?? null })), ...(ok.length > LIST_CAP ? { more: ok.length - LIST_CAP } : {}) };
+}
+
 async function hackFast(text: string, g: Graph, step: (s: { tool: string; label: string; nodes: NodeRef[] }) => void): Promise<Answer | null> {
   const t = text.trim();
   const evOf = async (phrase: string) => {
@@ -563,6 +570,7 @@ async function hackFast(text: string, g: Graph, step: (s: { tool: string; label:
   };
   const when = (d: { event: { startsAt: string | null; endsAt: string | null } }) => torontoDateTime(d.event.startsAt, d.event.endsAt) ?? '';
   const text1 = (s: string, followUps: string[] = []): Answer => ({ blocks: [{ type: 'text', text: s }], followUps });
+  const withList = (s: string, l: Block, followUps: string[] = []): Answer => ({ blocks: [{ type: 'text', text: s }, l], followUps });
   let m = /\bwho won\s+(.+?)\s*[?.!]*$/i.exec(t);
   if (m) {
     const ev = await evOf(m[1]); const d = ev ? await eventDetails(ev.id, { projectLimit: 1 }) : null;
@@ -570,16 +578,17 @@ async function hackFast(text: string, g: Graph, step: (s: { tool: string; label:
     step({ tool: 'hackathon_winners', label: `Looking up the winners of ${ev.name}`, nodes: [] });
     if (!d.winners.length) return text1(`I have no published winners for ${ev.name} (${when(d)}).`, [`Who sponsored ${ev.name}?`]);
     const byPrize = new Map<string, string[]>(); for (const w of d.winners) (byPrize.get(w.prize) ?? byPrize.set(w.prize, []).get(w.prize)!).push(w.name);
-    const lines = [...byPrize].slice(0, 12).map(([p, n]) => `${p}: ${n.join(', ')}`);
-    return text1(`${ev.name} (${when(d)}), ${d.stats.projects} projects. Winners: ${lines.join('; ')}.`, [`What did people build at ${ev.name}?`, `Who sponsored ${ev.name}?`]);
+    return withList(`${ev.name} (${when(d)}) had ${d.stats.projects} projects and ${byPrize.size} prize${byPrize.size === 1 ? '' : 's'} with published winners.`, listBlock(`Winners of ${ev.name}`, [...byPrize].map(([p, n]) => ({ title: p, subtitle: n.join(', ') }))), [`What did people build at ${ev.name}?`, `Who sponsored ${ev.name}?`]);
   }
   m = /\bwhat did (?:people|everyone|folks|teams?|hackers?) (?:build|make|submit|ship)(?: at| for| in)?\s+(.+?)\s*[?.!]*$/i.exec(t);
   if (m) {
     const ev = await evOf(m[1]); const d = ev ? await eventDetails(ev.id, { projectLimit: 8 }) : null;
     if (!ev || !d || !d.projects.length) return null;
     step({ tool: 'hackathon_projects', label: `Looking at what was built at ${ev.name}`, nodes: [] });
-    const lines = d.projects.map((p) => `${p.name}${p.tagline ? `: ${p.tagline.replace(/[.!]+$/, '')}` : ''}${p.prizes.length ? ` (won ${p.prizes[0]})` : ''}${p.builtWith.length ? ` [${p.builtWith.slice(0, 4).join(', ')}]` : ''}`);
-    return text1(`${d.stats.projects} projects at ${ev.name}. Winners first: ${lines.join(' | ')}.`, [`Who won ${ev.name}?`, `Who sponsored ${ev.name}?`]);
+    const items = d.projects.map((p) => ({ title: p.name, subtitle: [p.prizes.length ? `Won ${p.prizes[0]}` : null, p.tagline?.replace(/[.!]+$/, ''), p.builtWith.length ? p.builtWith.slice(0, 4).join(', ') : null].filter(Boolean).join(' · ') || null, url: p.url }));
+    const lb = listBlock(`Built at ${ev.name}`, items) as Extract<Block, { type: 'list' }>;
+    if (d.stats.projects > lb.items.length) lb.more = d.stats.projects - lb.items.length;
+    return withList(`${d.stats.projects} projects were submitted to ${ev.name}; winners come first.`, lb, [`Who won ${ev.name}?`, `Who sponsored ${ev.name}?`]);
   }
   m = /\b(?:who (?:sponsored|sponsors|were the sponsors of|are the sponsors of)|sponsors (?:of|for|at))\s+(.+?)\s*[?.!]*$/i.exec(t);
   if (m) {
@@ -587,7 +596,7 @@ async function hackFast(text: string, g: Graph, step: (s: { tool: string; label:
     if (!ev || !d || !d.sponsors.length) return null;
     step({ tool: 'hackathon_sponsors', label: `Looking up the sponsors of ${ev.name}`, nodes: [] });
     const tiers = new Map<string, string[]>(); for (const s of d.sponsors) (tiers.get(s.tier ?? 'Sponsors') ?? tiers.set(s.tier ?? 'Sponsors', []).get(s.tier ?? 'Sponsors')!).push(s.name);
-    return text1(`${ev.name} had ${d.sponsors.length} sponsors. ${[...tiers].map(([k, v]) => `${k}: ${v.join(', ')}`).join('. ')}.`, [`Who won ${ev.name}?`]);
+    return withList(`${ev.name} had ${d.sponsors.length} sponsors.`, listBlock(`Sponsors of ${ev.name}`, [...tiers].map(([k, v]) => ({ title: k, subtitle: v.slice(0, 10).join(', ') + (v.length > 10 ? ` and ${v.length - 10} more` : '') }))), [`Who won ${ev.name}?`]);
   }
   m = /\bwhich hackathons (?:has|did|have)\s+(.+?)\s+(?:been to|attended|gone to|done|joined|competed in|entered)\s*[?.!]*$/i.exec(t);
   if (m) {
@@ -596,20 +605,20 @@ async function hackFast(text: string, g: Graph, step: (s: { tool: string; label:
     const r = who ? await hackathonsOfPerson(who, inG?.id) : null;
     if (!r || !r.events.length) return null;
     step({ tool: 'person_hackathons', label: `Looking up ${r.person}'s hackathons`, nodes: [] });
-    return text1(`${r.person} has ${r.events.length} hackathon${r.events.length === 1 ? '' : 's'} on record: ${r.events.slice(0, 15).map((e) => `${e.name}${e.startsAt ? ` (${torontoDate(e.startsAt)?.slice(0, 7)})` : ''}, ${e.how}`).join('; ')}.`, [`How could I meet ${r.person}?`]);
+    return withList(`${r.person} has ${r.events.length} hackathon${r.events.length === 1 ? '' : 's'} on record.`, listBlock(`${r.person}'s hackathons`, r.events.map((e) => ({ title: e.name, subtitle: [e.startsAt ? torontoDate(e.startsAt)?.slice(0, 7) : null, e.how].filter(Boolean).join(' · ') }))), [`How could I meet ${r.person}?`]);
   }
   m = /\bwho (?:has|have|had)\s+(?:used|built with|worked with|shipped with)\s+(.+?)\s+(?:at|in|for)\s+(?:toronto |gta |city )?hackathons?\s*[?.!]*$/i.exec(t);
   if (m) {
     const r = await techUsers(m[1]);
     if (!r.projects) return text1(`I found no Toronto hackathon projects built with ${m[1]}.`);
     step({ tool: 'tech_search', label: `Searching hackathon projects built with ${m[1]}`, nodes: [] });
-    return text1(`${r.projects} Toronto hackathon projects list ${m[1]}. Most active: ${r.people.map((p) => `${p.name} (${p.projects[0]})`).join('; ')}.`, [`Who judges the most Toronto hackathons?`]);
+    return withList(`${r.projects} Toronto hackathon projects list ${m[1]}.`, listBlock(`Most active with ${m[1]}`, r.people.map((p) => ({ title: p.name, subtitle: p.projects.slice(0, 2).join(', ') }))), [`Who judges the most Toronto hackathons?`]);
   }
   if (/\bwho judges the most\b/i.test(t)) {
     const r = await topJudges();
     if (!r.length) return null;
     step({ tool: 'top_judges', label: 'Counting judges across Toronto hackathons', nodes: [] });
-    return text1(`Judges on the most Toronto hackathons: ${r.map((j) => `${j.name}${j.title ? ` (${j.title})` : ''}, ${j.hackathons}`).join('; ')}.`, ['Who won Hack the Valley X?']);
+    return withList('These people have judged the most Toronto hackathons.', listBlock('Top judges', r.map((j) => ({ title: j.name, subtitle: `${j.hackathons} hackathons${j.title ? ` · ${j.title}` : ''}` }))), ['Who won Hack the Valley X?']);
   }
   return null;
 }

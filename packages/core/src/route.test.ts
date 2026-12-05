@@ -16,3 +16,14 @@ describe('routing of the demo questions', () => {
     ["What's on in Toronto this week?", 'city'],
   ])('%s -> %s', (q, route) => { expect(routeOf(q)).toBe(route); });
 });
+
+import { listBlock } from './chat';
+describe('list block', () => {
+  test('caps at 8 with a more count and hides junk titles', () => {
+    const items = [{ title: '[REDACTED] Hackathon' }, ...Array.from({ length: 11 }, (_, i) => ({ title: `Event ${i}`, subtitle: 'x' }))];
+    const b = listBlock('t', items) as { items: unknown[]; more?: number };
+    expect(b.items).toHaveLength(8);
+    expect(b.more).toBe(3);
+    expect(JSON.stringify(b)).not.toMatch(/REDACTED/);
+  });
+});
