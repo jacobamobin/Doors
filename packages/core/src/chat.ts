@@ -8,6 +8,7 @@ import { sql } from './sql';
 import { loadGraph, projectsOf, HERE_NOW } from './db';
 import { eventDetails, hackathonsOfPerson, techUsers, topJudges } from './hackq';
 import { companyById, companyDoor, findCompany } from './companydb';
+import { nicheQuestion, nicheSearch, nicheLead, nicheJsRegex } from './niche';
 import { routeOf, JOB_RE, INTRO_RE, CONNECT_RE, DOOR_RE, TEAM_RE, COMING_UP_RE, BUILT_MOST_RE } from './route';
 import { parseCityQuestion, torontoDate, torontoDateTime, upcomingOnly } from './cityq';
 import { findEventsByWords, listAttendees, listCityEvents, listPosts } from './citydb';
@@ -277,6 +278,24 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
     }
   }
 
+  // Niche questions ("who builds robotics", "fintech people in Toronto"): hackathon projects, titles and events matched by topic, ranked by evidence, no model.
+  const niche = nicheQuestion(text);
+  if (niche) {
+    const r = await nicheSearch(a.sessionId, niche).catch(() => null);
+    if (r) {
+      const rows = [...r.door.known, ...r.door.oneHop, ...r.door.outside];
+      step({ tool: 'niche', label: `Finding people into ${niche.label}`, nodes: rows.filter((x) => g.people[x.personId]).map((x) => ({ kind: 'person' as const, id: x.personId })) });
+      const nowMs = Date.now();
+      const re = nicheJsRegex(niche);
+      const upcoming = r.counts.people ? (await listCityEvents({ from: new Date(nowMs).toISOString(), to: new Date(nowMs + 120 * 86400_000).toISOString(), sessionId: a.sessionId }).catch(() => [])).filter((e) => re.test(e.name)).slice(0, 5) : [];
+      const first1 = r.door.known[0] ?? r.door.oneHop[0] ?? r.door.outside[0];
+      const blocks: Block[] = [{ type: 'text', text: nicheLead(r) }];
+      if (rows.length) blocks.push({ type: 'door', door: r.door });
+      if (r.projects.length) blocks.push({ type: 'list', title: `Top ${niche.label} projects`, items: r.projects.map((p) => ({ title: p.title, subtitle: p.subtitle, url: p.url })) });
+      if (upcoming.length) blocks.push({ type: 'cityEvents', title: `Upcoming ${niche.label} events`, events: upcoming });
+      emit('answer', { blocks, followUps: first1 ? [`Draft a message to ${first1.viaPerson?.name ?? first1.person.name} about ${niche.label}`, "What's coming up?"] : ["What's coming up?"] } satisfies Answer); emit('done', {}); return;
+    }
+  }
   // "Who can get me into / hired at / to X": resolve X from the graph and answer with a door block, no model round trips.
   // "Who can get me hired at <company>?" / "get me a job at <company>" / a company chip: the companies layer, no model.
   const jobPhrase = (JOB_RE.exec(text)?.[1] ?? DOOR_RE.exec(text)?.[1] ?? '').trim();

@@ -110,7 +110,7 @@ function roles(a: DraftArgs) {
   const sf = a.me.name.trim().split(/\s+/)[0] ?? a.me.name;
   const rf = firstOf(a.to);
   const about = a.about && a.about.id !== a.to.id ? a.about : null;
-  const door = about ? (a.targetName && a.targetName !== about.name ? a.targetName : null) : (a.target.kind === 'event' || a.target.kind === 'place' || a.target.kind === 'company' ? a.targetName : null);
+  const door = about ? (a.targetName && a.targetName !== about.name ? a.targetName : null) : (a.target.kind === 'event' || a.target.kind === 'place' || a.target.kind === 'company' || a.target.kind === 'niche' ? a.targetName : null);
   const doorKind = a.target.kind;
   const why = a.company?.tier === 'outside' ? a.company.fact ?? null : door ? a.evidence.find((e) => e.toLowerCase().includes(door.toLowerCase())) ?? null : null;
   return { facts, sf, rf, about, af: about ? firstOf(about) : null, door, doorKind, why, company: a.company };
@@ -122,6 +122,11 @@ function askLine(r: Roles, forBlurb: boolean): string {
   const { sf, rf, about, af, door } = r;
   const doorKind = r.doorKind === 'company' ? 'place' : r.doorKind;
   const tier = r.company?.tier;
+  if (door && !about && r.doorKind === 'niche') {
+    if (forBlurb) return `${sf} is getting into ${door}.`;
+    if (tier === 'outside') return `I'm getting into ${door} and would like to hear what you are working on. Would you be open to a quick chat?`;
+    return `I'm getting into ${door}. Could you tell me what you are building and who else is worth knowing?`;
+  }
   if (door && !about && r.doorKind === 'company') {
     if (forBlurb) return `${sf} is interested in roles at ${door}.`;
     if (tier === 'teammate') return `could you refer me at ${door}, or tell me what the team is like?`;
@@ -182,7 +187,7 @@ function template(a: DraftArgs, r: Roles): { subject: string | null; body: strin
     }
   } else {
     const why = whyLine(r);
-    const tail = a.company?.tier === 'outside' ? '' : mineShort ? `We ${mineShort}.` : door && r.doorKind === 'company' && facts.meTo.events.length ? `We were both at ${facts.meTo.events.join(' and ')}.` : '';
+    const tail = a.company?.tier === 'outside' ? '' : mineShort ? `We ${mineShort}.` : door && (r.doorKind === 'company' || r.doorKind === 'niche') && facts.meTo.events.length ? `We were both at ${facts.meTo.events.join(' and ')}.` : '';
     const last = facts.meTo.latest;
     const hello = last ? `We were both at ${last.name}${when(last.date) ? ` (${when(last.date)})` : ''}, ${a.channel === 'x' ? 'how are you?' : 'would be good to catch up.'}` : 'Would be good to catch up.';
     const core = door ? cap1(ask) : hello;
@@ -295,14 +300,14 @@ export async function draftMessage(a: DraftArgs, model: ModelCall = defaultModel
     voice[a.channel],
     chat ? 'No subject line.' : '',
     'Never use he, she, him, her, his or hers for anyone: use the first name ("with Isabella", never "with her"). Never assert anything about the recipient or target that is not a labelled fact: no "you know X well", "you\'re great at", "I\'ve heard", "I love", "big fan". Write only in first person from the sender ("I", "we"); never narrate "Jacob and Ricky were both at..." about the sender and recipient, and never explain how you know their name. Never say anyone has agreed or is passing the intro along; this is a request.',
-    'When jobTier is set the sender wants a job at the door company. teammate: they built something together, so ask directly for a referral and what the team is like. acquaintance: they only shared an event, so keep it lighter: ask what the company is like and who to talk to. oneHop: ask the recipient to introduce the sender to introduceTo, saying how the recipient knows them. outside: a short cold note with no claimed relationship at all (no "we", no shared history); cite only whyThisPerson as the one public fact.',
+    'When jobTier is set the sender wants a job at the door company (when doorKind is topic, the sender is getting into that topic and wants to talk to people in it; there is no job ask). teammate: they built something together, so ask directly for a referral and what the team is like. acquaintance: they only shared an event, so keep it lighter: ask what the company is like and who to talk to. oneHop: ask the recipient to introduce the sender to introduceTo, saying how the recipient knows them. outside: a short cold note with no claimed relationship at all (no "we", no shared history); cite only whyThisPerson as the one public fact.',
     'Reply as JSON: {"subject": string|null, "body": string, "blurb": string}. This is a draft; never claim it was sent.',
   ].filter(Boolean).join(' ');
   const user = JSON.stringify({
     sender: { first: sf, full: a.me.name },
     recipient: { first: rf },
     introduceTo: about ? { first: af, full: about.name } : null,
-    door, doorKind: door ? (a.target.kind === 'place' || a.target.kind === 'company' ? 'company' : 'event') : null,
+    door, doorKind: door ? (a.target.kind === 'niche' ? 'topic' : a.target.kind === 'place' || a.target.kind === 'company' ? 'company' : 'event') : null,
     jobTier: a.company?.tier ?? null,
     goal: askLine(r, false),
     senderAndRecipient: sentence(sf, rf, facts.meTo) || null,

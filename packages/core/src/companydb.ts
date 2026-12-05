@@ -50,7 +50,7 @@ export async function findCompany(name: string): Promise<{ id: string; name: str
   return r ? { id: r.id as string, name: r.name as string } : null;
 }
 
-const tieStrength = (why: string) => (/^Built\b/.test(why) ? 3 : /^Both at|Registered|confirm/i.test(why) ? 2 : 1);
+export const tieStrength = (why: string) => (/^Built\b/.test(why) ? 3 : /^Both at|Registered|confirm/i.test(why) ? 2 : 1);
 
 /**
  * Door for a company, same shape as a place or event door. Known: people who work there and whom the asker knows (teammate first).
