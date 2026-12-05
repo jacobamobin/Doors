@@ -1378,7 +1378,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         c.m.label.style.opacity = String(Math.min(1, c.m.alpha) * c.m.lk);
       } else { c.m.label.style.opacity = '0'; c.m.lr = null; }
     }
-    gta.draw(project, rig.current().distance, chrome, placed, TOP);
+    { const d = rig.current().distance; gta.draw(project, d, chrome, placed, TOP, (d * fov()) / H); }
     cityLayer.draw(project, (d) => H / (fov() * Math.max(1, d)), chrome, placed, camera.position, TOP);
     if (tagFor) {
       const p = sprites.get(tagFor);

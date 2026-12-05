@@ -151,6 +151,15 @@ function CityToggles() {
   );
 }
 
+/** The city map's data credit (OpenStreetMap's licence asks for it wherever the map shows). */
+function OsmCredit() {
+  const on = useCity((s) => s.on);
+  const view = useRooms((s) => s.view);
+  const phase = useRooms((s) => s.phase);
+  if (!on || view !== 'map' || phase !== 'ready') return null;
+  return <a className="osm-credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap contributors</a>;
+}
+
 /** Listens for a bridge saying yes on an intro page (any tab) and confirms the link. */
 function IntroListener() {
   const [msg, setMsg] = useState<string | null>(null);
@@ -198,6 +207,7 @@ export function Rooms() {
         </div>
         <Calendar />
         <CityCard />
+        <OsmCredit />
         <AgentPanel />
         <SourcesPanel />
         <ConnectionCard />
