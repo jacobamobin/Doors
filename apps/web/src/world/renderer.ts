@@ -760,19 +760,24 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
    * Frame you, the nodes, and the arcs between you (their apex included), from the home heading and
    * tilt, with the zoom clamped: the same calm view as home, just closer.
    */
-  function frameNodes(nodes: NodeRef[], rightPx: number, k: number) {
+  function frameNodes(nodes: NodeRef[], rightPx: number, k: number, fromMe = true) {
     if (layoutDirty) relayout(); // a fresh highlight moves faces: frame where they are going
     const me = new THREE.Vector3(0, PERSON_Y, 0);
-    const pts: THREE.Vector3[] = [me];
+    // a route between two other people is drawn link to link, not from you: frame just that chain
+    const pts: THREE.Vector3[] = fromMe ? [me] : [];
+    let prev: THREE.Vector3 | null = null;
     for (const n of nodes) {
       // a face hidden in a full room is about to step out: use where it is headed, not where it hid
       const sp = n.kind === 'person' ? sprites.get(n.id) : null;
       const p = sp ? new THREE.Vector3(sp.tx, PERSON_Y, sp.tz) : posOf(n);
       if (!p) continue;
       pts.push(p.clone().setY(n.kind === 'event' ? Math.max(LABEL_Y + 1, p.y) : PERSON_Y));
-      const span = Math.hypot(p.x, p.z);
-      // the arc from you peaks halfway, this high (see Arcs.update)
-      pts.push(new THREE.Vector3(p.x / 2, Math.min(260, 16 + span * 0.32) * 0.75, p.z / 2));
+      const o = fromMe ? me : prev;
+      prev = p;
+      if (!o) continue;
+      const span = Math.hypot(p.x - o.x, p.z - o.z);
+      // the arc peaks halfway, this high (see Arcs.update)
+      pts.push(new THREE.Vector3((p.x + o.x) / 2, Math.min(260, 16 + span * 0.32) * 0.75, (p.z + o.z) / 2));
     }
     if (pts.length < 2) return flyHome();
     fit(pts, insets(rightPx), { heading: HOME_HEADING, tilt: 0.84, k, minD: 1500, maxD: 4600 }); // never closer than a few blocks
@@ -1163,12 +1168,12 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         if (at) particles.emit(new THREE.Vector3(0, PERSON_Y + 6, 0), new THREE.Vector3(at.x, 0, at.z), clock.now, 1.1);
       }
     },
-    frame(nodes, rightPx = 0) {
-      frameNodes(nodes, rightPx, 4);
+    frame(nodes, rightPx = 0, fromMe = true) {
+      frameNodes(nodes, rightPx, 4, fromMe);
       // the answer's faces step out of their rooms as the highlight lands: frame again once they
       // have moved, unless the user has taken the camera meanwhile
       const at = performance.now();
-      clock.after(1.2, () => { if (rig.touchedAt < at && rooms().answers.length) frameNodes(nodes, rightPx, 4); });
+      clock.after(1.2, () => { if (rig.touchedAt < at && rooms().answers.length) frameNodes(nodes, rightPx, 4, fromMe); });
     },
     pick,
     screenOf(n) {
