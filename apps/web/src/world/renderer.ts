@@ -517,6 +517,18 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       for (const e of fresh) sparkFor(e.url ?? e.message);
     }
     if (s.hovered !== prev.hovered) hoverTag(s.hovered);
+    // quiet additions just after ready: if the user has not touched the camera, one gentle re-home
+    // at most every 3 s for the first 25 s, so late rooms are never left under the chrome
+    if (s.phase === 'ready' && s.revealVersion !== prev.revealVersion && s.readyAt != null && clock.now - s.readyAt < 25
+        && !s.selected && !s.highlight && !s.answers.length && s.view === 'map' && rig.touchedAt < readyWall && clock.now - lastFrameAt > 3) {
+      let n = 0;
+      for (const m of markers.values()) if (m.ta >= 0.5) n++;
+      let crowd = 0;
+      for (const p of sprites.values()) if (p.ta >= 0.5) crowd++;
+      n = n * 1000 + Math.floor(crowd / 15);
+      if (n !== framedMarkers) { framedMarkers = n; lastFrameAt = clock.now; clock.after(0.3, flyHome); }
+    }
+    if (s.phase === 'ready' && prev.phase !== 'ready') readyWall = performance.now();
     // while the world builds, keep every marker that has risen in frame
     if (s.phase === 'building' && s.revealVersion !== prev.revealVersion) {
       let n = 0;
@@ -526,6 +538,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   });
   let framedMarkers = 0;
   let lastFrameAt = -10;
+  let readyWall = Infinity;
 
   let rippleStart: number | null = null;
   function onPhase(phase: RoomsState['phase'], prev: RoomsState['phase']) {

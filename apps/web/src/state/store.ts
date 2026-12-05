@@ -83,6 +83,7 @@ let buildDone: boolean | null = null;
 /** the server said the shallow build (depth 0-1) is done; deeper work may continue behind it */
 let firmReady = false;
 let hasReady = false;
+let readySyncing = false;
 let answerId = 1;
 
 export const useRooms = create<RoomsState>((set, get) => {
@@ -147,7 +148,11 @@ export const useRooms = create<RoomsState>((set, get) => {
       status: (st) => {
         // the server's own ready beat (depth 0-1 done) wins; anything after it is a quiet addition
         if (st.ready != null) hasReady = true;
-        if (st.ready) firmReady = true;
+        // the ready beat waits for a fresh graph, so the world lands with everyone the server has
+        if (st.ready && !firmReady && !readySyncing) {
+          readySyncing = true;
+          refetch().catch(() => {}).finally(() => { firmReady = true; readySyncing = false; });
+        }
         buildDone = st.settled ?? (st.pending + st.running === 0 && st.done + st.dead > 0);
         if (st.pagesRead != null) set({ totals: { pagesRead: st.pagesRead, sourcesSearched: st.sourcesSearched ?? 0, peopleFound: st.peopleFound ?? 0, eventsFound: st.eventsFound ?? 0, linksFound: st.linksFound ?? 0 } });
       },
