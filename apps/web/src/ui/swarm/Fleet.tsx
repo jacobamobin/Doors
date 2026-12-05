@@ -11,7 +11,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
 import { Counter } from '../Panels';
 import type { Swarm } from './data';
-import { createFleetBuilder, stepShort, stepText, type Fleet, type FleetBuilder, type FleetAgent, type FleetStep, type Tool } from './fleet-data';
+import { createFleetBuilder, eventsFromLaneLines, eventsFromSwarm, fleetFromEvents, shortGoal, stepShort, stepText, type Fleet, type FleetBuilder, type FleetAgent, type FleetStep, type Tool } from './fleet-data';
 import { countUntil, mockRun, type MockRun } from './fleet-mock';
 
 const mockOn = () => typeof window !== 'undefined' && /[?&]fleet=mock\b/.test(window.location.search);
@@ -42,9 +42,16 @@ export function useFleet(swarm: Swarm | null): Fleet | null {
       const f = mock.b.snapshot({ width: mock.run.width, endsAt: mock.run.endsAt });
       return f ? (f.mock ? f : Object.assign(f, { mock: true })) : null;
     }
-    return fromStream(evs).snapshot({ width: swarm?.run?.width ?? null, endsAt: swarm?.run?.endsAt ?? null });
+    const opts = { width: swarm?.run?.width ?? null, endsAt: swarm?.run?.endsAt ?? null };
+    // core's shape: /swarm's GPU agent rows carry each lane's goal and tool calls (polled while the run goes)
+    const rows = swarm?.agents.filter((a) => a.slot != null && a.steps !== undefined) ?? [];
+    if (rows.length) return fleetFromEvents(eventsFromSwarm(rows), opts);
+    // lane fields on the stream's events, else core's stream lines ("Lane 12: search_web …")
+    const direct = fromStream(evs).snapshot(opts);
+    if (direct) return direct;
+    return fleetFromEvents(eventsFromLaneLines(evs), opts);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isMock, tick, evs, swarm?.run?.width, swarm?.run?.endsAt]);
+  }, [isMock, tick, evs, swarm?.agents, swarm?.run?.width, swarm?.run?.endsAt]);
 }
 
 export const fleetLive = (f: Fleet | null, now = Date.now()) => !!f && (f.totals.active > 0 || (f.endsAt != null && f.endsAt > now));
@@ -76,14 +83,18 @@ export function FleetMeters({ fleet, now }: { fleet: Fleet; now: number }) {
   );
 }
 
-const Tile = memo(function Tile({ a, i, on, fresh, onHover, onPick, reg }: { a: FleetAgent; v: number; i: number; on: boolean; fresh: boolean; onHover: (s: number | null) => void; onPick: (s: number) => void; reg: (s: number, el: HTMLElement | null) => void }) {
+type TileProps = { a: FleetAgent; sig: string; i: number; on: boolean; fresh: boolean; onHover: (s: number | null) => void; onPick: (s: number) => void; reg: (s: number, el: HTMLElement | null) => void };
+/** what a tile shows, so a rebuilt snapshot re-renders only the tiles that changed */
+const tileSig = (a: FleetAgent) => `${a.state}|${a.cur?.goal ?? ''}|${a.last ? `${a.last.seq}:${a.last.status}:${a.last.callId ?? ''}` : ''}|${a.steps}|${a.findings}|${a.verified}|${a.gpu}`;
+const Tile = memo(function Tile({ a, i, on, fresh, onHover, onPick, reg }: TileProps) {
   const step = a.last;
   const live = a.state !== 'idle' && a.state !== 'done' && a.state !== 'failed' && a.state !== 'recalled';
-  const line = a.state === 'idle' ? 'waiting for a lead'
-    : a.state === 'recalled' ? `recalled${a.findings ? ` · ${a.findings} finding${a.findings === 1 ? '' : 's'}` : ''}`
-    : a.state === 'done' ? `done · ${a.findings} finding${a.findings === 1 ? '' : 's'}`
+  // fewer words, not smaller ones: the icon says the tool, the line the domain or query
+  const line = a.state === 'idle' ? 'waiting'
+    : a.state === 'recalled' ? (a.findings ? `${a.findings} found` : '')
+    : a.state === 'done' ? `${a.findings} found`
     : a.state === 'failed' ? 'failed' : step ? stepShort(step) : 'starting';
-  const full = step && live ? stepText(step) : line;
+  const full = step && live ? stepText(step) : a.state === 'recalled' ? 'recalled from memory' : line;
   return (
     <li
       ref={(el) => reg(a.slot, el)}
@@ -95,79 +106,104 @@ const Tile = memo(function Tile({ a, i, on, fresh, onHover, onPick, reg }: { a: 
       tabIndex={0}
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onPick(a.slot); } }}
       aria-label={`Agent ${a.slot}: ${a.cur?.goal ?? 'idle'}, ${full}`}
-      title={`${a.cur?.goal ?? 'idle'} · ${full}`}
+      title={`Agent ${a.slot} · ${a.cur?.goal ?? 'idle'} · ${full}`}
     >
-      <i className="flt-n tnum">{a.slot}</i>
-      <span className="flt-l1"><b>{a.cur?.goal ?? '—'}</b></span>
-      <span className="flt-l2"><i>{TOOL_ICON[a.state]}</i>{a.state === 'recalled' && <em className="sw-mem">memory</em>}<span>{line}</span>{a.steps > 0 && <em className="flt-c tnum" title="tool steps">{a.steps}</em>}</span>
-      {fresh && <i className="flt-pulse" key={a.verified} />}
+      <span className="flt-l1"><b>{a.cur ? shortGoal(a.cur.goal) : `Agent ${a.slot}`}</b><i className="tnum">{a.slot}</i></span>
+      <span className="flt-l2"><i aria-hidden>{TOOL_ICON[a.state]}</i>{a.state === 'recalled' && <em className="sw-mem">memory</em>}<span>{line}</span>{a.steps > 0 && <em className="flt-c tnum" title="tool steps">{a.steps}</em>}</span>
+      {fresh && <i className="flt-pulse" key={a.verified} aria-hidden>✓</i>}
     </li>
   );
-});
+}, (p, n) => p.sig === n.sig && p.on === n.on && p.fresh === n.fresh && p.i === n.i && p.onHover === n.onHover && p.onPick === n.onPick);
 
-/** Arcs for leads handed between lanes, drawn only while one is in flight. */
-function HandoffLayer({ fleet, tiles, box }: { fleet: Fleet; tiles: React.RefObject<Map<number, HTMLElement>>; box: React.RefObject<HTMLDivElement | null> }) {
+const LIVE = new Set(['search', 'fetch', 'read', 'save', 'verify', 'think', 'other']);
+const still = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+/**
+ * One canvas over the board for everything that moves: the sweep along each working tile, the fill pulse on a
+ * tile that is saving, and the arcs for leads handed between lanes. One loop at about 30 fps instead of a CSS
+ * animation per tile (a hundred of those cost the page a third of its frame rate).
+ */
+function BoardLayer({ fleet, tiles, box }: { fleet: Fleet; tiles: React.RefObject<Map<number, HTMLElement>>; box: React.RefObject<HTMLDivElement | null> }) {
   const cv = useRef<HTMLCanvasElement>(null);
   const latest = useRef(fleet);
   latest.current = fleet;
   // the fleet's clock: the newest event time, so a replayed or mocked run animates on its own time
   const sync = useRef({ wall: performance.now(), at: fleet.lastAt });
   useEffect(() => { sync.current = { wall: performance.now(), at: fleet.lastAt }; }, [fleet.lastAt]);
-  const recent = fleet.handoffs.filter((h) => fleet.lastAt - h.at < 2600).length;
   useEffect(() => {
     const c = cv.current, b = box.current;
-    if (!c || !b || !recent) { if (c) c.getContext('2d')?.clearRect(0, 0, c.width, c.height); return; }
+    if (!c || !b || still()) return;
     const ctx = c.getContext('2d');
     if (!ctx) return;
-    let raf = 0;
-    // tiles do not move while the board keeps its size: measure each centre once per size
-    const at = new Map<number, [number, number]>();
+    let raf = 0, last = 0;
+    // tiles do not move while the board keeps its size: measure each once per size
+    const at = new Map<number, [number, number, number, number]>();
     let size = '';
     let r = b.getBoundingClientRect();
-    const centre = (slot: number) => {
+    const rect = (slot: number) => {
       let p = at.get(slot);
       if (!p) {
         const el = tiles.current?.get(slot);
         if (!el) return null;
         const e = el.getBoundingClientRect();
-        p = [e.left + e.width / 2 - r.left, e.top + e.height / 2 - r.top];
+        p = [e.left - r.left, e.top - r.top, e.width, e.height];
         at.set(slot, p);
       }
       return p;
     };
-    const draw = () => {
+    const draw = (t: number) => {
+      raf = requestAnimationFrame(draw);
+      if (t - last < 32) return;
+      last = t;
       const w = b.clientWidth, hgt = b.clientHeight;
       if (`${w}x${hgt}` !== size) { size = `${w}x${hgt}`; r = b.getBoundingClientRect(); at.clear(); }
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       if (c.width !== Math.round(r.width * dpr) || c.height !== Math.round(r.height * dpr)) { c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr); }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, r.width, r.height);
-      const now = sync.current.at + (performance.now() - sync.current.wall);
-      let any = false;
+      const wall = performance.now();
+      // working tiles: a short orange bar sweeping along the bottom edge; saving tiles: a soft orange fill that pulses
+      ctx.fillStyle = '#d4552a';
+      const saving: [number, number, number, number, number][] = [];
+      for (const a of latest.current.agents) {
+        if (!LIVE.has(a.state)) continue;
+        const q = rect(a.slot);
+        if (!q) continue;
+        const [x, y, tw, th] = q;
+        if (a.state === 'save') saving.push([x, y, tw, th, a.slot]);
+        const ph = ((wall / 1600) + a.slot * 0.037) % 1;
+        const bw = tw * 0.42;
+        const x0 = Math.max(x + 3, x + (ph * 1.42 - 0.42) * tw), x1 = Math.min(x + tw - 3, x + (ph * 1.42 - 0.42) * tw + bw);
+        if (x1 > x0) ctx.fillRect(x0, y + th - 2.5, x1 - x0, 2);
+      }
+      for (const [x, y, tw, th, slot] of saving) {
+        ctx.fillStyle = `rgba(212, 85, 42, ${0.07 + 0.07 * (1 + Math.sin(wall / 140 + slot))})`;
+        ctx.fillRect(x + 1, y + 1, tw - 2, th - 2);
+      }
+      const now = sync.current.at + (wall - sync.current.wall);
       for (const h of latest.current.handoffs) {
         const age = (now - h.at) / 2600;
         if (age < 0 || age > 1) continue;
-        const pa = centre(h.from), pb = centre(h.to);
+        const pa = rect(h.from), pb = rect(h.to);
         if (!pa || !pb) continue;
-        any = true;
-        const [ax, ay] = pa, [bx, by] = pb;
+        const ax = pa[0] + pa[2] / 2, ay = pa[1] + pa[3] / 2, bx = pb[0] + pb[2] / 2, by = pb[1] + pb[3] / 2;
         const mx = (ax + bx) / 2, my = Math.min(ay, by) - 30 - Math.abs(ax - bx) * 0.12;
         const fade = 1 - Math.max(0, age - 0.6) / 0.4;
-        ctx.strokeStyle = `rgba(255, 196, 120, ${0.45 * fade})`;
+        ctx.strokeStyle = `rgba(212, 85, 42, ${0.5 * fade})`;
         ctx.lineWidth = 1.4;
         ctx.beginPath(); ctx.moveTo(ax, ay); ctx.quadraticCurveTo(mx, my, bx, by); ctx.stroke();
         const k = Math.min(1, age / 0.6), u = 1 - k;
         const px = u * u * ax + 2 * u * k * mx + k * k * bx, py = u * u * ay + 2 * u * k * my + k * k * by;
-        ctx.fillStyle = `rgba(255, 226, 170, ${fade})`;
-        ctx.beginPath(); ctx.arc(px, py, 3.2, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = `rgba(255, 196, 120, ${0.25 * fade})`;
+        // on white: a soft orange halo, then a darker orange core so the spark reads
+        ctx.fillStyle = `rgba(212, 85, 42, ${0.18 * fade})`;
         ctx.beginPath(); ctx.arc(px, py, 8, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = `rgba(150, 52, 18, ${fade})`;
+        ctx.beginPath(); ctx.arc(px, py, 3.2, 0, Math.PI * 2); ctx.fill();
       }
-      if (any) raf = requestAnimationFrame(draw); else ctx.clearRect(0, 0, r.width, r.height);
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, [recent, box, tiles]);
+  }, [box, tiles]);
   return <canvas ref={cv} className="flt-arcs" aria-hidden />;
 }
 
@@ -279,12 +315,12 @@ export function FleetBoard({ fleet }: { fleet: Fleet }) {
             <section key={g} className="flt-bank">
               <div className="flt-bank-hd"><b>GPU {g + 1}</b><span className="tnum">{act} of {b.length} working</span>{g === 0 ? <span className="flt-key"><i className="k-search">⌕</i>search <i className="k-fetch">↓</i>fetch <i className="k-read">▤</i>read <i className="k-save">✦</i>save <i className="k-verify">✓</i>verify <i>◷</i>recalled</span> : null}<span className="flt-tel">TELUS</span></div>
               <ol className="flt-grid">
-                {b.map((a, i) => <Tile key={a.slot} a={a} v={a.v} i={i + g * 8} on={shown === a.slot} fresh={a.lastVerifiedAt != null && fleet.lastAt - a.lastVerifiedAt < 1400} onHover={setHover} onPick={pick} reg={reg} />)}
+                {b.map((a, i) => <Tile key={a.slot} a={a} sig={tileSig(a)} i={i + g * 8} on={shown === a.slot} fresh={a.lastVerifiedAt != null && fleet.lastAt - a.lastVerifiedAt < 1400} onHover={setHover} onPick={pick} reg={reg} />)}
               </ol>
             </section>
           );
         })}
-        <HandoffLayer fleet={fleet} tiles={tiles} box={box} />
+        <BoardLayer fleet={fleet} tiles={tiles} box={box} />
         {sel && <Trace a={sel} pinned={pin != null} left={((sel.slot - 1) % fleet.perGpu) % cols >= cols / 2} onClose={() => setPin(null)} />}
       </div>
       <Ticker fleet={fleet} />

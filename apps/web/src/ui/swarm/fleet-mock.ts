@@ -7,15 +7,12 @@ const DOMAINS = ['devpost.com', 'lu.ma', 'github.com', 'linkedin.com', 'x.com', 
 const SUBJECTS = ['Hack the Valley X', 'HackAI Toronto', 'Waterloo AI meetup', 'Toronto Tech Week', 'StanHQ demo night', 'Hack the North', 'GTA founders dinner', 'CUCAI', 'UofT AI club', 'MLH Fellowship'];
 const PEOPLE = ['A. Chen', 'R. Patel', 'M. Okafor', 'J. Silva', 'K. Nguyen', 'S. Haddad', 'L. Moreau', 'T. Kowalski', 'D. Osei', 'P. Ramirez', 'Y. Tanaka', 'N. Ibrahim'];
 const ROLES = ['scout', 'profile', 'relationship', 'event', 'company', 'reader', 'verifier'];
+// core's goal sentences (packages/core agents.ts goalFor)
 const GOALS = [
-  (s: string, p: string) => `Who organised ${s}`,
-  (s: string, p: string) => `Who judged ${s}`,
-  (s: string, p: string) => `Projects ${p} built`,
-  (s: string, p: string) => `Where ${p} works now`,
-  (s: string, p: string) => `Teammates of ${p}`,
-  (s: string, p: string) => `Speakers at ${s}`,
-  (s: string, p: string) => `Is ${p} going to ${s}`,
-  (s: string, p: string) => `Sponsors of ${s}`,
+  (s: string, p: string) => `Find where ${p} works or has worked and where they studied, as stated on public pages about them.`,
+  (s: string, p: string) => `Find what is public about ${p}'s work (projects, skills) and who they built things with.`,
+  (s: string, p: string) => `Find who organises, judges, speaks at, mentors and sponsors ${s} (https://lu.ma/${s.toLowerCase().replace(/\W+/g, '')}).`,
+  (s: string, p: string) => `Read https://devpost.com/software/${p.toLowerCase().replace(/\W+/g, '-')} and save the ties between named people and the jobs or schools it states for them.`,
 ];
 
 function rng(seed: number) {
@@ -56,20 +53,20 @@ export function mockRun(start: number, width = 128, perGpu = 64, seconds = 120):
       }
       const steps = 3 + Math.floor(r() * 5);
       for (let i = 0; i < steps && t < end - 1500; i++) {
-        const kind = i === 0 ? 'web_search' : i === steps - 1 ? 'save_finding' : pick(r, ['fetch_url', 'fetch_url', 'read_page', 'web_search', 'verify']);
-        const ms = Math.round(300 + r() * (kind === 'fetch_url' ? 1800 : kind === 'read_page' ? 2400 : 900));
+        const kind = i === 0 ? 'search_web' : i === steps - 1 ? 'save_finding' : pick(r, ['fetch_page', 'fetch_page', 'read_stored', 'search_web', 'list_links']);
+        const ms = Math.round(300 + r() * (kind === 'fetch_page' ? 1800 : kind === 'read_stored' ? 600 : 900));
         const host = pick(r, DOMAINS);
-        const url = `https://${host}/${(kind === 'read_page' || kind === 'fetch_url') ? (person + ' ' + subject).toLowerCase().replace(/\W+/g, '-') : ''}`;
+        const url = `https://${host}/${(kind !== 'search_web' && kind !== 'save_finding') ? (person + ' ' + subject).toLowerCase().replace(/\W+/g, '-') : ''}`;
         const callId = `c${seq + 1}`;
-        const q = kind === 'web_search' ? `${i === 0 ? subject : person} ${pick(r, ['organiser', 'judge', 'github', 'linkedin', 'devpost', 'team', 'speaker', '2026'])}` : undefined;
-        ev(t, { tool: kind, status: 'running', callId, ...(q ? { query: q } : {}), ...(kind.startsWith('fetch') || kind.startsWith('read') ? { url } : {}) });
+        const q = kind === 'search_web' ? `${i === 0 ? subject : person} ${pick(r, ['organiser', 'judge', 'github', 'linkedin', 'devpost', 'team', 'speaker', '2026'])}` : undefined;
+        ev(t, { tool: kind, status: 'running', callId, ...(q ? { query: q } : {}), ...(kind !== 'search_web' && kind !== 'save_finding' ? { url } : {}) });
         const doneAt = t + ms;
-        const verified = kind === 'verify' || (kind === 'save_finding' && r() < 0.55);
-        const finding = kind === 'save_finding' || (kind === 'verify' && r() < 0.6)
+        const verified = kind === 'save_finding' && r() < 0.7;
+        const finding = kind === 'save_finding'
           ? { claim: `${person} ${pick(r, ['organised', 'judged', 'built a project at', 'spoke at', 'mentored at'])} ${subject}`, quote: `“${person} — ${pick(r, ['organizing team', 'judge', 'winner', 'speaker', 'mentor'])}, ${subject}”`, source: `https://${host}/${subject.toLowerCase().replace(/\W+/g, '-')}`, verified, newPerson: r() < 0.3 }
           : undefined;
-        ev(doneAt, { tool: kind, status: 'done', callId, ms, tokens: { in: Math.round(600 + r() * 3400), out: Math.round(40 + r() * 400) }, ...(q ? { query: q } : {}), ...(kind.startsWith('fetch') || kind.startsWith('read') ? { url } : {}), ...(finding ? { finding } : {}) });
-        if (finding && r() < 0.5) leads.push({ at: doneAt, from: slot, goal: `${pick(r, ['Profile', 'Projects of', 'Where is'])} ${pick(r, PEOPLE)}` });
+        ev(doneAt, { tool: kind, status: 'done', callId, ms, tokens: { in: Math.round(600 + r() * 3400), out: Math.round(40 + r() * 400) }, ...(q ? { query: q } : {}), ...(kind !== 'search_web' && kind !== 'save_finding' ? { url } : {}), ...(finding ? { finding } : {}) });
+        if (finding && r() < 0.5) leads.push({ at: doneAt, from: slot, goal: pick(r, GOALS)(pick(r, SUBJECTS), pick(r, PEOPLE)) });
         t = doneAt + 80 + r() * 260;
       }
       ev(t, { tool: 'done', final: true });

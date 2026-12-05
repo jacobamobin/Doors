@@ -71,6 +71,8 @@ export const hostOf = (u: string | null): string | null => { try { return u ? ne
 export function toolOf(name: string | null): Tool {
   const n = (name ?? '').toLowerCase();
   if (!n) return 'other';
+  // core's tools (docs/swarm.md): search_web, fetch_page, read_stored, list_links, save_finding
+  if (n === 'read_stored' || n === 'list_links') return 'read';
   if (/search|query|google|lookup/.test(n)) return 'search';
   if (/verif|check|confirm/.test(n)) return 'verify';
   if (/save|record|finding|store|write|emit/.test(n)) return 'save';
@@ -117,11 +119,24 @@ export function stepShort(s: FleetStep): string {
   switch (s.tool) {
     case 'search': return s.query ? `“${s.query}”` : 'searching';
     case 'fetch': return where ?? 'fetching';
-    case 'read': return where ? `reading ${where}` : 'reading';
-    case 'save': return s.finding ? (s.finding.verified ? 'saved verified finding' : 'saved finding') : 'saving finding';
+    case 'read': return where ?? 'reading';
+    case 'save': return s.finding ? (s.finding.verified ? 'verified' : 'saved') : 'saving';
     case 'verify': return s.finding?.verified ? 'verified' : 'checking';
     default: return stepText(s);
   }
+}
+
+/** A goal in two or three words for a tile (core's goals are full sentences; the trace shows them whole). */
+export function shortGoal(goal: string | null | undefined): string {
+  const g = (goal ?? '').trim();
+  if (!g) return '—';
+  const name = (n: string) => n.trim().split(/\s+/).slice(0, 2).join(' ');
+  let m: RegExpExecArray | null;
+  if ((m = /^Find where (.+?) works/i.exec(g))) return `Jobs · ${name(m[1])}`;
+  if ((m = /^Find what is public about (.+?)'s work/i.exec(g))) return `Profile · ${name(m[1])}`;
+  if ((m = /^Find who organises.*?sponsors (.+?)(?: \(|\.|$)/i.exec(g))) return `Roles · ${name(m[1])}`;
+  if ((m = /^Read (\S+) and save the ties/i.exec(g))) return `Ties · ${hostOf(m[1]) ?? m[1].replace(/^https?:\/\//, '').split('/')[0]}`;
+  return g.replace(/[.?!]$/, '').split(/\s+/).slice(0, 3).join(' ');
 }
 
 const TERMINAL = /^(done|finish|finished|complete|stop|end)$/i;
@@ -189,6 +204,7 @@ export function createFleetBuilder(): FleetBuilder {
       // a lane note without a tool call: a status line, or the end of the task
       if (status === 'failed') { task.finished = true; task.failed = true; ag.state = 'failed'; }
       else if (recalled) ag.state = 'recalled';
+      else if (status === 'running' && (ag.state === 'idle' || ag.state === 'done')) ag.state = 'think';
       return;
     }
     const url = str(o.url);
@@ -270,4 +286,74 @@ export function fleetFromEvents(evs: readonly unknown[], opts: { width?: number 
   const b = createFleetBuilder();
   b.add(evs);
   return b.snapshot(opts);
+}
+
+/** A /swarm GPU agent row, as data.ts normalises it (only the fields the fleet reads). */
+export interface LaneRow {
+  id: string; status: string; slot?: number | null; role?: string | null; goal?: string | null; title?: string | null; label?: string;
+  url?: string | null; startedAt?: number | null; finishedAt?: number | null;
+  steps?: { tool: string; arg: string; ms: number | null; ok: boolean; note: string | null }[];
+  promptTokens?: number | null; completionTokens?: number | null;
+}
+
+const isUrl = (s: string) => /^https?:\/\//.test(s);
+
+/**
+ * Core's /swarm rows as lane events: one task per agent row (its goal), one event per tool call (core keeps the
+ * last 8), then its finish. A saved finding carries core's verdict note; quotes stay on the agent row server-side.
+ */
+export function eventsFromSwarm(rows: readonly LaneRow[]): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  const lanes = rows.filter((r) => r.slot != null).sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
+  let seq = 0;
+  for (const r of lanes) {
+    const recalled = r.status === 'cached';
+    const base = { slot: r.slot, role: r.role ?? null, goal: r.goal ?? r.title ?? r.label ?? 'Working', ...(recalled ? { recalled: true } : {}) };
+    const t0 = r.startedAt ?? 0;
+    let t = t0;
+    const steps = r.steps ?? [];
+    if (!steps.length) out.push({ ...base, seq: ++seq, at: t0, status: r.status === 'failed' ? 'failed' : 'running' });
+    steps.forEach((st, i) => {
+      const at = t;
+      t += st.ms ?? 0;
+      const save = st.tool === 'save_finding';
+      const last = i === steps.length - 1;
+      out.push({
+        ...base, seq: ++seq, at, tool: st.tool, status: 'done', ms: st.ms, callId: `${r.id}:${i}`,
+        ...(save ? {} : isUrl(st.arg) ? { url: st.arg } : st.arg ? { query: st.arg } : {}),
+        ...(save ? { finding: { claim: st.note?.replace(/^Saved[:.]?\s*/i, '') || (st.ok ? 'Saved a finding' : 'Finding rejected'), quote: null, source: r.url ?? null, verified: st.ok && /^saved/i.test(st.note ?? 'saved') } } : {}),
+        ...(last ? { tokens: { in: r.promptTokens ?? 0, out: r.completionTokens ?? 0 } } : {}),
+      });
+    });
+    if (r.status === 'done' || r.status === 'cached' || r.status === 'failed') out.push({ ...base, seq: ++seq, at: r.finishedAt ?? t, final: true, status: r.status === 'failed' ? 'failed' : 'done' });
+  }
+  return out;
+}
+
+const LANE_LINE = /^Lane (\d+): (\S+)\s*(.*)$/;
+const LANE_DONE = /\(lane (\d+)\):/i;
+
+/** Core's stream lines ("Lane 12: search_web …", "Profile agent (lane 12): …") as lane events, for when /swarm is not there. */
+export function eventsFromLaneLines(evs: readonly { seq: number; at: string; agent: string; status: string; message: string; url: string | null }[]): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (const e of evs) {
+    const role = e.agent?.startsWith('agent_') ? e.agent.slice(6) : null;
+    if (!role) continue;
+    const goal = `${role[0].toUpperCase()}${role.slice(1)} agent`;
+    const m = LANE_LINE.exec(e.message ?? '');
+    if (m) {
+      let arg = m[3];
+      const note = arg.includes(' · ') ? arg.slice(arg.indexOf(' · ') + 3) : null;
+      if (note != null) arg = arg.slice(0, arg.indexOf(' · '));
+      const ok = !/ \(no\)$/.test(arg);
+      arg = arg.replace(/ \(no\)$/, '');
+      const save = m[2] === 'save_finding';
+      out.push({ seq: e.seq, at: e.at, slot: Number(m[1]), role, goal, tool: m[2], status: 'done', ...(save ? {} : isUrl(arg) ? { url: arg } : arg ? { query: arg } : {}),
+        ...(save ? { finding: { claim: note?.replace(/^Saved[:.]?\s*/i, '') || (ok ? 'Saved a finding' : 'Finding rejected'), source: e.url, verified: ok && /^saved/i.test(note ?? 'saved') } } : {}) });
+      continue;
+    }
+    const d = LANE_DONE.exec(e.message ?? '');
+    if (d) out.push({ seq: e.seq, at: e.at, slot: Number(d[1]), role, goal, final: true, status: e.status === 'failed' ? 'failed' : 'done' });
+  }
+  return out;
 }

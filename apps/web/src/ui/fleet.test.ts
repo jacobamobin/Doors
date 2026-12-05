@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fleetFromEvents, stepText } from './swarm/fleet-data';
+import { eventsFromLaneLines, eventsFromSwarm, fleetFromEvents, shortGoal, stepText } from './swarm/fleet-data';
 import { eventsUntil, mockRun } from './swarm/fleet-mock';
 
 const at = (s: number) => new Date(1_800_000_000_000 + s * 1000).toISOString();
@@ -55,4 +55,47 @@ test('fleet: the mock run fills 128 lanes over two GPUs', () => {
   assert.equal(f.gpus, 2);
   assert.ok(f.totals.active > 60);
   assert.ok(f.totals.searches > 0 && f.totals.findings > 0);
+});
+
+test('fleet: core /swarm GPU rows become lanes with their tool calls', () => {
+  const t0 = 1_800_000_000_000;
+  const rows = [
+    { id: 'a', status: 'running', slot: 5, role: 'profile', goal: "Find what is public about Ada Chen's work (projects, skills) and who they built things with.", startedAt: t0,
+      steps: [{ tool: 'search_web', arg: 'Ada Chen devpost', ms: 800, ok: true, note: null }, { tool: 'fetch_page', arg: 'https://devpost.com/ada', ms: 1200, ok: true, note: null },
+        { tool: 'save_finding', arg: 'tie', ms: 300, ok: true, note: 'Saved: tie Ada Chen and Bo Li' }], promptTokens: 900, completionTokens: 60 },
+    { id: 'b', status: 'cached', slot: 2, role: 'event', goal: 'Find who organises, judges, speaks at, mentors and sponsors Hack X (https://lu.ma/x).', startedAt: t0, finishedAt: t0 + 10,
+      steps: [{ tool: 'read_stored', arg: 'https://lu.ma/x', ms: 20, ok: true, note: null }] },
+    { id: 'c', status: 'done', slot: null, steps: [] },
+  ];
+  const f = fleetFromEvents(eventsFromSwarm(rows))!;
+  assert.equal(f.width, 5);
+  const a = f.agents[4];
+  assert.equal(a.steps, 3);
+  assert.equal(a.state, 'save');
+  assert.equal(a.verified, 1);
+  assert.equal(a.cur!.steps[1].host, 'devpost.com');
+  assert.equal(a.cur!.steps[0].query, 'Ada Chen devpost');
+  assert.equal(f.totals.tokensIn, 900);
+  assert.equal(f.agents[1].state, 'recalled');
+  assert.equal(f.agents[1].cur!.steps[0].ms, null);
+  assert.equal(f.agents[1].cur!.steps[0].tool, 'read');
+  assert.equal(shortGoal(a.cur!.goal), 'Profile · Ada Chen');
+  assert.equal(shortGoal(f.agents[1].cur!.goal), 'Roles · Hack X');
+});
+
+test('fleet: core stream lines are a fallback', () => {
+  const at = new Date(1_800_000_000_000).toISOString();
+  const evs = [
+    { seq: 1, at, agent: 'agent_company', status: 'running', message: 'Lane 7: search_web Bo Li linkedin', url: null },
+    { seq: 2, at, agent: 'agent_company', status: 'running', message: 'Lane 7: fetch_page https://x.com/bo (no) · blocked', url: 'https://x.com/bo' },
+    { seq: 3, at, agent: 'agent_company', status: 'running', message: 'Lane 7: save_finding role · Saved: role Bo Li at Acme', url: null },
+    { seq: 4, at, agent: 'agent_company', status: 'done', message: 'Company agent (lane 7): 3 tool calls, 1 pages, 1 findings saved', url: null },
+    { seq: 5, at, agent: 'devpost', status: 'running', message: 'Reading', url: null },
+  ];
+  const f = fleetFromEvents(eventsFromLaneLines(evs))!;
+  assert.equal(f.width, 7);
+  assert.equal(f.agents[6].steps, 3);
+  assert.equal(f.agents[6].state, 'done');
+  assert.equal(f.agents[6].verified, 1);
+  assert.equal(f.agents[6].cur!.steps[1].url, 'https://x.com/bo');
 });
