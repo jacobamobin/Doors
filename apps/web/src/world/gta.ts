@@ -389,8 +389,8 @@ export class GtaMap {
       switch (l.kind) {
         case 'street': return !core && camDist < 2400 ? 1 : 0;
         case 'core-street': return core && camDist < (l.rank === 1 ? 3000 : l.rank === 2 ? 2000 : 1300) ? 1 : 0;
-        case 'shield': return camDist > 6000 && camDist < (l.rank === 2 ? 320000 : 140000) ? 1 : 0;
-        case 'station': return camDist < 3200 ? 1 : 0;
+        case 'shield': return camDist > 1500 && camDist < 5000 ? 1 : 0; // only close in: from higher up they are noise
+        case 'station': return camDist < 2600 ? 1 : 0;
         case 'badge': return 0; // streetcar route numbers stay off: they were the loudest red on the map
         default: return camDist > 2500 && camDist < (l.rank === 1 ? Infinity : l.rank === 2 ? 320000 : 140000) ? 1 : 0;
       }
@@ -408,7 +408,7 @@ export class GtaMap {
     };
     if (this.sorted !== this.labels.length) { this.labels.sort((a, b) => order(a) - order(b)); this.sorted = this.labels.length; }
     // a station's name shows closer than its dot (interchanges a little further out)
-    const stationNames = (l: Label) => camDist < (l.rank === 1 ? 6000 : 3500);
+    const stationNames = (l: Label) => camDist < (l.rank === 1 ? 2600 : 1600);
     for (const l of this.labels) {
       let want = fade > 0.05 ? reach(l) : 0;
       if (!want && l.a < 0.01) { if (l.op !== 0) { l.el.style.opacity = '0'; l.op = 0; } l.a = 0; continue; }

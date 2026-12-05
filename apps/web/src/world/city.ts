@@ -97,6 +97,8 @@ export class CityLayer {
   press(key: string) { this.pressedKey = key; this.pressedAt = performance.now(); }
   /** the city view: chips at the edge, beads by screen gathering */
   wide = false;
+  /** the home map: the city's beads stand back (your own events are the rooms); all of them when the city panel is open */
+  onlyMine = false;
   onOpen: (e: CityEvent) => void = () => {};
   onHover: (key: string | null) => void = (k) => { this.hovered = k; };
 
@@ -222,6 +224,9 @@ export class CityLayer {
     let n = 0, b = 0;
     const ease = Math.min(1, dt * 4);
     for (const c of this.clusters) {
+      // on the home map your own events already stand as rooms (pillars with names): the city's
+      // count beads would only repeat them, so they wait for the city panel
+      c.ta = c.shown.length && !this.onlyMine ? 1 : 0;
       c.a += (c.ta - c.a) * Math.min(1, dt * 6);
       c.px += (c.spot.x - c.px) * ease; c.pz += (c.spot.z - c.pz) * ease;
       if (c.a < 0.02 || (this.wide && c.out)) continue;
@@ -249,7 +254,8 @@ export class CityLayer {
       b++;
     }
     this.visible = n;
-    this.glows.count = n;
+    // no ground haze: the map stays white, the accent is for doors and ties
+    this.glows.count = 0;
     this.beads.count = this.stalks.count = b;
     for (const im of [this.glows, this.stalks, this.beads]) {
       im.instanceMatrix.needsUpdate = true;
