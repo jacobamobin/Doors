@@ -1,5 +1,6 @@
 import { computeDoor, type DoorRow, type PathStep, type SharedHistory } from './graph';
 import type { Channel } from './draft';
+import type { CityEvent } from './citydb';
 import type { Graph, NodeRef, Person } from './types';
 
 // ---------------------------------------------------------------- the answer contract (front end relies on this)
@@ -14,9 +15,12 @@ export type Block =
   | { type: 'place'; placeId: string; note: string | null }
   | { type: 'door'; door: DoorResponse } // same shape /api/door returns
   | { type: 'draft'; toId: string; aboutId: string | null; target: NodeRef | null; draft: { channel: Channel; subject: string | null; body: string; blurb: string } }
+  | { type: 'cityEvents'; title: string; events: CityEvent[] } // Toronto tech events from the city layer (not in the graph)
+  | { type: 'posts'; eventId: string; eventName: string; posts: EventPost[] }
   | { type: 'flyTo'; ref: NodeRef }
   | { type: 'confirm'; action: 'add_event' | 'research'; label: string; payload: Record<string, unknown> };
 
+export interface EventPost { url: string; embedUrl: string | null; platform: 'instagram' | 'x' | 'tiktok' | 'linkedin' | 'youtube'; author: string | null; personId: string | null; caption: string | null; postedAt: string | null; kind: 'reel' | 'post' | 'video' }
 export interface Answer { blocks: Block[]; followUps: string[] } // up to 3 follow-ups
 export interface Step { tool: string; label: string; nodes: NodeRef[] }
 

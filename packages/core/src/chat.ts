@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { buildDoorResponse, bestSource, inGraph, type Answer, type Block, type Step } from './blocks';
 import { sql } from './sql';
 import { loadGraph, projectsOf, HERE_NOW } from './db';
+import { parseCityQuestion } from './cityq';
+import { findEventsByWords, listCityEvents, listPosts } from './citydb';
 import { draftMessage, draftFacts, momentsBetween, pickChannel, type Channel, type Draft } from './draft';
 import { computeDoor, knows, pathBetween, sharedHistory } from './graph';
 import { searchWeb } from './fetch';
@@ -106,6 +108,35 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
       ? { blocks: [{ type: 'confirm', action: 'add_event', label: `Add ${text.replace(/^https?:\/\/(www\.)?/, '').slice(0, 60)} to your world?`, payload: { url: text } }], followUps: [] }
       : { blocks: [{ type: 'text', text: 'That does not look like an event link.' }], followUps: [] };
     emit('answer', answer); emit('done', {}); return;
+  }
+
+  // "What's on in Toronto this week?" / "What hackathons are coming up?": the city layer, no model.
+  const cq = parseCityQuestion(text);
+  if (cq) {
+    step({ tool: 'city_events', label: 'Looking through Toronto tech events', nodes: [] });
+    let events = await listCityEvents({ from: cq.from.toISOString(), to: cq.to.toISOString(), sessionId: a.sessionId });
+    if (cq.hackathonsOnly) events = events.filter((e) => e.tags.includes('hackathon') || e.source === 'devpost');
+    const shown = events.slice(0, 12);
+    const answer: Answer = shown.length
+      ? { blocks: [{ type: 'text', text: `${events.length} tech ${cq.hackathonsOnly ? 'hackathon' : 'event'}${events.length === 1 ? '' : 's'} in Toronto ${cq.label}${events.length > shown.length ? `, showing the first ${shown.length}` : ''}.` }, { type: 'cityEvents', title: `${cq.hackathonsOnly ? 'Hackathons' : 'Tech events'} ${cq.label}`, events: shown }], followUps: ['Who is going to HackAI Toronto?', 'What hackathons are coming up?', 'Who should I meet next?'] }
+      : { blocks: [{ type: 'text', text: `I don't have any Toronto tech ${cq.hackathonsOnly ? 'hackathons' : 'events'} listed ${cq.label}.` }], followUps: ['What hackathons are coming up?', "What's on in Toronto this week?"] };
+    emit('answer', answer); emit('done', {}); return;
+  }
+
+  // "What are people posting from HackAI?": public posts stored for the event, no model.
+  const pq = /\b(?:posting|posted|sharing|filming|reels?|videos?|posts?|instagram|tiktok)\b[^?]*?\b(?:from|at|about|of|for)\s+(.+?)\s*[?.!]*$/i.exec(text);
+  if (pq) {
+    const words = pq[1].toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !['the', 'a', 'an', 'this', 'that', 'event', 'hackathon', 'today', 'right', 'now'].includes(w));
+    const inG = words.length ? Object.values(g.events).find((e) => words.every((w) => e.name.toLowerCase().includes(w))) : undefined;
+    const ev = inG ? { id: inG.id, name: inG.name } : (await findEventsByWords(words, 1).catch(() => []))[0];
+    if (ev) {
+      step({ tool: 'event_posts', label: `Finding public posts about ${ev.name}`, nodes: inG ? [{ kind: 'event', id: ev.id }] : [] });
+      const posts = await listPosts(ev.id);
+      const answer: Answer = posts.length
+        ? { blocks: [{ type: 'text', text: `${posts.length} public post${posts.length === 1 ? '' : 's'} about ${ev.name}.` }, { type: 'posts', eventId: ev.id, eventName: ev.name, posts }], followUps: [`Who is at ${ev.name}?`, "What's on in Toronto this week?", 'Who should I meet next?'] }
+        : { blocks: [{ type: 'text', text: `I haven't found public posts about ${ev.name} yet.` }], followUps: [`Who is at ${ev.name}?`, "What's on in Toronto this week?"] };
+      emit('answer', answer); emit('done', {}); return;
+    }
   }
 
   // "How do A and B connect?": the route between those two people, in a sentence the code writes.
