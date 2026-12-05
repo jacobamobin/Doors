@@ -433,6 +433,8 @@ async function getDraft(c: Ctx, toId: string, aboutId: string | null, target: No
   const { g } = c;
   const to = g.people[toId], me = g.people[g.meId];
   if (!to || !me) throw new Error('unknown person');
+  // A person door: the recipient is the via person and the target person is who to be introduced to, with no door.
+  if (!aboutId && target?.kind === 'person' && target.id !== toId && g.people[target.id]) aboutId = target.id;
   const t = target && inGraph(g, target) ? target : aboutId && g.people[aboutId] ? ({ kind: 'person', id: aboutId } as NodeRef) : ({ kind: 'person', id: toId } as NodeRef);
   const ch = channel ?? pickChannel(to, 'in');
   const key = [toId, aboutId, t.kind, t.id, ch].join('|');
