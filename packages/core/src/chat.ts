@@ -2,7 +2,7 @@ import type OpenAI from 'openai';
 import { z } from 'zod';
 import { buildDoorResponse, bestSource, inGraph, type Answer, type Block, type Step } from './blocks';
 import { sql } from './sql';
-import { loadGraph } from './db';
+import { loadGraph, projectsOf, HERE_NOW } from './db';
 import { draftMessage, momentsBetween, pickChannel, type Channel, type Draft } from './draft';
 import { computeDoor, knows, pathBetween, sharedHistory } from './graph';
 import { searchWeb } from './fetch';
@@ -73,6 +73,7 @@ function systemPrompt(g: Graph, chips: NodeRef[]): string {
     chips.length ? `The user is asking about: ${chips.map((c) => `${c.kind} ${c.id} (${nameOf(g, c)})`).join(', ')}.` : '',
     'Rules: use tools to look things up, then finish by calling `answer`. Use only ids returned by tools or listed above. Prefer components over prose: any prose is at most two sentences. Never invent facts: every reason must come from tool results. If the graph has little to say, say so honestly in one sentence.',
     'Pick blocks: a single person or "intro me to X" -> intro (call shared_history first). "who should I team with / meet" -> people with a reason each. "who can get me to X" -> path (and door if X is a place/event/company). "who can get me in/hired at <place>" -> door. Schedule questions -> schedule. To go somewhere on the map -> flyTo. Adding an event link or open-web research -> confirm block. Message requests -> draft.',
+    'Team-up questions ("I\'m at X, who should I team with"): call people_at on the event that is on now; rank people marked here:true first, then by projects/hackathonsEntered/shared history; every reason names a concrete project, hackathon or shared event from the tool result, one line each.',
     'Always give up to 3 followUps that fit what you showed.',
   ].filter(Boolean).join('\n\n');
 }
@@ -157,8 +158,9 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
       if (!ev) return { out: { error: 'unknown event' }, label: 'Checking the event', nodes: [] };
       const rows = new Map<string, string>();
       for (const e of g.edges) if (e.dst.kind === 'event' && e.dst.id === ev.id && (e.kind === 'attended' || e.kind === 'hosted') && e.src.id !== g.meId) rows.set(e.src.id, e.kind === 'hosted' ? 'host' : 'attendee');
-      const list = [...rows].map(([id, role]) => ({ id, name: P(id)?.name, headline: P(id)?.headline, role, known: known.has(id), sharedEventsWithMe: sharedHistory(g, g.meId, id).events.length })).filter((r) => r.name)
-        .sort((x, y) => Number(y.known) - Number(x.known) || y.sharedEventsWithMe - x.sharedEventsWithMe).slice(0, 30);
+      const digest = await projectsOf([...rows.keys()]);
+      const list = [...rows].map(([id, role]) => ({ id, name: P(id)?.name, headline: P(id)?.headline, role, known: known.has(id), here: g.edges.some((x) => x.src.id === id && x.dst.id === ev.id && x.evidence === HERE_NOW), projects: digest[id]?.projects ?? [], hackathonsEntered: digest[id]?.hackathons ?? 0, sharedEventsWithMe: sharedHistory(g, g.meId, id).events.length })).filter((r) => r.name)
+        .sort((x, y) => Number(y.here) - Number(x.here) || Number(y.known) - Number(x.known) || y.sharedEventsWithMe - x.sharedEventsWithMe || y.hackathonsEntered - x.hackathonsEntered).slice(0, 30);
       return { out: { event: ev.name, startsAt: ev.startsAt, total: rows.size, people: list }, label: `Checking who is at ${ev.name}`, nodes: [{ kind: 'event', id: ev.id }, ...list.slice(0, 8).map((p) => person(p.id))] };
     }
     case 'path_between': {

@@ -1,5 +1,5 @@
 import { sql } from './sql';
-import { upsertPerson } from './db';
+import { upsertPerson, addEdge, HERE_NOW } from './db';
 import { emptyCandidate, normName, type Candidate } from './candidates';
 import { PgJobStore } from './queue.pg';
 import { enqueue, type EnqueueOutcome } from './queue';
@@ -47,7 +47,28 @@ export async function pickCandidate(sessionId: string, candidateId: string): Pro
   const jobs = store();
   if (cand.devpost) await enqueue(jobs, sessionId, { kind: 'devpost_profile', key: cand.devpost.toLowerCase(), payload: { username: cand.devpost } }, 0);
   if (cand.github) await enqueue(jobs, sessionId, { kind: 'github_profile', key: cand.github.toLowerCase(), payload: { login: cand.github } }, 0);
+  await markPresence(sessionId, person.id, s.lat, s.lng).catch(() => undefined);
   return { personId: person.id };
+}
+
+const HERE_RADIUS_M = 300;
+
+/** If the session's location is at an event that is on right now, the owner is there: add the attended edge and pull in the event page. */
+export async function markPresence(sessionId: string, personId: string, lat: number | null, lng: number | null) {
+  if (lat == null || lng == null) return [];
+  const db = sql();
+  const rows = await db`select id, name, url, kind from events
+    where merged_into is null and lat is not null and lng is not null and starts_at is not null and starts_at <= now()
+      and coalesce(ends_at, starts_at + (case when kind = 'hackathon' then interval '48 hours' else interval '4 hours' end)) >= now()
+      and 6371000 * 2 * asin(sqrt(power(sin(radians(lat - ${lat}) / 2), 2) + cos(radians(${lat})) * cos(radians(lat)) * power(sin(radians(lng - ${lng}) / 2), 2))) <= ${HERE_RADIUS_M}`;
+  for (const ev of rows) {
+    await addEdge({ src: { kind: 'person', id: personId }, dst: { kind: 'event', id: ev.id }, kind: 'attended', evidence: HERE_NOW, sourceUrl: ev.url + '#here', confidence: 0.9 });
+    await db`insert into session_items (session_id, kind, node_id) values (${sessionId}, 'event', ${ev.id}) on conflict do nothing`;
+    await db`insert into agent_events (session_id, agent, status, message, url) values (${sessionId}, 'rooms', 'done', ${`You're here now: ${ev.name} is on, so you're marked as attending`}, ${ev.url})`;
+    const spec = classifyEventUrl(ev.url);
+    if (spec) await enqueue(store(), sessionId, spec, 0);
+  }
+  return rows.map((r) => r.name as string);
 }
 
 export async function addEventUrl(sessionId: string, url: string): Promise<{ outcome: EnqueueOutcome; kind: string } | null> {

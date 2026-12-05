@@ -194,7 +194,7 @@ export async function loadGraph(sessionId: string): Promise<Graph> {
     e.dst = fix(e.dst) as Edge['dst'];
     const k = `${e.src.id}|${e.dst.id}|${e.kind}`;
     const prev = seen.get(k);
-    if (!prev || (e.confirmed && !prev.confirmed)) seen.set(k, e);
+    if (!prev || (e.confirmed && !prev.confirmed) || (e.evidence === HERE_NOW && prev.evidence !== HERE_NOW && !prev.confirmed)) seen.set(k, e);
   }
   const g: Graph = {
     meId: (s.person_id as string | null) ?? '',
@@ -204,4 +204,18 @@ export async function loadGraph(sessionId: string): Promise<Graph> {
     edges: [...seen.values()],
   };
   return visible(g);
+}
+
+/** Project titles and hackathons a person has public edges for (Devpost "Submitted X to Y"), used to say why someone fits. */
+export async function projectsOf(personIds: string[]): Promise<Record<string, { projects: string[]; hackathons: number }>> {
+  if (!personIds.length) return {};
+  const rows = await sql()`select src_id, evidence from edges where kind = 'attended' and src_id = any(${personIds}::uuid[]) and evidence like 'Submitted "%'`;
+  const out: Record<string, { projects: string[]; hackathons: number }> = {};
+  for (const r of rows) {
+    const o = (out[r.src_id] ??= { projects: [], hackathons: 0 });
+    o.hackathons++;
+    const m = /^Submitted "(.+)" to /.exec(r.evidence as string);
+    if (m && !o.projects.includes(m[1]) && o.projects.length < 6) o.projects.push(m[1]);
+  }
+  return out;
 }

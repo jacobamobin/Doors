@@ -43,5 +43,5 @@ export const inGraph = (g: Graph, r: NodeRef | null | undefined): boolean =>
 export function bestSource(g: Graph, personId: string): string | null {
   const es = g.edges.filter((e) => (e.src.id === personId || e.dst.id === personId) && /^https?:/.test(e.sourceUrl));
   es.sort((a, b) => Number(b.confirmed) - Number(a.confirmed) || b.confidence - a.confidence);
-  return es[0]?.sourceUrl ?? null;
+  return es[0]?.sourceUrl.replace(/#here$/, '') ?? null;
 }
