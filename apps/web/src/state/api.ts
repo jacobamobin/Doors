@@ -39,12 +39,18 @@ export interface BuildStatus extends Partial<BuildTotals> {
   running: number;
   done: number;
   dead: number;
+  /** the session's depth 0-1 jobs are done (plus a short quiet): the ready beat */
+  ready?: boolean;
+  /** everything drained */
+  settled?: boolean;
 }
 export interface StreamHandlers {
   agent(e: AgentEvent): void;
   item(i: ItemMsg): void;
   /** the build queue for this session; done when pending + running is 0 */
   status?(s: BuildStatus): void;
+  /** the candidate search finished (sent once, while the session is choosing) */
+  candidates?(c: { status: 'ready' | 'pending'; candidates: Candidate[] }): void;
 }
 
 export interface RoomsApi {
@@ -98,6 +104,7 @@ const live: RoomsApi = {
         retry = 500;
         h.item(i);
       });
+      es.addEventListener('candidates', (m) => h.candidates?.(JSON.parse((m as MessageEvent).data)));
       es.addEventListener('status', (m) => h.status?.(JSON.parse((m as MessageEvent).data) as BuildStatus));
       es.onerror = () => {
         es?.close();
