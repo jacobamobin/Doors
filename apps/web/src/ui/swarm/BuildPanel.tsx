@@ -38,9 +38,9 @@ export function BuildPanel({ swarm, onSkip, leaving = false, title = 'Building y
   const chips = useMemo(() => {
     const total = run?.toolCalls?.total ?? null;
     const c: { k: string; v: number; label: string; d: string; small?: string }[] = [];
-    if (run?.modelCalls != null) c.push({ k: 'calls', v: run.modelCalls, label: 'model calls', d: 'M10 2 4 10h5l-1 6 6-8H9z', small: run.callsPerSecond ? `${fmtRate(run.callsPerSecond)}/s` : undefined });
-    if (total != null) c.push({ k: 'tools', v: total, label: 'tool calls', d: 'M11.5 3.5a3 3 0 0 0-4 4L3 12l2.9 2.9 4.5-4.5a3 3 0 0 0 4-4l-2 2-2-.8-.8-2z' });
-    if (run?.pagesRead != null) c.push({ k: 'pages', v: run.pagesRead, label: 'pages read', d: 'M5 2.5h5.5L13 5v10.5H5zM10.5 2.5V5H13' });
+    if (run?.modelCalls != null) c.push({ k: 'calls', v: run.modelCalls, label: 'calls', d: 'M10 2 4 10h5l-1 6 6-8H9z', small: run.callsPerSecond ? `${fmtRate(run.callsPerSecond)}/s` : undefined });
+    if (total != null) c.push({ k: 'tools', v: total, label: 'tools', d: 'M11.5 3.5a3 3 0 0 0-4 4L3 12l2.9 2.9 4.5-4.5a3 3 0 0 0 4-4l-2 2-2-.8-.8-2z' });
+    if (run?.pagesRead != null) c.push({ k: 'pages', v: run.pagesRead, label: 'pages', d: 'M5 2.5h5.5L13 5v10.5H5zM10.5 2.5V5H13' });
     if (run?.findings != null) c.push({ k: 'found', v: run.findings, label: 'findings', d: 'M8 13A5 5 0 1 0 8 3a5 5 0 0 0 0 10zM11.6 11.6 15 15' });
     if (!c.length && swarm) {
       const t = swarm.totals;
@@ -110,7 +110,7 @@ export function BuildPanel({ swarm, onSkip, leaving = false, title = 'Building y
       // a profile core says is not yours keeps none of the site's pages (they are other people's)
       const s = absent && swarm?.profiles?.length ? null : bySite.get(p.site);
       bySite.delete(p.site);
-      out.push({ site: p.site, host: p.host, n: s?.n ?? null, word: PROFILE_WORDS[p.state], dim: !s?.n && TONE[p.state] !== 'ok' && TONE[p.state] !== 'mem' && TONE[p.state] !== 'live', live: !!s?.live || p.state === 'reading' });
+      out.push({ site: p.site, host: p.host, n: s?.n ?? null, word: p.state === 'none' ? null : PROFILE_WORDS[p.state], dim: !s?.n && TONE[p.state] !== 'ok' && TONE[p.state] !== 'mem' && TONE[p.state] !== 'live', live: !!s?.live || p.state === 'reading' });
     }
     for (const s of bySite.values()) if (s.n > 0) out.push({ site: s.name, host: s.host, n: s.n, word: null, dim: false, live: s.live });
     return out.slice(0, 10);
@@ -126,10 +126,10 @@ export function BuildPanel({ swarm, onSkip, leaving = false, title = 'Building y
       {chips.length > 0 && (
         <ul className="cp-chipstats bp-chips" style={st()} aria-label="This run so far">
           {chips.map((c) => <li key={c.k}><Ico d={c.d} /><b className="tnum"><Counter value={c.v} /></b><span>{c.label}{c.small ? ` · ${c.small}` : ''}</span></li>)}
-          {slots && <li><Ico d="M3 4h12v4H3zM3 10h12v4H3zM6 6h.01M6 12h.01" /><b className="tnum">{slots.on}</b><span>of {slots.of} GPU slots</span></li>}
+          {slots && <li><Ico d="M3 4h12v4H3zM3 10h12v4H3zM6 6h.01M6 12h.01" /><b className="tnum">{slots.on}</b><span>/{slots.of} slots</span></li>}
         </ul>
       )}
-      <p className="bp-now" style={st()} role="status">{line ? <><i className="dot live" />{line}</> : <span className="bp-quiet">{run?.inUse ? `${run.inUse} agents reading` : 'Waiting for the next page'}</span>}</p>
+      <p className="bp-now" style={st()} role="status">{line ? <><i className="dot live" />{line}</> : <span className="bp-quiet">{run?.inUse ? `${run.inUse} agents reading` : 'Waiting for pages'}</span>}</p>
 
       <TileRow label="Your profiles and the sites read" style={st()}>
         {tiles.map((t, k) => <LogoTile key={t.site} site={t.site} host={t.host} n={t.n} word={t.word} dim={t.dim} live={t.live} i={k} />)}

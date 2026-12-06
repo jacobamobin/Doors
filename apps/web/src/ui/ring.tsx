@@ -8,6 +8,15 @@ import type { ReactNode } from 'react';
 import { SiteLogo } from './SiteLogo';
 import { Avatar } from './Avatar';
 
+const TLD = /^(com|org|net|io|co|ca|ai|dev|app|xyz|me|so|gg|tech|info|us|uk|edu|gov|example|ma)$/i;
+/** a site's short name for a tile label: "stan-hq.example.com" -> "Stan HQ", "distillery-district.ca" -> "Distillery District"; names that are not domains pass through */
+export function siteName(site: string): string {
+  if (!/^[\w-]+(\.[\w-]+)+$/.test(site)) return site;
+  const labels = site.toLowerCase().replace(/^www\./, '').split('.').filter((l) => !TLD.test(l));
+  const core = labels[labels.length - 1] ?? site.split('.')[0];
+  return core.split(/[-_]+/).filter(Boolean).map((w) => (w.length <= 2 ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1))).join(' ');
+}
+
 export function LogoTile({ site, host, n, word, dim = false, live = false, href, title, i = 0 }: {
   site: string; host?: string | null; n?: number | null; word?: string | null; dim?: boolean; live?: boolean; href?: string | null; title?: string; i?: number;
 }) {
@@ -17,7 +26,7 @@ export function LogoTile({ site, host, n, word, dim = false, live = false, href,
         <SiteLogo site={site} host={host} size={20} className="rt-ic" />
         {n != null && n > 0 && <b className="rt-n tnum">{n.toLocaleString('en-CA')}</b>}
       </span>
-      <span className="rt-nm">{site}</span>
+      <span className="rt-nm">{siteName(site)}</span>
       {!(n != null && n > 0) && word && <span className="rt-w">{word}</span>}
     </>
   );
