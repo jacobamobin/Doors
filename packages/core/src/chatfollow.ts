@@ -499,12 +499,16 @@ async function myEvents(g: Graph, sessionId: string, step: (s: Step) => void, ca
   const others = rows.length - mine.length;
   const fmt = (r: (typeof rows)[number]) => `${r.name} (${r.group === 'now' ? 'on now' : torontoRange(r.startsAt, r.endsAt)})`;
   const calNote = calendar ? 'Calendar sync is coming soon, so I can\'t read or write your calendar yet. ' : '';
-  const lead = mine.length
-    ? `${calNote}${going.length ? `You're going to ${list(going.map(fmt))}` : `Nothing in your world has you on the guest list yet`}${mine.length > going.length ? `; also in your world: ${list(mine.filter((r) => !going.includes(r)).map(fmt))}` : ''}.`
+  // short: the events you are going to by name; the rest of your world and the agenda's suggestions as counts (the card lists them)
+  const rest = mine.filter((r) => !going.includes(r));
+  const lead = going.length
+    ? `${calNote}You're going to ${list(going.slice(0, 3).map(fmt))}${going.length > 3 ? ` and ${going.length - 3} more` : ''}.${rest.length ? ` ${plural(rest.length, 'other event')} in your world ${rest.length === 1 ? 'is' : 'are'} on or coming up.` : ''}`
+    : mine.length
+    ? `${calNote}You're not on the guest list for anything yet. ${plural(mine.length, 'event')} in your world ${mine.length === 1 ? 'is' : 'are'} on or coming up, starting with ${fmt(mine[0])}.`
     : `${calNote}You have no upcoming events in your world yet.`;
   const blocks: Block[] = [{ type: 'text', text: lead + (others > 0 ? ` Your agenda also suggests ${plural(others, 'Toronto event')}.` : '') }];
   const ids = mine.map((r) => r.ref?.id).filter((x): x is string => !!x && x in g.events);
-  if (ids.length) blocks.push({ type: 'schedule', title: 'Your events', items: ids.map((eventId) => ({ eventId, peopleIds: [] })) });
+  if (ids.length) blocks.push({ type: 'schedule', title: going.length ? 'Your events' : 'In your world', items: ids.map((eventId) => ({ eventId, peopleIds: [] })) });
   return { blocks, followUps: ids.length ? [`Who is at ${g.events[ids[0]].name}?`, "What's on in Toronto this week?"] : ["What's on in Toronto this week?"] };
 }
 
