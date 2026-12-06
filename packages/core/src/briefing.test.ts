@@ -155,3 +155,17 @@ describe('briefing on a fresh session', () => {
     expect(c.stats).toBe('135 agents read 3 sources and found 270 people and 135 events.');
   });
 });
+
+describe('event-based doors for a viewer with none of their own', () => {
+  test('offers the event on now, a host and the next hackathon, all labelled event-based', async () => {
+    const { eventDoors, briefingOf } = await import('./briefing');
+    const now = Date.parse('2026-12-05T20:00:00Z');
+    const ev = { id: 'ev', name: 'HackAI Toronto @ StanHQ', startsAt: '2026-12-04T23:00:00Z', endsAt: '2026-12-06T22:00:00Z', kind: 'hackathon', place: 'Stan', people: 120, hosts: [{ id: 'h1', name: 'Jay Chopra' }] };
+    const city = [{ id: 'c1', name: 'Hack the Ridge 2026', startsAt: '2026-12-12T14:00:00Z', endsAt: null, hackathon: true, hosts: [{ name: 'Ridge CS', url: null }] }] as never;
+    const doors = eventDoors(ev, city, now, new Set());
+    expect(doors.map((d) => d.slot)).toEqual(['now', 'intro', 'upcoming']);
+    expect(doors.every((d) => d.tier === 'outside' && /Event-based/.test(d.why))).toBe(true);
+    expect(briefingOf(doors).lead).toMatch(/not found people you know yet/);
+    expect(eventDoors({ ...ev, endsAt: '2026-12-05T00:00:00Z' }, [], now, new Set())).toEqual([]);
+  });
+});

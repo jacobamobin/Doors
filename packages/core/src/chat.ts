@@ -526,8 +526,13 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
     case 'upcoming_events': {
       const now = Date.now();
       const evs = Object.values(g.events).filter((e) => Date.parse(e.endsAt ?? e.startsAt ?? '') >= now - 12 * 3600_000).sort((x, y) => (x.startsAt ?? '').localeCompare(y.startsAt ?? ''));
-      const out = evs.map((e) => ({ id: e.id, name: e.name, startsAt: e.startsAt, startsLocal: torontoDateTime(e.startsAt, e.endsAt), place: g.places[e.placeId ?? '']?.name ?? null, people: peopleAt(g, e.id, known).slice(0, 8).map((id) => ({ id, name: P(id)?.name })) }));
-      return { out, label: 'Checking your upcoming events', nodes: evs.map((e) => ({ kind: 'event' as const, id: e.id })) };
+      const out: Record<string, unknown>[] = evs.map((e) => ({ id: e.id, name: e.name, startsAt: e.startsAt, startsLocal: torontoDateTime(e.startsAt, e.endsAt), place: g.places[e.placeId ?? '']?.name ?? null, inYourWorld: true, people: peopleAt(g, e.id, known).slice(0, 8).map((id) => ({ id, name: P(id)?.name })) }));
+      // The same city source the agenda reads (next 60 days), so the answer and the agenda above it never disagree.
+      const seen = new Set(evs.map((e) => e.id));
+      const city = (await listCityEvents({ from: new Date(now).toISOString(), to: new Date(now + 60 * 86400_000).toISOString(), sessionId: c.sessionId }).catch(() => []))
+        .filter((e) => !seen.has(e.id) && !!e.startsAt).slice(0, 15);
+      for (const e of city) out.push({ id: e.id, name: e.name, startsAt: e.startsAt, startsLocal: torontoDateTime(e.startsAt, e.endsAt), place: e.placeName ?? null, inYourWorld: false, hackathon: e.hackathon, people: [] });
+      return { out, label: 'Checking what is on now and coming up', nodes: evs.map((e) => ({ kind: 'event' as const, id: e.id })) };
     }
     case 'search_sources': {
       const q = String(a.query);
