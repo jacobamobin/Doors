@@ -1,4 +1,7 @@
 // Usage: tsx --env-file=.env scripts/event-instagram.mts [--event=<id>] [--from=2026-11-27] [--to=2026-12-07] [--records=400] [--profiles=80] [--dry]
+//          [--accounts=soon.hackathon,...]  read only these accounts' posts and reels (co-hosts or sponsors named on the event page or in its posts),
+//                                         treated like the organisers' own; without it, the organisers from event_accounts are read
+//          [--stored-tags]                 also count accounts tagged, co-authoring or @mentioned in posts already stored for the event as there
 // Public Instagram posts about one event, through Bright Data's Instagram datasets (docs.brightdata.com/scrapers/instagram.com.json):
 //   Posts gd_lk5ns7kz21pck8jpis discover_by_url (a profile or hashtag page; num_of_posts, start_date, end_date as MM-DD-YYYY),
 //   Reels gd_lyclm20il4r5helnj discover_by_url, Profiles gd_l1vikfch901nx3by4 collect_by_url.
@@ -17,11 +20,13 @@ const EVENT = arg('event', '2ea644e0-23f8-49e1-876c-5641d199fbf1');
 const FROM = arg('from', '2026-11-27'), TO = arg('to', '2026-12-07');
 const MAX_RECORDS = Number(arg('records', '400')), MAX_PROFILES = Number(arg('profiles', '80'));
 const DRY = process.argv.includes('--dry');
+const EXTRA = arg('accounts', '').split(',').map((h) => h.trim().replace(/^@/, '').toLowerCase()).filter((h) => /^[a-z0-9_.]{1,30}$/.test(h));
+const STORED_TAGS = process.argv.includes('--stored-tags');
 const db = sql();
 const log = (...a: unknown[]) => console.log(new Date().toISOString().slice(11, 19), ...a);
 const mdy = (iso: string) => { const [y, m, d] = iso.split('-'); return `${m}-${d}-${y}`; };
 const POSTS = 'gd_lk5ns7kz21pck8jpis&type=discover_new&discover_by=url', REELS = 'gd_lyclm20il4r5helnj&type=discover_new&discover_by=url';
-const stats = { requests: 0, records: 0, posts: 0, relevant: 0, thumbs: 0, attachedExisting: 0, attachedByBio: 0, created: 0, held: 0, private: 0, profileFailed: 0, hashtags: [] as string[], accounts: [] as string[] };
+const stats = { requests: 0, records: 0, posts: 0, relevant: 0, thumbs: 0, attachedExisting: 0, attachedByBio: 0, created: 0, held: 0, private: 0, notPerson: 0, profileFailed: 0, hashtags: [] as string[], accounts: [] as string[] };
 const examples: { personId: string; post: string; how: string }[] = [];
 
 async function ledger(platform: string, url: string, status: string, n = 0) {
@@ -34,9 +39,11 @@ const left = () => MAX_RECORDS - stats.records;
 // ------------------------------------------------------------------ the event and its organisers
 const evs = (await db`select id from events where id = ${EVENT} or merged_into = ${EVENT}`).map((r) => r.id as string);
 const organisers = [...new Set((await db`select lower(handle) h from event_accounts where event_id = any(${evs}::uuid[]) and platform = 'instagram' and handle is not null`).map((r) => r.h as string))];
-stats.accounts = organisers;
-log(`event ${EVENT}: ${evs.length} rows, organiser accounts ${organisers.join(', ')}`);
-const ORG = new Set(organisers);
+const sources = EXTRA.length ? EXTRA : organisers;
+stats.accounts = sources;
+log(`event ${EVENT}: ${evs.length} rows, organiser accounts ${organisers.join(', ')}; reading ${sources.join(', ')}`);
+// Hosts, co-hosts and sponsors: their posts are the event's own; they are never counted as attendees.
+const ORG = new Set([...organisers, ...EXTRA]);
 
 type Post = Record<string, unknown>;
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -44,7 +51,7 @@ const users = (v: unknown): string[] => (Array.isArray(v) ? v : []).map((x) => (
 const tagsOf = (p: Post) => [...new Set([...(Array.isArray(p.hashtags) ? p.hashtags.map((h) => String(h)) : []), ...(str(p.description ?? p.caption).match(/#[\p{L}\p{N}_]+/gu) ?? [])].map((h) => h.replace(/^#/, '').toLowerCase()))];
 const inWindow = (p: Post) => { const d = Date.parse(str(p.date_posted ?? p.timestamp)); return !Number.isNaN(d) && d >= Date.parse(FROM) && d <= Date.parse(TO) + 86_400_000; };
 // About this event specifically (a generic #hackathon or 'AI hack' post is not).
-const ABOUT = /hackai\s*(toronto|3)|hack\s?ai\b[^\n]{0,60}\b(stan|toronto)|stan'?s hackai|stan\s?hq|stanhq|@stanforcreators[^\n]{0,80}hack|@hackaitoronto|@soon\.hackathon/i;
+const ABOUT = /hackai\s*(toronto|3)|hack\s?ai\b[^\n]{0,60}\b(stan|toronto)|stan[’']?s?\s+hack\s?ai|hack\s?ai\s+(ep\b|episode|hackathon)|stan\s?hq|stanhq|@stanforcreators[^\n]{0,80}hack|@hackaitoronto|@soon\.hackathon/i;
 
 async function discover(query: string, url: string, n: number, label: string): Promise<Post[]> {
   if (left() <= 0) return [];
@@ -58,7 +65,7 @@ async function discover(query: string, url: string, n: number, label: string): P
 
 // ------------------------------------------------------------------ 1. organisers' posts and reels
 const all = new Map<string, Post & { _via: string }>();
-for (const h of organisers) {
+for (const h of sources) {
   for (const [q, label] of [[POSTS, 'instagram_posts'], [REELS, 'instagram_reels']] as const) {
     for (const p of await discover(q, `https://www.instagram.com/${h}/`, 25, label)) all.set(str(p.url), { ...p, _via: `organiser:${h}` });
   }
@@ -67,8 +74,8 @@ const relevant = (p: Post & { _via: string }) => {
   const author = str(p.user_posted).toLowerCase();
   if (!inWindow(p)) return false;
   if (author === 'hackaitoronto') return true;
-  const tagged = [...users(p.tagged_users), ...users(p.coauthor_producers)];
-  return ABOUT.test(str(p.description ?? p.caption)) || tagged.some((t) => ORG.has(t)) || tagsOf(p).some((t) => /^(hackaitoronto|hackai3|stanhq|stanhackai)$/.test(t));
+  // The caption must name the event: tagging Stan alone is not enough (Stan also sponsors runs and hosts office visits).
+  return ABOUT.test(str(p.description ?? p.caption)) || tagsOf(p).some((t) => /^(hackaitoronto|hackai3|stanhq|stanhackai)$/.test(t));
 };
 // ------------------------------------------------------------------ 2. event hashtags from those posts
 const tagCount = new Map<string, number>();
@@ -81,13 +88,13 @@ for (const t of stats.hashtags) for (const p of await discover(POSTS, `https://w
 
 const kept = [...all.values()].filter(relevant);
 // Posts already stored for the event and judged about it ('keep'), in the window: their authors were there too (no new request).
-const stored = await db`select url, lower(author_handle) h from event_posts where platform = 'instagram' and event_id = any(${evs}::uuid[]) and verdict = 'keep'
-  and author_handle is not null and posted_at between ${FROM}::date and ${TO}::date + 1`;
+const stored = (await db`select url, lower(author_handle) h, coalesce(caption_full, caption, '') c, hashtags from event_posts where platform = 'instagram' and event_id = any(${evs}::uuid[]) and verdict = 'keep'
+  and author_handle is not null and posted_at between ${FROM}::date and ${TO}::date + 1`).filter((r) => relevant({ user_posted: r.h, description: r.c, hashtags: r.hashtags, date_posted: new Date(Date.parse(FROM) + 3_600_000).toISOString(), _via: 'stored' }));
 stats.relevant = kept.length;
 log(`${all.size} posts read, ${kept.length} about the event`);
 
 // ------------------------------------------------------------------ 3. accounts at the event
-type Seen = { handle: string; post: string; how: 'authored' | 'tagged' | 'co-author' };
+type Seen = { handle: string; post: string; how: 'authored' | 'tagged' | 'co-author' | 'mentioned' };
 const present = new Map<string, Seen>();
 for (const p of kept) {
   const author = str(p.user_posted).toLowerCase(), url = str(p.url);
@@ -98,7 +105,18 @@ for (const p of kept) {
   }
 }
 for (const r of stored) if (!ORG.has(r.h as string) && !present.has(r.h as string)) present.set(r.h as string, { handle: r.h as string, post: r.url as string, how: 'authored' });
-log(`${present.size} accounts at the event`);
+// Accounts the stored HackAI posts tag, co-author with or @mention (the poster put them at the event; no new request).
+if (STORED_TAGS) {
+  const KIND = { tag: 'tagged', collab: 'co-author', mention: 'mentioned' } as const;
+  for (const r of await db`select distinct on (lower(m.handle)) lower(m.handle) h, m.kind, p.url from post_mentions m join event_posts p on p.id = m.post_id
+      where p.platform = 'instagram' and p.event_id = any(${evs}::uuid[]) and p.verdict = 'keep' and m.kind in ('tag', 'collab', 'mention')
+        and p.posted_at between ${FROM}::date and ${TO}::date + 1 and p.url = any(${stored.map((r) => r.url as string)})
+      order by lower(m.handle), case m.kind when 'collab' then 0 when 'tag' then 1 else 2 end`) {
+    const h = r.h as string;
+    if (/^[a-z0-9_.]{1,30}$/.test(h) && !ORG.has(h) && !present.has(h)) present.set(h, { handle: h, post: r.url as string, how: KIND[r.kind as keyof typeof KIND] });
+  }
+}
+log(`${present.size} accounts at the event: ${[...present.values()].map((s) => `${s.handle} (${s.how})`).join(", ")}`);
 
 /** The person a handle already belongs to (person_links or people.instagram), or null. */
 async function byHandle(h: string): Promise<string | null> {
@@ -134,6 +152,8 @@ for (const s of present.values()) {
     if (r.status !== 'ok') { if (/private/.test(r.reason)) stats.private++; else stats.profileFailed++; continue; }
     const row = r.row;
     if (row.is_private === true) { stats.private++; continue; }
+    // A brand, media or community account is not a person: nothing is created for it.
+    if (row.is_business_account === true && /media|agency|company|brand|organi[sz]ation|community|school|product|service|news|publisher|business/i.test(str(row.business_category_name ?? row.category_name))) { stats.notPerson++; continue; }
     const links = [str(row.external_url), ...((Array.isArray(row.bio_links) ? row.bio_links : []) as Record<string, unknown>[]).map((b) => str(b?.url))].filter((u) => /^https?:\/\//.test(u));
     const bio = await byBio(links);
     if (bio) { id = bio.id; how = `bio links to ${bio.link}`; stats.attachedByBio++; }
@@ -155,7 +175,7 @@ for (const s of present.values()) {
   }
   personOf.set(s.handle, id!);
   await addEdge({ src: { kind: 'person', id: id! }, dst: { kind: 'event', id: EVENT }, kind: 'attended',
-    evidence: s.how === 'authored' ? 'Posted from HackAI Toronto (Instagram)' : `${s.how === 'tagged' ? 'Tagged' : 'Co-author'} in a HackAI Toronto host post (Instagram)`, sourceUrl: s.post, confidence: 0.8 });
+    evidence: s.how === 'authored' ? 'Posted from HackAI Toronto (Instagram)' : `${s.how === 'tagged' ? 'Tagged' : s.how === 'co-author' ? 'Co-author' : 'Mentioned'} in a HackAI Toronto post (Instagram)`, sourceUrl: s.post, confidence: s.how === 'mentioned' ? 0.7 : 0.8 });
   if (examples.length < 6) examples.push({ personId: id!, post: s.post, how });
 }
 
