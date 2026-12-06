@@ -133,10 +133,30 @@ const NODE = MAP.at(-84, 51.5);
 // pages arrive from around the map
 const PAGES: [number, number][] = [[-60, 40], [10, 250], [120, -40], [330, -30], [-40, 150]];
 
+/** a phone in portrait: the fact card goes under the map instead of beside it */
+function useNarrow() {
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const m = window.matchMedia('(max-width: 640px)');
+    const on = () => setNarrow(m.matches);
+    on();
+    m.addEventListener('change', on);
+    return () => m.removeEventListener('change', on);
+  }, []);
+  return narrow;
+}
+
 function PrivateFig() {
+  const narrow = useNarrow();
   const [nx, ny] = NODE;
+  // the node in the svg's own frame (the map is drawn 10 units in)
+  const ax = nx + 10, ay = ny + 10;
+  const card = narrow ? { x: 125, y: 412 } : { x: 430, y: 205 };
+  const link = narrow
+    ? `M${ax} ${ay + 58} C ${ax} ${ay + 110}, ${card.x + 100} ${card.y - 50}, ${card.x + 100} ${card.y}`
+    : `M${ax + 24} ${ay + 6} C ${ax + 120} ${ay + 20}, ${card.x - 50} ${card.y + 45}, ${card.x} ${card.y + 45}`;
   return (
-    <svg className="hw-svg hw-priv" viewBox="0 0 640 380" role="img" aria-label="Public pages flow into an open model on Canadian GPUs; each fact carries its source">
+    <svg className="hw-svg hw-priv" viewBox={narrow ? '0 0 450 550' : '0 0 640 380'} role="img" aria-label="Public pages flow into an open model on Canadian GPUs; each fact carries its source">
       <defs>
         <radialGradient id="hw-glow">
           <stop offset="0" stopColor="var(--accent)" stopOpacity="0.45" />
@@ -161,10 +181,10 @@ function PrivateFig() {
           <rect x="-8" y="-2" width="16" height="11" rx="2.5" />
         </g>
         <text x={nx} y={ny + 46} textAnchor="middle" className="hw-cap">Open model · Canadian GPUs</text>
-        <path className="hw-link" d={`M${nx + 24} ${ny + 6} C ${nx + 120} ${ny + 20}, 380 250, 420 250`} />
       </g>
+      <path className="hw-link" d={link} />
       {/* a fact, with its source */}
-      <g className="hw-fact" transform="translate(430 205)">
+      <g className="hw-fact" transform={`translate(${card.x} ${card.y})`}>
         <rect width="200" height="122" rx="16" className="hw-card" />
         <circle cx="30" cy="32" r="12" className="hw-av" />
         <rect x="52" y="24" width="112" height="8" rx="4" className="hw-sk" />
@@ -219,10 +239,10 @@ function GpuFig() {
 /* ---------- 3. A swarm, not a chatbot ---------- */
 
 const TOOLS = [
-  { x: 66, y: 54, t: 'Search the web', s: null },
-  { x: 254, y: 54, t: 'Fetch a page', s: 'direct, then Firecrawl' },
-  { x: 66, y: 206, t: 'Read stored', s: null },
-  { x: 254, y: 206, t: 'Save a finding', s: null },
+  { x: 70, y: 54, t: 'Search the web', s: null },
+  { x: 250, y: 54, t: 'Fetch a page', s: 'direct, then Firecrawl' },
+  { x: 70, y: 206, t: 'Read stored', s: null },
+  { x: 250, y: 206, t: 'Save a finding', s: null },
 ] as const;
 
 function ToolIcon({ i }: { i: number }) {
@@ -243,10 +263,10 @@ function SwarmFig() {
           ))}
           {TOOLS.map((tl, i) => (
             <g key={tl.t} className="hw-tool" style={{ ['--d' as string]: `${i * 0.7}s` }} transform={`translate(${tl.x} ${tl.y})`}>
-              <rect x="-64" y={tl.s ? -24 : -18} width="128" height={tl.s ? 48 : 36} rx="12" />
-              <g transform={`translate(-46 ${tl.s ? -7 : 0})`} className="hw-tool-ic"><ToolIcon i={i} /></g>
-              <text x="-34" y={tl.s ? -3 : 4.5} className="hw-tool-t">{tl.t}</text>
-              {tl.s && <text x="-34" y="13" className="hw-tool-s">{tl.s}</text>}
+              <rect x="-68" y={tl.s ? -24 : -18} width="136" height={tl.s ? 48 : 36} rx="12" />
+              <g transform={`translate(-50 ${tl.s ? -7 : 0})`} className="hw-tool-ic"><ToolIcon i={i} /></g>
+              <text x="-38" y={tl.s ? -3 : 4.5} className="hw-tool-t">{tl.t}</text>
+              {tl.s && <text x="-58" y="15" className="hw-tool-s">{tl.s}</text>}
             </g>
           ))}
           <circle cx="160" cy="130" r="40" className="hw-hub-ring" />
