@@ -7,6 +7,7 @@ import { nodeName } from '@/state/graph';
 import { Avatar } from '@/ui/Avatar';
 import { CHANNELS, draftLocal, openUrl, pickChannel, type Channel, type Draft } from './draft';
 import { introUrl } from './intro';
+import { LINKEDIN } from '@/ui/brandIcons';
 import { fetchDraft, isFixture, watchDraft } from '@/state/api';
 
 /** The whole type-in, from the moment a draft is shown (waiting for the server's text included), in ms. */
@@ -41,7 +42,7 @@ function useTyped(text: string, deadline: number, cap: number) {
   return { shown: text.slice(0, n), typing: n < text.length };
 }
 
-function Screen({ d, to, pending, deadline, live }: { d: Draft; to: Person; pending?: boolean; deadline: number; live?: boolean }) {
+function Screen({ d, to, me, pending, deadline, live }: { d: Draft; to: Person; me?: Person | null; pending?: boolean; deadline: number; live?: boolean }) {
   // streamed text is already arriving at reading speed: show it as it comes, no type-in
   const typed = useTyped(pending ? '' : d.body, live ? 0 : deadline, REVEAL_CAP_MS[d.channel] ?? REVEAL_CAP_DEFAULT_MS);
   // the full text is laid out invisibly underneath, so the bubble has its final size from the first
@@ -64,6 +65,24 @@ function Screen({ d, to, pending, deadline, live }: { d: Draft; to: Person; pend
         <div className="fld"><label>To</label>{to.email ?? `${to.name}`}</div>
         <div className="fld"><label>Subject</label>{pending ? <span className="skel" style={{ display: 'inline-block', width: 140, height: 10 }} /> : d.subject}</div>
         <div className="body">{shown}</div>
+      </div>
+    );
+  if (d.channel === 'linkedin')
+    return (
+      <div className="scr s-li">
+        <div className="top">
+          <svg className="li-mark" width="16" height="16" viewBox="0 0 24 24" aria-hidden><path d={LINKEDIN.path} fill={`#${LINKEDIN.hex}`} /></svg>
+          <span>Messaging</span>
+        </div>
+        <div className="li-to">
+          <Avatar name={to.name} photoUrl={to.photoUrl} size={40} />
+          <div><b>{to.name}</b>{(to.role ?? to.headline) && <span>{to.role ?? to.headline}</span>}</div>
+        </div>
+        <div className="li-th">
+          {me && <Avatar name={me.name} photoUrl={me.photoUrl} size={30} />}
+          <div className="li-msg"><div className="li-who"><b>{me?.name ?? 'You'}</b><span>now</span></div><div className="li-tx">{shown}</div></div>
+        </div>
+        <div className="li-inp"><span>Write a message…</span><span className="li-send">Send</span></div>
       </div>
     );
   if (d.channel === 'instagram')
@@ -142,7 +161,7 @@ export function MessagePreview({ toId, aboutId, target, mode, initial, person, a
           ))}
         </div>
       </div>
-      <Screen d={d} to={to} pending={pending} deadline={deadline} live={live} key={d.channel + (pending ? '…' : live ? 'live' : d.body)} />
+      <Screen d={d} to={to} me={g.people[g.meId] ?? null} pending={pending} deadline={deadline} live={live} key={d.channel + (pending ? '…' : live ? 'live' : d.body)} />
       <div className={`acts ${pending || streaming ? 'wait' : ''}`}>
         <button className="btn sm" onClick={() => copy(d.subject ? `${d.subject}\n\n${d.body}` : d.body, 'msg')}>{copied === 'msg' ? 'Copied' : 'Copy'}</button>
         <a className="btn sm" href={openUrl(d, to)} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }}>Open in {CHANNELS.find((c) => c.id === d.channel)!.label}</a>
