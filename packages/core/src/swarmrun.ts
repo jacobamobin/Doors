@@ -4,7 +4,8 @@ import { gpu, GpuDown, gpuConfigured, gpuLabel, gpuModel, gpuStats, type Lane } 
 import { Frontier, taskKey, type Task } from './frontier';
 import { SpendGuard, LIVE_CAPS } from './toolagent';
 import type { Page } from './fetch';
-import { flushAgentWrites, pageTasks, personTasks, runTask, answerOverPages, type SwarmFinding } from './agents';
+import { SOURCE_CAPS } from './personsources';
+import { flushAgentWrites, pageTasks, personTasks, sourcesTask, runTask, answerOverPages, type SwarmFinding } from './agents';
 import type { StoredPage } from './agentroles';
 
 /** Seconds a live run keeps going and how many lanes it may use (docs/swarm.md). */
@@ -17,7 +18,9 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function doneKeys(tasks: Task[]): Promise<Set<string>> {
   if (!tasks.length) return new Set();
   const keys = [...new Set(tasks.map((t) => `agent_${t.role}:${t.target}`))];
-  const rows = await sql()`select dedupe_key from jobs where status = 'done' and dedupe_key = any(${keys}::text[])`;
+  // Personal sources are read again after 14 days (profiles change); everything else once.
+  const rows = await sql()`select dedupe_key from jobs where status = 'done' and dedupe_key = any(${keys}::text[])
+    and (dedupe_key not like 'agent\\_sources:%' or finished_at > now() - interval '14 days')`;
   return new Set(rows.map((r) => (r.dedupe_key as string).replace(/^agent_([a-z]+):/, '$1|')));
 }
 async function pushAll(f: Frontier, tasks: Task[]): Promise<number> {
@@ -33,22 +36,25 @@ async function around(personIds: string[], hop: number, seen: Set<string>): Prom
   if (!personIds.length) return { tasks: [], people: [] };
   const db = sql();
   const tasks: Task[] = [];
-  const pages = await db`select distinct source_url from edges where (src_id = any(${personIds}::uuid[]) or dst_id = any(${personIds}::uuid[])) and not hidden and source_url like 'http%' limit 400`;
-  for (const r of pages) tasks.push(...pageTasks((r.source_url as string).replace(/#.*$/, ''), hop));
-  const mates = await db`select other, count(*)::int ties from (
+  // The four reads run side by side.
+  const [pages, mates, co, evs] = await Promise.all([db`select distinct source_url from edges where (src_id = any(${personIds}::uuid[]) or dst_id = any(${personIds}::uuid[])) and not hidden and source_url like 'http%' limit 400`,
+  db`select other, count(*)::int ties from (
       select dst_id as other from edges where kind = 'teammate' and not hidden and src_id = any(${personIds}::uuid[])
       union all select src_id from edges where kind = 'teammate' and not hidden and dst_id = any(${personIds}::uuid[])) x
-    join people p on p.id = x.other where not p.hidden group by other order by ties desc limit 300`;
-  const people: string[] = mates.map((m) => m.other as string).filter((id) => !seen.has(id));
-  for (const m of mates) if (!seen.has(m.other as string)) tasks.push(...personTasks(m.other as string, hop + 1, m.ties as number));
-  // Then the people they shared events with (most shared events first): the session's wider world.
-  const co = await db`select x.src_id as other, count(distinct x.dst_id)::int as shared from edges me join edges x on x.dst_id = me.dst_id and x.dst_kind = 'event'
+    join people p on p.id = x.other where not p.hidden group by other order by ties desc limit 300`,
+  db`select x.src_id as other, count(distinct x.dst_id)::int as shared from edges me join edges x on x.dst_id = me.dst_id and x.dst_kind = 'event'
       join people p on p.id = x.src_id
     where me.src_id = any(${personIds}::uuid[]) and me.dst_kind = 'event' and not me.hidden and not x.hidden and not p.hidden
       and x.src_id <> all(${personIds}::uuid[]) and x.evidence <> all(${["You added this event", "You're here now"]}::text[])
-    group by 1 order by 2 desc limit 400`;
-  for (const c of co) if (!seen.has(c.other as string) && !people.includes(c.other as string)) { people.push(c.other as string); tasks.push(...personTasks(c.other as string, hop + 1, 0)); }
-  const evs = await db`select distinct ev.url from edges e join events ev on ev.id = e.dst_id where e.src_id = any(${personIds}::uuid[]) and e.dst_kind = 'event' and not e.hidden and ev.merged_into is null and ev.url like 'http%' limit 60`;
+    group by 1 order by 2 desc limit 400`,
+  db`select distinct ev.url from edges e join events ev on ev.id = e.dst_id where e.src_id = any(${personIds}::uuid[]) and e.dst_kind = 'event' and not e.hidden and ev.merged_into is null and ev.url like 'http%' limit 60`]);
+
+  for (const r of pages) tasks.push(...pageTasks((r.source_url as string).replace(/#.*$/, ''), hop));
+  const people: string[] = mates.map((m) => m.other as string).filter((id) => !seen.has(id));
+  // The people they built with (the people the viewer knows, one hop out): their profiles and their own public sources.
+  for (const m of mates) if (!seen.has(m.other as string)) tasks.push(...personTasks(m.other as string, hop + 1, m.ties as number), sourcesTask(m.other as string, hop + 1, m.ties as number));
+  // Then the people they shared events with (most shared events first): the session's wider world.
+  for (const c of co) if (!seen.has(c.other as string) && !people.includes(c.other as string)) { people.push(c.other as string); tasks.push(...personTasks(c.other as string, hop + 1, 0), sourcesTask(c.other as string, hop + 1, 0)); }
   for (const e of evs) tasks.push(...pageTasks(e.url as string, hop + 1));
   return { tasks, people };
 }
@@ -67,12 +73,17 @@ export interface RunWidth { maxWidth: number; width: number; inUse: number; peak
 export async function runSwarm(o: { runId: string; sessionId: string | null; personId: string; lane: Lane; seconds: number; width: number; spend?: SpendGuard; log?: (s: string) => void; onWidth?: (w: RunWidth) => void }): Promise<RunStats & { peak?: number }> {
   const f = new Frontier();
   const spend = o.spend ?? new SpendGuard(LIVE_CAPS);
+  // Personal sources: at most SOURCE_CREDITS Firecrawl credits per run (a child of the run's own guard).
+  const sourcesSpend = new SpendGuard(SOURCE_CAPS, spend);
   const claims = new Map<string, Promise<Page | null>>();
   const deadline = Date.now() + o.seconds * 1000;
   const seen = new Set<string>([o.personId]);
   let ring = [o.personId];
   let hop = 0;
-  await pushAll(f, [...personTasks(o.personId, 0, 99), ...(await around([o.personId], 0, seen)).tasks.filter((t) => t.hop === 0)]);
+  // Lanes start on the person's own tasks at once; their neighbourhood (pages, teammates, events) is loaded behind them.
+  const t0 = Date.now(), trace = (m: string) => { if (process.env.SWARM_TRACE) console.log(`[swarm +${Date.now() - t0}ms] ${m}`); };
+  await pushAll(f, [sourcesTask(o.personId, 0, 99), ...personTasks(o.personId, 0, 99)]);
+  trace(`hop 0 queued: ${f.size}`);
   const stats: RunStats = { tasks: 0, failed: 0, tokens: 0, ties: 0, roles: 0, endedBy: 'deadline' };
   let down = false, busy = 0, widening: Promise<void> | null = null;
   const widen = () => widening ??= (async () => {
@@ -86,6 +97,20 @@ export async function runSwarm(o: { runId: string; sessionId: string | null; per
       if (!next.people.length && !next.tasks.length) { hop = MAX_HOP; break; }
     }
   })().finally(() => { widening = null; });
+  // Hop 0's pages and hop 1's people are queued right away (not only when the frontier runs dry).
+  // Hop by hop until there is new work: a person whose world earlier runs already covered starts on the next ring out, not on nothing.
+  widening = (async () => {
+    hop = 0;
+    while (!f.size && hop < MAX_HOP && Date.now() < deadline) {
+      const next = await around(ring, hop, seen);
+      for (const p of next.people) seen.add(p);
+      ring = next.people.length ? next.people : ring;
+      hop++;
+      await pushAll(f, next.tasks);
+      trace(`ring ${hop - 1}: ${next.tasks.length} tasks, ${next.people.length} people, ${f.size} new`);
+      if (!next.people.length && !next.tasks.length) break;
+    }
+  })().catch(() => undefined).finally(() => { widening = null; });
   if (o.lane !== 'batch') gpu.live(1);
   let peak = 0;
   const report = () => o.onWidth?.({ maxWidth: o.width, width: Math.min(o.width, o.lane === 'batch' ? gpu.width : gpu.runWidth(o.width)), inUse: busy, peak, limiterWidth: gpu.width,
@@ -106,8 +131,9 @@ export async function runSwarm(o: { runId: string; sessionId: string | null; per
           await sleep(150); continue;
         }
         busy++; if (busy > peak) peak = busy;
+        if (busy === 1 || busy === 8 || busy === 32) trace(`${busy} lanes busy (${t.role} ${t.target.slice(0, 40)})`);
         try {
-          const r = await runTask(t, { runId: o.runId, sessionId: o.sessionId, slot, lane: o.lane, spend, claims, deadline });
+          const r = await runTask(t, { runId: o.runId, sessionId: o.sessionId, slot, lane: o.lane, spend, sourcesSpend, claims, deadline });
           stats.tasks++; stats.tokens += r.tokens;
           stats.ties += Number(r.found.ties ?? 0); stats.roles += Number(r.found.roles ?? 0);
           stats.toolCalls = (stats.toolCalls ?? 0) + Number(r.found.toolCalls ?? 0); stats.pages = (stats.pages ?? 0) + Number(r.found.pages ?? 0);
