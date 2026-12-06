@@ -85,7 +85,7 @@ const tms = (v: unknown): number | null => { const t = typeof v === 'string' ? D
 const hostname = (u: string | null) => { try { return u ? new URL(u).hostname.replace(/^www\./, '') : null; } catch { return null; } };
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
-/** A source's short name, for clustering: devpost, luma, github, or the site's host. */
+/** A source's short name, for clustering: Devpost, Luma, GitHub and the other known sites by name, else the site's domain. */
 export function sourceOf(url: string | null, agent = ''): string {
   let host = '';
   try { host = url ? new URL(url).hostname.replace(/^www\./, '') : ''; } catch { /* not a url */ }
@@ -97,7 +97,8 @@ export function sourceOf(url: string | null, agent = ''): string {
   if (/instagram/.test(s)) return 'Instagram';
   if (/tiktok/.test(s)) return 'TikTok';
   if (/eventbrite/.test(s)) return 'Eventbrite';
-  return host ? host.split('.').slice(-2, -1)[0].replace(/^\w/, (c) => c.toUpperCase()) : 'Web';
+  // no known site name: the domain itself (stephenni.ca), never a guessed name made from it ("Stephenni")
+  return host || 'Web';
 }
 
 /** core's site keys as tile names */

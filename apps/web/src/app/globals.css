@@ -2557,3 +2557,4 @@ html.presenter-hold .pr-hint.held i { animation-play-state: running !important; 
   .bp-tile:has(.bp-st) .bp-ic { grid-row: span 2; }
   .bp-tile .bp-st { grid-column: 2; line-height: 1.25; }
 }
+.lp-unconfirmed, .lp-notlinked { opacity: 0.6; }

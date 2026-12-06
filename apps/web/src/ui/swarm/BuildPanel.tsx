@@ -17,10 +17,12 @@ import { pageTitle } from './Stage';
 import { fmtRate } from './Fleet';
 
 const HOSTS: Record<string, string> = { Devpost: 'devpost.com', GitHub: 'github.com', LinkedIn: 'linkedin.com', Instagram: 'instagram.com', TikTok: 'tiktok.com', Luma: 'lu.ma', Eventbrite: 'eventbrite.com', X: 'x.com', YouTube: 'youtube.com' };
-const hostOf = (a: SwarmAgent) => HOSTS[siteLabel(a)] ?? a.host ?? null;
+const hostOf = (a: SwarmAgent) => { const n = siteLabel(a); return HOSTS[n] ?? a.host ?? (/^[\w-]+(\.[\w-]+)+$/.test(n) ? n : null); };
 /** a title that is really a url or a bare host says nothing a person can read */
+/** a raw handle: a word mixing letters and digits ("Jeff15321", "maya-singh6011"), or an @name */
+const HANDLE = /@\w|\b(?=[\w-]*[a-z])(?=[\w-]*\d)[\w-]{4,}\b/i;
 const looksLikeUrl = (s: string) => /^(https?:\/\/|www\.)|^[\w-]+(\.[\w-]+)+(\/\S*)?$/i.test(s.trim());
-const TONE: Record<ProfileState, 'ok' | 'mem' | 'live' | 'no' | 'off'> = { read: 'ok', recalled: 'mem', reading: 'live', blocked: 'no', failed: 'no', unread: 'off', notlinked: 'off', none: 'off' };
+const TONE: Record<ProfileState, 'ok' | 'mem' | 'live' | 'no' | 'off'> = { read: 'ok', recalled: 'mem', reading: 'live', blocked: 'no', failed: 'no', unread: 'off', unconfirmed: 'off', notlinked: 'off', none: 'off' };
 
 function SiteIcon({ host, name }: { host: string | null; name: string }) {
   const src = useImg(host ? iconSrc(host) : null);
@@ -77,18 +79,21 @@ export function BuildPanel({ swarm, onSkip, leaving = false, title = 'Building y
     return [...m.values()].sort((a, b) => b.n - a.n).slice(0, 8);
   }, [agents, swarm?.totals.bySite]);
 
-  // one line: the newest page being read, in words (a named site and a readable title first; never a lane's
-  // internals, a url or an "agent sources" bookkeeping row)
+  // one line: the newest page being read, in words. Only the viewer's own work (depth 0) gets its title; any
+  // other row (someone else's search or page, or one whose depth is unknown) says only the site ("Reading
+  // Devpost"). Never a lane's internals, a url, a raw handle or an "agent sources" bookkeeping row.
   const line = useMemo(() => {
     const live = [...agents].reverse().filter((a) => a.status === 'running' || a.status === 'extracting');
     const say = (a: SwarmAgent): string | null => {
       const site = siteLabel(a);
+      const generic = site !== 'Web' && !looksLikeUrl(site) ? `Reading ${site}` : null;
+      if (a.depth !== 0) return generic;
       const title = pageTitle(a);
       const lane = laneLine(cleanMsg(a.label));
-      const ok = (t: string | null) => !!t && !looksLikeUrl(t) && !/\bagents?\b|\blane\b|_|^(find|search|look|check|verify|get|work out)\b/i.test(t) && t.toLowerCase() !== site.toLowerCase();
-      if (site !== 'Web' && ok(title)) return `Reading ${site} · ${title}`;
-      if (lane && !/https?:|_/.test(lane)) return lane;
-      return site !== 'Web' ? `Reading ${site}` : null;
+      const ok = (t: string | null): t is string => !!t && !looksLikeUrl(t) && !HANDLE.test(t) && !/\bagents?\b|\blane\b|_|^(find|search|look|check|verify|get|work out)\b/i.test(t) && t.toLowerCase() !== site.toLowerCase();
+      if (generic && ok(title)) return `${generic} · ${title}`;
+      if (lane && ok(lane.replace(/^Searching\b.*?\bfor\s+/i, '')) && !/https?:/.test(lane)) return lane;
+      return generic;
     };
     for (const a of live) { const l = say(a); if (l?.includes('·')) return l; }
     for (const a of live) { const l = say(a); if (l) return l; }
