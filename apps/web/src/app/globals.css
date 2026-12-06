@@ -2234,7 +2234,7 @@ html.landing.ld-focus .world { --ld-z: 1.1; }
 .acl-tip { position: absolute; z-index: 2; transform: translate(-50%, calc(-100% - 16px)); pointer-events: none; display: flex; flex-direction: column; gap: 1px; padding: 6px 10px; border-radius: 10px; background: #fff; box-shadow: var(--shadow-sm, 0 4px 14px rgba(20,20,30,0.12)); font-size: 12px; white-space: nowrap; }
 .acl-tip b { font-weight: 600; color: var(--ink); }
 .acl-tip span { color: var(--muted); }
-.ln-cloud { width: min(54vw, 640px); height: min(46vh, 460px); }
+.ln-cloud { width: min(54vw, 640px); height: min(50vh, 470px); }
 .ln-legend { flex-direction: row; flex-wrap: wrap; justify-content: center; gap: 4px 16px; }
 .ln-legend i { margin-left: 0; }
 .ln-legend i.k-open { background: rgba(var(--acc),0.12); box-shadow: inset 0 0 0 1px rgba(var(--acc),0.45); }
@@ -2340,3 +2340,18 @@ html.landing.ld-focus .world { --ld-z: 1.1; }
   .flt-key { flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) { .flt-t.fresh, .flt-t.live .ft-dot { animation: none; } }
+/* sources view on a phone: the picture is drawn at about half size, so its labels are set larger to stay readable */
+@media (max-width: 700px) {
+  .sws-body.rings .sr { inset: 4px; width: calc(100% - 8px); height: calc(100% - 8px); }
+  .sr-tile-s { font-size: 21px; }
+  .sr-tile-n { font-size: 20px; }
+  .sr-tile-w { display: none; }
+  .sr-more { font-size: 20px; }
+}
+.flt-mock { white-space: nowrap; }
+@media (max-width: 700px) {
+  .flt-arcs { display: none; }
+  .sw-stage.fleet .flt-meters .swt b { font-size: 18px; }
+  .sw-stage.fleet .flt-meters .swt span { font-size: 9.5px; white-space: nowrap; }
+  .sws-title b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+}

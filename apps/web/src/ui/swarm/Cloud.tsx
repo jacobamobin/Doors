@@ -89,7 +89,7 @@ export function AgentCloud({ nodes, you, youName, slots = 0, className = '', onP
       const span = Math.min(w, h);
       const youR = Math.max(22, Math.min(48, span * 0.085));
       // bubble size from how many share the space
-      const r0 = Math.max(5, Math.min(18, Math.sqrt((w * h * 0.5) / Math.max(1, ns.length)) * 0.4));
+      const r0 = Math.max(5, Math.min(16, Math.sqrt((w * h * 0.5) / Math.max(1, ns.length)) * 0.3));
       // clusters: the biggest groups get anchors on a ring around you
       const counts = new Map<string, number>();
       for (const n of ns) if (n.group) counts.set(n.group, (counts.get(n.group) ?? 0) + 1);
@@ -98,7 +98,7 @@ export function AgentCloud({ nodes, you, youName, slots = 0, className = '', onP
       const anchor = new Map<string, [number, number]>();
       groups.forEach((g, i) => {
         const a = -Math.PI / 2 + (2 * Math.PI * i) / Math.max(groups.length, 3) + 0.3;
-        anchor.set(g, [cx + Math.cos(a) * ringR * (w > h ? 1.15 : 1), cy + Math.sin(a) * ringR]);
+        anchor.set(g, [cx + Math.cos(a) * ringR * (w > h ? 1.15 : 1), cy + Math.sin(a) * ringR * 0.85]);
       });
       // bodies: new ones rise from you; gone ones leave
       const alive = new Set<string>();
