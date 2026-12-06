@@ -31,7 +31,7 @@ export const outcome = (a: SwarmAgent) => {
   return bits.length ? bits.join(', ') : 'no new names';
 };
 /** the page's own name: the server's title, else its label without the verb */
-export const pageTitle = (a: SwarmAgent) => a.title ?? (cleanMsg(a.label).replace(/^(Reading|Read|Searching for)\s+/i, '').replace(/^[A-Za-z]+:\s*/, '') || a.label);
+export const pageTitle = (a: SwarmAgent) => a.shortTitle ?? a.title ?? (cleanMsg(a.label).replace(/^(Reading|Read|Searching for)\s+/i, '').replace(/^[A-Za-z]+:\s*/, '') || a.label);
 
 const fmtTokens = (v: number) => (v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e4 ? `${Math.round(v / 1e3)}k` : v.toLocaleString('en-CA'));
 const fmtLeft = (ms: number) => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
@@ -151,7 +151,7 @@ export function SwarmStage({ swarm, folding = false, onClose, onSkip, replay = f
           <b>{fleetWorking(fleet, swarm.run?.inUse) ? `${fleetWorking(fleet, swarm.run?.inUse)} agents working for you` : `${fleet.width} agents searched and read for you`}</b>
           {fleet.mock && <span className="flt-mock">mock data</span>}
         </div>
-        <FleetMeters fleet={fleet} now={wall} inUse={swarm.run?.inUse} />
+        <FleetMeters fleet={fleet} now={wall} inUse={swarm.run?.inUse} run={swarm.run} />
         {onSkip && <button type="button" className="btn sm sws-btn" onClick={onSkip}>Skip ahead</button>}
         {onClose && <button type="button" className="sws-x" onClick={onClose} aria-label="Close the swarm"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>}
       </header>
@@ -171,7 +171,7 @@ export function SwarmStage({ swarm, folding = false, onClose, onSkip, replay = f
         {onClose && <button type="button" className="sws-x" onClick={onClose} aria-label="Close the swarm"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>}
       </header>
       <div className="sws-body rings">
-        <SourceRings agents={agents} tracks={tracks} now={at} />
+        <SourceRings agents={agents} tracks={tracks} now={at} profiles={swarm.profiles} />
       </div>
     </section>,
     document.body,
