@@ -26,6 +26,11 @@ export interface PersonDetail {
   sources: PersonSource[];
   freshness: { lastResearchedAt: string | null; agentRunsQueued: number; agentRunsDone: number; requested: boolean };
   revision: number;
+  /** Social profiles read through Bright Data (public data only; only profiles in person_links), by network: status 'ok' with what the
+   * profile states (headline, bio, follower counts), or 'blocked' (private, refused or failed: nothing stored). Their posts are in
+   * GET /api/people/:id/posts. Empty when none was read. */
+  social?: Record<string, { status: 'ok' | 'blocked'; handle: string | null; url: string; name?: string | null; headline?: string | null; bio?: string | null;
+    company?: string | null; followers?: number | null; following?: number | null; posts?: number | null; reason?: string; fetchedAt: string }>;
 }
 
 const hostOf = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return null; } };
@@ -46,7 +51,7 @@ export function tierFor(o: { personId: string; meId: string; known: Map<string, 
 export async function personDetail(sessionId: string, personId: string): Promise<PersonDetail | null> {
   const db = sql();
   const [[p], links, roles, projects, edges, agentFacts, jobsRow, sample, g] = await Promise.all([
-    db`select id, name, photo_url, headline, location, skills, devpost, github, linkedin, x, site, school, source_url from people where id = ${personId} and not hidden and confidence >= 0.6`,
+    db`select id, name, photo_url, headline, location, skills, devpost, github, linkedin, x, site, school, source_url, to_jsonb(people)->'social' as social from people where id = ${personId} and not hidden and confidence >= 0.6`,
     db`select platform, handle, url, source from person_links where person_id = ${personId} order by created_at`,
     db`select c.id, c.name, cp.title, cp.evidence, cp.source_url from company_people cp join companies c on c.id = cp.company_id where cp.person_id = ${personId} and not c.hidden`,
     db`select pr.id, pr.name, pr.tagline, pr.url, pr.prizes, pr.winner, ev.id as event_id, ev.name as event_name, ev.starts_at,
@@ -169,6 +174,7 @@ export async function personDetail(sessionId: string, personId: string): Promise
     sources,
     freshness: { lastResearchedAt: iso(j.last), agentRunsQueued: Number(j.queued ?? 0), agentRunsDone: Number(j.done ?? 0), requested },
     revision,
+    social: (p.social && typeof p.social === 'object' ? p.social : {}) as PersonDetail['social'],
   };
 }
 

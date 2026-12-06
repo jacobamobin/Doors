@@ -10,7 +10,8 @@ import { linksIn } from './agentroles';
 import { storeProfilePage } from './profilestore';
 import { createFetcher, type Page } from './fetch';
 import { cachedSearch, paidSearch, SpendGuard } from './toolagent';
-import { BrightBudget, brightConfigured, brightPlatformOf, brightProfile } from './brightdata';
+import { BrightBudget, brightConfigured, brightPlatformOf } from './brightdata';
+import { readSocialProfile } from './socialstore';
 
 /** Per-session Firecrawl budget for personal sources (a search is 2 credits, a scrape 1): 3 x 2 + 9 = 15 credits. */
 export const SOURCE_CAPS = { searches: Number(process.env.SOURCES_SEARCHES ?? 3), scrapes: Number(process.env.SOURCES_SCRAPES ?? 9), exaUsd: 0 };
@@ -142,12 +143,15 @@ export async function discoverSources(personId: string, spend: SpendGuard, step:
     if (brightConfigured() && brightPlatformOf(s.url) && !s.backlink) {
       const b = o.bright ?? new BrightBudget();
       if (!b.can()) { s.status = 'blocked'; s.note = 'Bright Data budget for this session used'; continue; }
-      b.take(); reads++;
+      reads++;
+      // Tied now (the page that links it is the source), so the read below may attach its summary and posts to them.
+      await db`insert into person_links (person_id, platform, handle, url, source) values (${personId}, ${s.platform}, ${s.handle}, ${s.url}, ${s.via}) on conflict do nothing`.catch(() => null);
       const t0 = Date.now();
-      const r = await brightProfile(s.url);
-      step({ tool: 'fetch_page', arg: s.url, ms: Date.now() - t0, bytes: r.status === 'ok' ? r.page.markdown.length : 0, ok: r.status === 'ok', note: r.status === 'ok' ? 'Bright Data' : `blocked: ${r.reason}` });
-      if (r.status !== 'ok') { s.status = 'blocked'; s.note = r.reason; continue; }
-      await storeProfilePage(r.page, r.page.title);
+      const so = await readSocialProfile(s.url, { budget: b, process: 'worker' });
+      const r = so.result;
+      const okRead = so.status === 'ok' && r?.status === 'ok';
+      step({ tool: 'fetch_page', arg: s.url, ms: Date.now() - t0, bytes: okRead && r?.status === 'ok' ? r.page.markdown.length : 0, ok: okRead, note: okRead ? `Bright Data${so.status === 'ok' ? `, ${so.posts} posts` : ''}` : `blocked: ${so.status === 'ok' ? 'no data' : so.reason}` });
+      if (!okRead) { s.status = 'blocked'; s.note = so.status === 'ok' ? 'no data' : so.reason; continue; }
       s.stored = true; s.status = 'read'; s.note = 'Bright Data';
       continue;
     }
