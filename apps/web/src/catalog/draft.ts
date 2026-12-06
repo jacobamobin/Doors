@@ -5,9 +5,10 @@
 import type { Graph, Person } from '@rooms/core';
 import { sharedHistory } from '@rooms/core/src/graph';
 
-export type Channel = 'imessage' | 'instagram' | 'x' | 'gmail';
+export type Channel = 'imessage' | 'linkedin' | 'instagram' | 'x' | 'gmail';
 export const CHANNELS: { id: Channel; label: string }[] = [
   { id: 'imessage', label: 'iMessage' },
+  { id: 'linkedin', label: 'LinkedIn' },
   { id: 'instagram', label: 'Instagram' },
   { id: 'x', label: 'X' },
   { id: 'gmail', label: 'Gmail' },
@@ -19,7 +20,11 @@ export interface Draft {
   blurb: string;
 }
 
+/** the person's own LinkedIn profile, from their links (people.linkedin or person_links) */
+export const linkedinOf = (p: Person): string | null => p.links?.find((l) => l.platform === 'linkedin')?.url ?? null;
+
 export function pickChannel(p: Person, mode: 'in' | 'hired' | 'hi'): Channel {
+  if (mode === 'hired' && linkedinOf(p)) return 'linkedin';
   if (mode === 'hired' && p.email) return 'gmail';
   if (p.x) return 'x';
   if (p.instagram) return 'instagram';
@@ -59,6 +64,12 @@ export function draftLocal(a: { g: Graph; to: string; about: string | null; targ
       blurb,
     };
   }
+  if (a.channel === 'linkedin') {
+    // a short professional note (LinkedIn connection notes hold 300 characters)
+    let body = `Hi ${first(to.name)}, I hope you're well. ${ask} ${opener} Thank you!`.replace(/\s+/g, ' ').trim();
+    if (body.length > 300) body = `Hi ${first(to.name)}, ${ask} Thank you!`;
+    return { channel: 'linkedin', subject: null, body: body.slice(0, 300), blurb };
+  }
   let body = `Hey ${first(to.name)}, it's ${first(me.name)}. ${ask} ${opener}`.trim();
   if (body.length > 280) body = `Hey ${first(to.name)}, it's ${first(me.name)}. ${ask}`;
   return { channel: a.channel, subject: null, body: body.slice(0, 280), blurb };
@@ -68,6 +79,8 @@ export function openUrl(d: Draft, to: Person): string {
   switch (d.channel) {
     case 'gmail':
       return `mailto:${to.email ?? ''}?subject=${encodeURIComponent(d.subject ?? '')}&body=${encodeURIComponent(d.body)}`;
+    case 'linkedin':
+      return linkedinOf(to) ?? 'https://www.linkedin.com/messaging/';
     case 'x':
       return 'https://x.com/messages';
     case 'instagram':

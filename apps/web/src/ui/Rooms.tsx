@@ -18,6 +18,7 @@ import { useCity } from '@/state/city';
 import { CityCard } from './CityCard';
 import { Companion } from './Companion';
 import { DoorPass } from './DoorIntro';
+import { CityRipple } from './CityRipple';
 import { Lightbox } from './Posts';
 import { worldChunk } from '@/state/chunk';
 import { WorldSync } from './WorldSync';
@@ -131,6 +132,7 @@ export function Rooms() {
       <HowItWorks />
       <Launch />
       <DoorPass />
+      <CityRipple />
     </>
   );
 }

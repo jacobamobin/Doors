@@ -1,7 +1,8 @@
 'use client';
 /**
  * Sign up: a quiet block top right (landing and app). It opens "What you get with an account", shown as
- * App Store-style previews (AccountPreviews): StreetPass, keeping your world, and calendar (coming soon). The account is an email linked to this session
+ * App Store-style previews (AccountPreviews). The sheet opens on StreetPass (what it is, the sample passes, the switch);
+ * the account form is a second step behind "Create an account". The account is an email linked to this session
  * (POST /api/sessions/:id/account), no password. Once saved the block shows it, offers StreetPass, and the
  * session is remembered on this device so the landing page can offer to reopen it.
  */
@@ -10,7 +11,10 @@ import { createPortal } from 'react-dom';
 import { useRooms } from '@/state/store';
 import { useStreetPass } from '@/state/streetpass';
 import { isFixture } from '@/state/api';
-import { AccountPreviews } from './AccountPreviews';
+import { AccountPreviews, NeedsAccount, StreetPassPreview } from './AccountPreviews';
+import { Avatar } from './Avatar';
+import { SP_COPY, passLine, strengthClass } from './StreetPass';
+import { signedIn } from '@/state/streetpass';
 
 const SAVED_KEY = 'doors:account';
 export interface SavedAccount { sessionId: string; accountId: string; name: string; at: number }
@@ -60,7 +64,13 @@ function SignUpPanel({ onClose, onLanding, onWantName, onSaved, saved }: { onClo
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const sp = useStreetPass();
+  const [step, setStep] = useState<'streetpass' | 'account'>('streetpass');
+  const [note, setNote] = useState(false);
+  const samples = sp.passes.filter((p) => p.demo).slice(0, 3);
   const canSave = !onLanding && !!sessionId && (phase === 'building' || phase === 'ready');
+
+  // sample passes come with the read-only StreetPass load (no write)
+  useEffect(() => { if (sessionId && !isFixture()) void useStreetPass.getState().load(); }, [sessionId]);
 
   // focus in, trapped, Esc closes, focus back where it was
   useEffect(() => {
@@ -84,6 +94,12 @@ function SignUpPanel({ onClose, onLanding, onWantName, onSaved, saved }: { onClo
       to?.focus?.();
     };
   }, [onClose]);
+
+  const firstRun = useRef(true);
+  useEffect(() => {
+    if (firstRun.current) { firstRun.current = false; return; }
+    box.current?.querySelector<HTMLElement>(step === 'account' ? 'input, .su-back' : '.sp-switch')?.focus();
+  }, [step]);
 
   const submit = async () => {
     if (busy || !sessionId) return;
@@ -111,49 +127,79 @@ function SignUpPanel({ onClose, onLanding, onWantName, onSaved, saved }: { onClo
     <div className="su-veil" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="su-panel ap-panel" role="dialog" aria-modal="true" aria-labelledby="su-title" ref={box}>
         <header className="su-hd">
-          <h2 id="su-title">What you get with an account</h2>
+          {step === 'account' && <button type="button" className="su-back" onClick={() => setStep('streetpass')} aria-label="Back to StreetPass"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden><path d="M7.5 2.5 4 6l3.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg></button>}
+          <h2 id="su-title">{step === 'streetpass' ? 'StreetPass' : 'Create an account'}</h2>
           <button type="button" className="su-x" onClick={onClose} aria-label="Close"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>
         </header>
-        <AccountPreviews />
-        <section className="ap-facts" aria-label="StreetPass privacy">
-          <h4><svg viewBox="0 0 18 18" fill="none" aria-hidden><circle cx="6" cy="9" r="3.2" stroke="currentColor" strokeWidth="1.6" /><circle cx="12" cy="9" r="3.2" stroke="currentColor" strokeWidth="1.6" /></svg>StreetPass</h4>
-          <ul>
-            <li title="Two members within about 40 m for 5 minutes count as a pass"><b>40 m</b> · 5 min</li>
-            <li title="Off until you turn it on, for this session">Off by default</li>
-            <li title="Works only while your location is shared">Location only while on</li>
-            <li title="Positions are rounded to about 11 m">Rounded to <b>11 m</b></li>
-            <li title="Pings are kept 24 hours">Kept <b>24 h</b></li>
-            <li title="“Forget my passes” deletes them all">Forget = delete all</li>
-          </ul>
-        </section>
-        <footer className="su-ft">
-          {saved ? (
-            <div className="su-done">
-              <span className="su-av lg" aria-hidden>{(saved.name || name || '?').charAt(0).toUpperCase()}</span>
-              <div className="su-done-t"><b>Saved</b><span>Your world is linked to your email on this device.</span></div>
-              {sp.enabled
-                ? <span className="su-on"><i />StreetPass is on</span>
-                : <button type="button" className="btn primary su-btn" disabled={sp.busy} onClick={() => void sp.setEnabled(true)}>{sp.busy ? 'Turning on…' : 'Turn on StreetPass'}</button>}
-              {sp.error && <p className="su-err" role="alert">{sp.error}</p>}
-            </div>
-          ) : canSave ? (
-            <form className="su-form" onSubmit={(e) => { e.preventDefault(); void submit(); }} noValidate>
-              <label htmlFor="su-email" className="su-lb">Save your world{name ? ` as ${name.split(' ')[0]}` : ''}</label>
-              <div className="su-row">
-                <input id="su-email" className="su-input" type="email" inputMode="email" autoComplete="email" placeholder="you@example.com" value={email} onChange={(e) => { setEmail(e.target.value); setErr(null); }} aria-invalid={!!err} aria-describedby="su-consent su-err" disabled={busy} />
-                <button type="submit" className="btn primary su-btn" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
+        {step === 'streetpass' ? (
+          <>
+            <div className="sp-intro">
+              <p className="sp-intro-t">{SP_COPY}</p>
+              {samples.length > 0 ? (
+                <div className="sp-intro-list" aria-label="Sample passes">
+                  {samples.map((p) => (
+                    <div className="crow sp-row sp-static" key={`${p.personId}${p.firstAt}`}>
+                      <span className={`sp-face ${strengthClass(p.strength)}`}><Avatar name={p.name} photoUrl={p.photoUrl} size={34} /></span>
+                      <div className="bd">
+                        <div className="nm">{p.name}<span className="sp-tag">sample</span></div>
+                        <div className="ev" title={passLine(p)}>{passLine(p)}</div>
+                      </div>
+                      <span className={`sp-str ${strengthClass(p.strength)}`}>{p.strength}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : <StreetPassPreview />}
+              <div className="sp-intro-sw">
+                <div className="sp-intro-swt"><b>StreetPass</b><span>{sp.busy ? 'Saving…' : sp.enabled ? 'On' : 'Off'}</span></div>
+                <button type="button" role="switch" aria-checked={sp.enabled} className={`sp-switch ${sp.enabled ? 'on' : ''}`} disabled={sp.busy} onClick={() => (signedIn() ? void sp.setEnabled(!sp.enabled) : setNote(true))} aria-label={sp.enabled ? 'Turn StreetPass off' : 'Turn StreetPass on'}><i /></button>
               </div>
-              <p id="su-consent" className="su-consent">We store your email to save your session. No password yet.</p>
-              <p id="su-err" className="su-err" role="alert">{err ?? ''}</p>
-            </form>
-          ) : (
-            <div className="su-first">
-              <p>Type your name first. Once your world is built you can save it here.</p>
-              <button type="button" className="btn primary su-btn" onClick={() => { onClose(); onWantName?.(); }}>Type your name</button>
+              {sp.error && <p className="su-err" role="alert">{sp.error}</p>}
+              <p className="sp-intro-f">Off until you turn it on. Location only while it is on, rounded to about 11 m. Pings are kept 24 hours, and Forget deletes all passes.</p>
             </div>
-          )}
-        </footer>
+            <footer className="su-ft">
+              {saved ? (
+                <div className="su-done">
+                  <span className="su-av lg" aria-hidden>{(saved.name || name || '?').charAt(0).toUpperCase()}</span>
+                  <div className="su-done-t"><b>Saved</b><span>Your world is linked to your email on this device.</span></div>
+                </div>
+              ) : (
+                <div className="su-first">
+                  <p>Want it to keep going after today? Make an account.</p>
+                  <button type="button" className="btn primary su-btn" onClick={() => setStep('account')}>Create an account</button>
+                </div>
+              )}
+            </footer>
+          </>
+        ) : (
+          <>
+            <AccountPreviews />
+            <footer className="su-ft">
+              {saved ? (
+                <div className="su-done">
+                  <span className="su-av lg" aria-hidden>{(saved.name || name || '?').charAt(0).toUpperCase()}</span>
+                  <div className="su-done-t"><b>Saved</b><span>Your world is linked to your email on this device.</span></div>
+                </div>
+              ) : canSave ? (
+                <form className="su-form" onSubmit={(e) => { e.preventDefault(); void submit(); }} noValidate>
+                  <label htmlFor="su-email" className="su-lb">Save your world{name ? ` as ${name.split(' ')[0]}` : ''}</label>
+                  <div className="su-row">
+                    <input id="su-email" className="su-input" type="email" inputMode="email" autoComplete="email" placeholder="you@example.com" value={email} onChange={(e) => { setEmail(e.target.value); setErr(null); }} aria-invalid={!!err} aria-describedby="su-consent su-err" disabled={busy} />
+                    <button type="submit" className="btn primary su-btn" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
+                  </div>
+                  <p id="su-consent" className="su-consent">We store your email to save your session. No password yet.</p>
+                  <p id="su-err" className="su-err" role="alert">{err ?? ''}</p>
+                </form>
+              ) : (
+                <div className="su-first">
+                  <p>Type your name first. Once your world is built you can save it here.</p>
+                  <button type="button" className="btn primary su-btn" onClick={() => { onClose(); onWantName?.(); }}>Type your name</button>
+                </div>
+              )}
+            </footer>
+          </>
+        )}
       </div>
+      {note && <NeedsAccount onClose={() => setNote(false)} />}
     </div>,
     document.body,
   );

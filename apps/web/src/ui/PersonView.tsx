@@ -1,4 +1,7 @@
 'use client';
+import { SiteLogo } from './SiteLogo';
+import { siteOfHost } from './swarm/words';
+import './swarm/agents.css';
 import { visibleName } from './format';
 import { PersonRing } from './PersonRing';
 import { BrandMark } from './brands';
@@ -16,6 +19,8 @@ import { useRooms } from '@/state/store';
 import { usePersonView } from '@/state/person';
 import { connectionsOf, knows, otherEnd, sharedEvents, type Index } from '@/state/graph';
 import { isFixture } from '@/state/api';
+import { appearancesOf } from '@/state/appearances';
+import { world } from '@/world/instance';
 import { useLatestSwarm } from './swarm/data';
 import { Avatar } from './Avatar';
 
@@ -191,6 +196,8 @@ export function PersonView() {
             </ul>
           </Sect>
 
+          <Where id={id} />
+
           <Sect title="People they work with" show={d.people.length > 0}>
             <div className="pv-faces">{d.people.slice(0, 12).map((p) => <Face key={p.id} id={p.id} name={p.name} photo={p.photo} sub={p.projects ? `${p.projects} project${p.projects === 1 ? '' : 's'}` : undefined} />)}</div>
           </Sect>
@@ -207,19 +214,44 @@ export function PersonView() {
             {/* one chip per site with its page count (the first page opens; every page is in the title) */}
             <div className="pv-src">
               {sites(d.sources).slice(0, 12).map((g) => (
-                <a key={g.domain} href={g.pages[0].url} target="_blank" rel="noreferrer" className={`pv-s ${g.pages.every((s) => s.recalled) ? 'mem' : g.pages.some((s) => s.readBy === 'qwen-telus') ? 'gpu' : ''}`}
-                  title={g.pages.map((s) => `${s.title ?? s.url}${s.recalled ? ' (from memory)' : s.readBy === 'qwen-telus' ? ' (read by an agent on TELUS GPUs)' : ''}`).join('\n')}>
-                  <i>{g.domain.charAt(0).toUpperCase()}</i><span>{g.domain}</span>{g.pages.length > 1 && <b className="tnum">{g.pages.length}</b>}
+                <a key={g.domain} href={g.pages[0].url} target="_blank" rel="noreferrer" className="pv-s"
+                  title={g.pages.map((s) => s.title ?? s.url).join('\n')}>
+                  <SiteLogo site={siteOfHost(g.domain) ?? g.domain} host={g.domain} size={12} className="pv-si" /><span>{siteOfHost(g.domain) ?? g.domain}</span>{g.pages.length > 1 && <b className="tnum">{g.pages.length}</b>}
                 </a>
               ))}
             </div>
-            <p className="pv-legend"><span className="mem" />memory<span className="gpu" />read on TELUS GPUs</p>
             {sites(d.sources).length > 12 && <p className="pv-more">+{sites(d.sources).length - 12} sites</p>}
           </Sect>
           {trail.length > 0 && <button type="button" className="pv-backline" onClick={back}>Back to {first(graph?.people[trail[trail.length - 1]]?.name ?? 'the last person')}</button>}
         </>
       )}
     </div>
+  );
+}
+
+const WHEN = new Intl.DateTimeFormat('en-CA', { month: 'short', year: 'numeric' });
+const WHAT: Record<string, string> = { attended: 'Attended', hosted: 'Hosted', works_at: 'Works at', role_at: 'Role at' };
+
+/** Everywhere the graph puts this person (real attended, hosted, works-at edges that have a position),
+ *  newest first, each with a "Show on map" that flies the camera there. */
+function Where({ id }: { id: string }) {
+  const graph = useRooms((s) => s.graph);
+  const list = useMemo(() => (graph ? appearancesOf(graph, id) : []), [graph, id]);
+  if (list.length === 0) return null;
+  return (
+    <Sect title={list.length > 1 ? `Where they have been (${list.length})` : 'Where they have been'}>
+      <ul className="pv-tl pv-where">
+        {list.slice(0, 12).map((a) => (
+          <li key={a.ref.kind + a.ref.id} className="k-ev">
+            <i aria-hidden />
+            <b className="one" title={a.name}>{a.name}</b>
+            <span className="pv-role">{WHAT[a.kind] ?? 'Linked'}{a.date ? `, ${WHEN.format(new Date(a.date))}` : ''}</span>
+            <button type="button" className="btn xs" onClick={() => world()?.flyTo(a.ref)} title={`Show ${a.name} on the map`}>Show on map</button>
+          </li>
+        ))}
+      </ul>
+      {list.length > 12 && <p className="pv-more">+{list.length - 12} more</p>}
+    </Sect>
   );
 }
 

@@ -13,6 +13,7 @@ import { createBeadRenderer, type Bead, type BeadRenderer } from './gpu';
 import { laneLine } from '../profiles';
 import type { Swarm, SwarmAgent } from './data';
 import { SwarmStage } from './Stage';
+import { useRun } from './useRun';
 
 /** swarm reveal animation */
 export const REVEAL_STEP_MS = 90;
@@ -61,7 +62,7 @@ export function useLaunches(agents: SwarmAgent[], all = false) {
   return tracks.current;
 }
 
-const VERB: Record<SwarmAgent['status'], string> = { queued: 'Waiting on', running: 'Reading', extracting: 'Reading', done: 'Read', failed: 'Could not read', cached: 'Recalled' };
+const VERB: Record<SwarmAgent['status'], string> = { queued: 'Waiting on', running: 'Reading', extracting: 'Reading', done: 'Read', failed: 'Could not read', cached: 'Fetched' };
 const secs = (ms: number) => (ms < 1000 ? `${(ms / 1000).toFixed(1)} s` : `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} s`);
 const n = (v: number, one: string, many = one + 's') => `${v.toLocaleString('en-CA')} ${v === 1 ? one : many}`;
 
@@ -83,7 +84,7 @@ function Readout({ swarm, visible }: { swarm: Swarm; visible: (a: SwarmAgent) =>
               <i className="sw-dot" />
               <span className="sw-lb">{laneLine(a.label) ? <b>{laneLine(a.label)}</b> : <><b>{VERB[a.status]} {a.source}</b>{(() => { const l = a.label.replace(/^Reading\s+/i, '').replace(new RegExp(`^${a.source.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*`, 'i'), ''); return l && l !== a.source ? `: ${l}` : ''; })()}</>}</span>
               <span className="sw-meta tnum">
-                {a.status === 'cached' ? <em className="sw-mem">memory</em> : a.ms != null && a.status !== 'running' ? secs(a.ms) : null}
+                {a.status === 'cached' ? <em className="sw-mem">fetched</em> : a.ms != null && a.status !== 'running' ? secs(a.ms) : null}
                 {what ? <>{a.status === 'cached' || (a.ms != null && a.status !== 'running') ? ' · ' : ''}{what}</> : null}
               </span>
             </li>
@@ -230,13 +231,14 @@ function SwarmCanvas({ swarm, tracks, collapsing, height }: { swarm: Swarm; trac
 /** After the build: a small pill that opens the swarm again. A dot shows agents still running. */
 export function AgentsPill({ swarm }: { swarm: Swarm }) {
   const [open, setOpen] = useState(false);
-  const t = swarm.totals;
+  const { counts } = useRun(swarm);
+  const working = counts.working ?? 0;
+  const line = [working > 0 && counts.agents != null ? `${working} of ${counts.agents} working` : counts.agents != null ? n(counts.agents, 'agent') : null, counts.pages > 0 ? `${n(counts.pages, 'page')} read` : null].filter(Boolean).join(' · ');
   return (
     <section className="cp-sec sw-pill" aria-label="Agents">
       <button type="button" className="sp-rowbtn" aria-expanded={open} onClick={() => setOpen(true)}>
-        <span className={`sw-pdot ${t.running ? 'live' : ''}`} />
         <b>Agents</b>
-        <span className="sp-state tnum">{t.running ? `${t.running} running · ` : ''}{n(t.agents, 'agent')} · {n(t.sources, 'source')}</span>
+        <span className="sp-state tnum">{line}</span>
         <svg className="chev" width="10" height="10" viewBox="0 0 10 10" aria-hidden><path d="M3 2l3 3-3 3" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" /></svg>
       </button>
       {open && <SwarmStage swarm={swarm} replay onClose={() => setOpen(false)} />}

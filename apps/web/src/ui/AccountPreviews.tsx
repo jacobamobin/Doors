@@ -174,7 +174,7 @@ function KeepScreen() {
       </div>
       <div className="apk-sheet">
         <i className="apk-grab" />
-        <div className="apk-h">I found 5 doors you can open</div>
+        <div className="apk-h">5 doors open</div>
         <div className="apk-door">
           <span className="apk-ic" />
           <div className="apk-tx"><b>HackAI Toronto</b><span>On now · 2 you know</span></div>
@@ -249,6 +249,15 @@ function Preview({ cap, line, tag, wide = false, children }: { cap: string; line
       <header className="ap-cap"><h3>{cap}</h3><p>{tag && <span className="ap-soon">{tag}</span>}{line}</p></header>
       <div className="ap-stage">{children}</div>
     </article>
+  );
+}
+
+/** The StreetPass example on its own (no switch of its own): the sheet's first view when there are no sample passes to show. */
+export function StreetPassPreview() {
+  return (
+    <div className="ap sp-only">
+      <div className="ap-track"><Preview cap="Remember who you met" line="A pass when you were both there, then the follow-up." wide><StreetPassScene /></Preview></div>
+    </div>
   );
 }
 

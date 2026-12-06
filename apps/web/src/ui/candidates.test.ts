@@ -10,6 +10,13 @@ test('a later list adds new people in place, before "None of these"', () => {
   assert.deepEqual(next.map((x: { id: string }) => x.id), ['a', 'b', 'c', 'd', 'empty']);
 });
 
+test('a shown person gains the profiles a later list has for them, in place', () => {
+  const have = [Object.assign({}, c('a') as object, { sources: ['https://devpost.com/a'] }), c('empty', true)] as never[];
+  const next = mergeCandidateList(have, [Object.assign({}, c('a') as object, { sources: ['https://devpost.com/a', 'https://x.com/a'] }), c('empty', true)] as never[]);
+  assert.deepEqual((next[0] as { sources: string[] }).sources, ['https://devpost.com/a', 'https://x.com/a']);
+  assert.equal(next.length, 2);
+});
+
 test('nothing new keeps the same list', () => {
   const have = [c('a'), c('empty', true)];
   assert.equal(mergeCandidateList(have, [c('a'), c('empty', true)]), have);

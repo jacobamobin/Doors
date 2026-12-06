@@ -3,7 +3,7 @@ import { allow, bad, checkSession, UUID } from '../_guard';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
-const CHANNELS = ['imessage', 'instagram', 'x', 'gmail'];
+const CHANNELS = ['imessage', 'linkedin', 'instagram', 'x', 'gmail'];
 const ASK_KINDS = ['job', 'intro', 'team', 'meet', 'catchup', 'question'];
 
 /**

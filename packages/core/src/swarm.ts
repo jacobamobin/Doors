@@ -45,7 +45,10 @@ export interface Swarm {
   agents: SwarmAgent[];
   totals: { agents: number; running: number; queued: number; done: number; cached: number; failed: number; people: number; events: number; projects: number; sources: number; pages: number; stored?: number;
     /** Additive: rows per site (same keys as SwarmAgent.site), counting rows that have a page. */
-    bySite?: Record<string, number> };
+    bySite?: Record<string, number>;
+    /** Additive: profiles read per network (linkedin, instagram, x, tiktok): distinct people in this session (its people and the picked
+     * person) with a successful profile read in brightdata_ledger. A network with none is absent. */
+    profilesRead?: Record<string, number> };
   /**
    * Additive: the picked person's own profiles with their true status, viewer's first: devpost and github (their own profile pages),
    * then what their sources agent found. status: read (read in this run), recalled (a stored copy), blocked (sign-in wall, private,
@@ -199,8 +202,25 @@ function storedPages(sessionId: string): Promise<StoredRow[]> {
   return p;
 }
 
+const PROFILES_READ = new Map<string, { at: number; p: Promise<Record<string, number>> }>();
+/** Profiles read per network for this session's people and the picked person: one grouped count over the ledger's successful reads, kept 10 s. */
+export function profilesRead(sessionId: string): Promise<Record<string, number>> {
+  const hit = PROFILES_READ.get(sessionId);
+  if (hit && Date.now() - hit.at < 10_000) return hit.p;
+  const p = sql()<{ platform: string; n: number }[]>`
+    with who as (select node_id as id from session_items where session_id = ${sessionId} and kind = 'person'
+      union select person_id from sessions where id = ${sessionId} and person_id is not null)
+    select b.platform, count(distinct b.person_id)::int as n from brightdata_ledger b join who on who.id = b.person_id
+    where b.status = 'ok' and b.platform in ('linkedin', 'instagram', 'x', 'tiktok') group by b.platform`
+    .then((rows) => Object.fromEntries(rows.filter((r) => r.n > 0).map((r) => [r.platform, r.n])), () => { PROFILES_READ.delete(sessionId); return {}; });
+  PROFILES_READ.set(sessionId, { at: Date.now(), p });
+  if (PROFILES_READ.size > 500) PROFILES_READ.delete(PROFILES_READ.keys().next().value!);
+  return p;
+}
+
 async function loadSwarm(sessionId: string): Promise<Swarm> {
   const state = sessionReadiness(sessionId);
+  const readQ = profilesRead(sessionId);
   const stored = storedPages(sessionId), prior = priorJobs(sessionId);
   const runQ = sql()<{ status: string; payload: Record<string, unknown> | null; result: Record<string, unknown> | null; created_at: Date; locked_at: Date | null; finished_at: Date | null }[]>`
     select status, payload, result->'data' as result, created_at, locked_at, finished_at from jobs where dedupe_key = ${'swarm_run:' + sessionId}`;
@@ -244,7 +264,9 @@ async function loadSwarm(sessionId: string): Promise<Swarm> {
   const withStored = withStoredPages(sw, storedRows, storedIds.size);
   const run = runOf(runRow ?? null) ?? (picked?.picked && gpuConfigured() && process.env.SWARM_OFF !== '1' ? plannedRun() : null);
   const profiles = prof ? profilesOf(prof) : undefined;
-  return withSites({ ...withStored, run, ...(profiles ? { profiles } : {}) });
+  const out = withSites({ ...withStored, run, ...(profiles ? { profiles } : {}) });
+  const read = await readQ;
+  return Object.keys(read).length ? { ...out, totals: { ...out.totals, profilesRead: read } } : out;
 }
 
 /** The picked person's own profiles with their true status (see Swarm.profiles). Pure. */

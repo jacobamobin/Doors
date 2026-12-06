@@ -8,6 +8,7 @@ import type { Edge, NodeRef } from '@rooms/core';
 import { useRooms, rooms, type RoomsState } from '@/state/store';
 import { clock } from '@/state/clock';
 import { connectionsOf, eventTime, homeEvent, knows, otherEnd, pathBetween, refKey, sameRef } from '@/state/graph';
+import { appearancesOf, indexOutEdges } from '@/state/appearances';
 import { startDrag } from '@/ui/drag';
 import { loadArea, groundMask, STAN_NEAR, STAN_COVERS, type Area } from './area';
 import { enterXr, xrAvailable } from './xr/enter';
@@ -200,8 +201,11 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   const frames: number[] = [];
   let tilesBusy = () => false;
   let lastDraw = 0, slowFor = 0;
+  /** frames drawn so far (window.__rooms.draws()): a map left alone must not move this */
+  let drawn = 0;
   function probe() {
-    const t = performance.now(), gap = lastDraw ? t - lastDraw : 0;
+    drawn++;
+    const t =performance.now(), gap = lastDraw ? t - lastDraw : 0;
     lastDraw = t;
     if (!gap || gap > 250) return;
     frames.push(gap); if (frames.length > 240) frames.shift();
@@ -442,7 +446,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   function spriteFor(id: string, name: string, photo: string | null, x: number, z: number): PersonSprite {
     let p = sprites.get(id);
     if (!p) {
-      p = { id, tile: atlas.slot(id, name, photo), x, y: 0, z, vx: 0, vy: 0, vz: 0, tx: x, ty: PERSON_Y, tz: z, s: 0, vs: 0, ts: 1, a: 0, ta: 1, ring: 0, lift: 0, hidden: false, sx: 0, sy: 0, sz: 0, onScreen: false, da: 0, tda: 0, tier: 0, em: 0, tem: 0, born: -1, bx: 0, by: 0, bz: 0, ox: 0, oy: 0, oz: 0, so: 1, rank: 0 };
+      p = { id, tile: atlas.slot(id, name, photo), x, y: 0, z, vx: 0, vy: 0, vz: 0, tx: x, ty: PERSON_Y, tz: z, s: 0, vs: 0, ts: 1, a: 0, ta: 1, ring: 0, lift: 0, hidden: false, sx: 0, sy: 0, sz: 0, onScreen: false, da: 0, tda: 0, tier: 0, em: 0, tem: 0, born: -1, bx: 0, by: 0, bz: 0, ox: 0, oy: 0, oz: 0, so: 1, rank: 0, pop: 0 };
       sprites.set(id, p);
     }
     return p;
@@ -455,7 +459,12 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   let faceBase = 26;
   /** people are the hero: you largest, then people you know, one hop, everyone else */
   const TIER_PX = [0.78, 1, 1.24, 1.5];
-  const dotPx = (p: PersonSprite) => faceBase * TIER_PX[p.tier] * (p.tda > 0.05 && p.da < 0.95 ? 1 - 0.22 * Math.min(1, (1 - p.da) / 0.7) : 1) * (1 + p.em * 0.22) * (1 + p.lift * 0.18);
+  const dotPx = (p: PersonSprite) => faceBase * TIER_PX[p.tier] * (p.tda > 0.05 && p.da < 0.95 ? 1 - 0.22 * Math.min(1, (1 - p.da) / 0.7) : 1) * (1 + p.em * 0.22) * (1 + p.lift * 0.18) * popSize(p) * (p.of ? 0.86 : 1);
+  /** a face's arrival: eased 0..1 (out-cubic) over POP seconds; with reduced motion only the fade, no scale */
+  const POP = 0.25;
+  const reduceMotion = typeof window !== 'undefined' && !!window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  const popE = (p: PersonSprite) => (p.pop >= 1 ? 1 : 1 - (1 - p.pop) ** 3);
+  const popSize = (p: PersonSprite) => (p.pop >= 1 || reduceMotion?.matches ? 1 : 0.78 + 0.22 * popE(p));
   /**
    * Where a face is drawn in the world: its place plus its stack or fan offset. An offset that would put
    * it under the ground (a fan's lower rows, close in) slides it along the camera's ray instead, so it
@@ -558,7 +567,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     return d;
   };
   /** who heads a stack: you, then the answer's people, then people you know, one hop, outside */
-  const stackPri = (p: PersonSprite) => (p.tier === 3 ? 0 : 10) + (p.tem > 0.5 ? 0 : 5) + (p.tier === 2 ? 0 : p.tier === 1 ? 1 : 2);
+  const stackPri = (p: PersonSprite) => (p.of ? 20 : 0) + (p.tier === 3 ? 0 : 10) +(p.tem > 0.5 ? 0 : 5) + (p.tier === 2 ? 0 : p.tier === 1 ? 1 : 2);
   const byPri = (a: PersonSprite, b: PersonSprite) => stackPri(a) - stackPri(b) || (a.id < b.id ? -1 : 1);
   /**
    * People stay at their true place. Faces that land on the same spot at this zoom stack: up to
@@ -707,7 +716,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         p.ox += (tx - p.ox) * k; p.oy += (ty - p.oy) * k; p.oz += (tz - p.oz) * k;
         p.so += (show - p.so) * k;
         // a face drawn on screen gets its photo first (the portrait queue is three at a time)
-        if (show && p.onScreen) atlas.promote(p.id);
+        if (show && p.onScreen) atlas.promote(p.of ?? p.id);
         p.rank = i;
         p.head = c.head.id;
         if (fanning && slot) fanK.set(p.id, fe);
@@ -824,7 +833,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         for (const id of f.ids) {
           const p = sprites.get(id);
           if (!p || !p.onScreen || p.so < 0.5 || chipped.has(id) || id === mine?.id) continue;
-          const full = g?.people[id]?.name ?? '';
+          const full = g?.people[p.of ?? id]?.name ?? '';
           const name = full.split(/\s+/)[0];
           if (!name) continue;
           const w = name.length * 6.6 + 4, y = p.sy + dotPx(p) / 2 + 3;
@@ -854,7 +863,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         // a stepped-back face stays nearly opaque (a faded face over the map reads as a grey blob):
         // it greys and shrinks instead; only a face leaving the map fades out
         const dim = p.tda > 0.05 ? Math.min(1, Math.max(0, (1 - p.da) / 0.7)) : 0;
-        const a = (p.tda > 0.05 ? Math.min(1, p.da / p.tda) : p.da) * p.so * (1 - 0.12 * dim);
+        // an older appearance (a ghost) is a fainter face; a face just arrived fades in as it grows
+        const a = (p.tda > 0.05 ? Math.min(1, p.da / p.tda) : p.da) * p.so * (1 - 0.12 * dim) * popE(p) * (p.of ? 0.5 : 1);
         if (a < 0.003 || p.hidden || chipped.has(p.id)) continue;
         const d = dotPool[i] ?? (dotPool[i] = { x: 0, y: 0, z: 0, size: 0, tile: 0, a: 0, tier: 0, rank: 0, emph: 0, born: -1, bx: 0, by: 0, bz: 0 });
         i++;
@@ -997,6 +1007,9 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   const settled = new Set<string>();
   let seatOf = new Map<string, Seat>();
   let nextSeat = new Map<string | null, number>();
+  /** ghosts (older appearances) keep their seat once the world is ready; at most this many per person and in all */
+  const ghostSeat = new Map<string, number>();
+  const GHOSTS_PER = 4, GHOSTS_MAX = 400;
   const arcOf = new Map<string, number>();
   let arcNext = 0;
   let dragging: NodeRef | null = null;
@@ -1255,9 +1268,10 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       const P = g.people[id];
       // after ready, newcomers fade in where they will stay instead of flying in
       // while the world builds, faces stream out of you into their room; after ready they fade in in place
+      // a new face appears where it will stand, with a short scale and fade (no flight, no ripple)
       const fresh = !sprites.has(id);
-      const p = spriteFor(id, P.name, P.photoUrl, frozen ? x : 0, frozen ? z : 0);
-      if (fresh && !frozen) { p.y = PERSON_Y + 6; p.vy = 90 + (st.k % 5) * 12; }
+      const p = spriteFor(id, P.name, P.photoUrl, x, z);
+      if (fresh) { p.y = PERSON_Y; p.pop = 0; }
       p.tx = x; p.tz = z; p.ty = PERSON_Y;
       p.ts = 1;
       const firstT = Math.min(...[...(ix.attended.get(id) ?? [])].map((e) => eventTime(g, e)).filter(Number.isFinite), Infinity);
@@ -1270,6 +1284,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       p.tier = known.has(id) ? 2 : hop.has(id) ? 1 : 0;
       p.tda = !before ? 0.18 : dimming && !focus.has(id) ? 0.3 : 1;
       p.tem = dimming && focus.has(id) ? 1 : 0;
+      // the pop-in is the arrival: the slower alpha ease must not stack on it
+      if (fresh) p.da = p.tda;
     }
     if (netOn) {
       const q = s.filter.trim().toLowerCase();
@@ -1295,6 +1311,44 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     }
     // people that left the graph (hidden) fade away
     for (const [id, p] of sprites) if (!g.people[id]) { p.ta = 0; p.ts = 0; p.tda = 0; }
+
+    // Ghosts: a person linked to several events or places (real attended, hosted, works-at edges that
+    // have a position) also stands, fainter, at each of the others, but only when the camera is close,
+    // so the city stays clear. Their main face is the one above. The last few, newest first.
+    if (!frozen) ghostSeat.clear();
+    const ghostNext = new Map<string, number>();
+    let ghosts = 0;
+    if (cityView && !netOn && close) {
+      const eix = indexOutEdges(g);
+      for (const [id, st] of seats) {
+        const P = g.people[id], main = sprites.get(id);
+        if (!P || !main || main.tda < 0.9 || ghosts >= GHOSTS_MAX) continue;
+        let n = 0;
+        for (const a of appearancesOf(g, id, eix)) {
+          const m = markers.get(a.ref.id);
+          if (a.ref.id === st.home || !m || m.ta < 0.5 || !s.revealed.has(a.ref.id) || (cursor !== Infinity && a.t > cursor)) continue;
+          if (++n > GHOSTS_PER) break;
+          const key = `${id}~${a.ref.id}`;
+          let k = frozen ? ghostSeat.get(key) : undefined;
+          if (k == null) {
+            k = frozen ? (nextSeat.get(a.ref.id) ?? 0) : (nextSeat.get(a.ref.id) ?? 0) + (ghostNext.get(a.ref.id) ?? 0);
+            if (frozen) { nextSeat.set(a.ref.id, k + 1); ghostSeat.set(key, k); }
+            else ghostNext.set(a.ref.id, (ghostNext.get(a.ref.id) ?? 0) + 1);
+          }
+          const [dx, dz] = ringSlot(k, spacing, (a.ref.id.length * 1.7) % Math.PI);
+          const fresh = !sprites.has(key);
+          const gp = spriteFor(key, P.name, P.photoUrl, m.spot.x + dx, m.spot.z + dz);
+          gp.of = id;
+          if (fresh) { gp.y = PERSON_Y; gp.pop = 0; }
+          gp.tx = m.spot.x + dx; gp.tz = m.spot.z + dz; gp.ty = PERSON_Y; gp.ts = 1;
+          gp.ta = 0; gp.tier = main.tier; gp.ring = 0; gp.tda = main.tda; gp.tem = 0;
+          if (fresh) gp.da = 0;
+          ghosts++;
+        }
+      }
+    }
+    // a ghost that is no longer wanted has faded (tda 0 above): drop it once it is gone
+    for (const [key, p] of sprites) if (p.of && p.tda === 0 && p.da < 0.004) sprites.delete(key);
 
     // arcs
     const specs: ArcSpec[] = [];
@@ -1395,7 +1449,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         const k = e.src.id < e.dst.id ? e.src.id + e.dst.id : e.dst.id + e.src.id;
         if (seen.has(k)) continue;
         seen.add(k);
-        specs.push({ key: `n:${k}`, from: () => posOf(e.src), to: () => posOf(e.dst), strength: 'net', evidence: e.evidence, sourceUrl: e.sourceUrl });
+        specs.push({ key: `n:${k}`, from: () => posOf(e.src), to: () => posOf(e.dst), trimEnds: () => [faceR(e.src), faceR(e.dst)], strength: 'net', evidence: e.evidence, sourceUrl: e.sourceUrl });
       }
     }
     if (s.phase === 'building' && !netOn && !sel && !hl) {
@@ -1418,11 +1472,18 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         if (seen.has(k)) continue;
         seen.add(k);
         web++;
-        specs.push({ key: `w:${k}`, from: () => posOf(e.src), to: () => posOf(e.dst), strength: 'net', evidence: e.evidence, sourceUrl: e.sourceUrl });
+        specs.push({ key: `w:${k}`, from: () => posOf(e.src), to: () => posOf(e.dst), trimEnds: () => [faceR(e.src), faceR(e.dst)], strength: 'net', evidence: e.evidence, sourceUrl: e.sourceUrl });
       }
     }
     // calm unless something is open: then its ties carry the one flow and the rest are dimmed
     arcs.calm = !dimming;
+    // every tie that ends on a face stops at its ring, with a small gap (the ones above that choose their
+    // own ends keep them); the mask in arcs.cut keeps any tie from crossing a face on the way
+    for (const sp of specs) {
+      const [e0, e1] = sp.ends ?? [];
+      if (sp.trimEnds || sp.trim || !e0 || !e1) continue;
+      sp.trimEnds = () => [e0.kind === 'person' ? faceR(e0) : 0, e1.kind === 'person' ? faceR(e1) : 0];
+    }
     arcs.set(specs, now);
     drawnTies = specs;
   }
@@ -2134,7 +2195,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       const d = Math.hypot(p.sx - x, p.sy - y);
       if (d < rad && (p.sz < bd)) { best = p; bd = p.sz; }
     }
-    if (best) return { kind: 'person', id: best.id };
+    if (best) return { kind: 'person', id: best.of ?? best.id };
     // a room's or place's name opens it too
     for (const m of markers.values()) {
       const r2 = m.lr;
@@ -2334,6 +2395,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       // still moving to a new place (a zoom respaces the map), fading or easing in size: stay awake,
       // or the map sleeps with faces caught mid-way, piled on each other
       if (Math.abs(p.tda - p.da) > 0.01 || Math.abs(p.tx - p.x) + Math.abs(p.ty - p.y) + Math.abs(p.tz - p.z) > 0.3 || Math.abs(p.vx) + Math.abs(p.vz) > 0.5 || Math.abs(p.tem - p.em) > 0.01 || Math.abs((hoverId === p.id ? 1 : 0) - p.lift) > 0.01) stir();
+      if (p.pop < 1) { p.pop = Math.min(1, p.pop + dt / POP); stir(); }
       p.da += (p.tda - p.da) * Math.min(1, dt * 5);
       p.em += (p.tem - p.em) * Math.min(1, dt * 6);
       if (dotsOn() && p.born === -1 && p.tda > 0.05) bear(p, births++);
@@ -2661,12 +2723,31 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     }
     // ties pass under the faces, and the hovered person's ties come forward
     {
+      // a face is clear of ties as soon as it is visible at all (not only once mostly in), out to its
+      // ring plus a small gap: the same radius a tie's own end is trimmed to (faceR)
       const cuts: { x: number; y: number; r: number }[] = [];
       for (const p of list) {
         if (!p.onScreen) continue;
-        if (asDots ? p.da * p.so > 0.5 : p.ta > 0.5) cuts.push({ x: p.sx, y: p.sy, r: asDots ? (dotPx(p) / 2) * 1.12 : (PORTRAIT_PX / 2) * (1 + p.lift * 0.35) });
+        if (asDots ? p.da * p.so > 0.04 : p.ta > 0.04) cuts.push({ x: p.sx, y: p.sy, r: asDots ? (dotPx(p) / 2) * 1.2 + 2 : (PORTRAIT_PX / 2) * (1 + p.lift * 0.35) + 3 });
       }
-      arcs.cut(cuts);
+      // the "+N" chips and badges are clear too: a tie never runs across a count
+      const boxes: { x: number; y: number; w: number; h: number }[] = [];
+      for (const b of chipPool) {
+        if (b.style.opacity === '0' || !b.textContent) continue;
+        const m = /translate3d\(([-\d.]+)px, ([-\d.]+)px/.exec(b.style.transform);
+        if (!m) continue;
+        const w = b.textContent.length * 6.6 + 18, x = +m[1], y = +m[2];
+        // a stack's chip hangs from its top left; a fan's is centred on its point
+        boxes.push(b.dataset.last ? { x: x - 3, y: y - 3, w: w + 6, h: 26 } : { x: x - w / 2 - 3, y: y - 13, w: w + 6, h: 26 });
+      }
+      for (const b of badges.values()) {
+        if (b.style.opacity === '0' || !b.textContent) continue;
+        const m = /translate3d\(([-\d.]+)px, ([-\d.]+)px/.exec(b.style.transform);
+        if (!m) continue;
+        const w = b.textContent.length * 7 + 20, x = +m[1], y = +m[2];
+        boxes.push({ x: x - w / 2 - 3, y: y - 15, w: w + 6, h: 30 });
+      }
+      arcs.cut(cuts, boxes);
       arcs.hot = rooms().hovered?.id ?? null;
       arcs.free = uiInsets ? { l: uiInsets.left, t: uiInsets.top, r: uiInsets.right, b: uiInsets.bottom } : { l: 0, t: 0, r: 0, b: 0 };
     }
@@ -2687,7 +2768,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       startLoop();
       setWorld(api);
       const w = window as unknown as { __rooms?: Record<string, unknown> };
-      w.__rooms = { ...(w.__rooms ?? {}), world: api, backend, store: useRooms, camera: rig, cityLayer, renderer, camLog, scene, skyline, cityTiles, fps: fpsReport, dots, flow, arcs, lowFx, markers, origin: () => origin, toLocal: (ll: { lat: number; lng: number }) => toLocal(origin, ll) };
+      w.__rooms = { ...(w.__rooms ?? {}), world: api, backend, store: useRooms, camera: rig, cityLayer, renderer, camLog, scene, skyline, cityTiles, fps: fpsReport, draws: () => drawn, dots, flow, arcs, lowFx, markers, origin: () => origin, toLocal: (ll: { lat: number; lng: number }) => toLocal(origin, ll) };
     },
     flyTo(n) {
       // "show on map": just what was asked for. A person is a close-up on them; a door or a place is

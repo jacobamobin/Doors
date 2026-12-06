@@ -5,6 +5,7 @@ import type { AgentEvent, Edge, Graph, NodeRef } from '@rooms/core';
 import { api, chatStream, isFixture, type BuildTotals, type Candidate, type Stats } from './api';
 import { clock } from './clock';
 import { indexGraph, sameRef, visible, type Index } from './graph';
+import { revealOrder, sliceGraph } from './appearances';
 import { chatLocal } from '@/catalog/local';
 import type { Block, ChatAnswer, Step } from '@/catalog/blocks';
 import { world } from '@/world/instance';
@@ -150,15 +151,22 @@ export const useRooms = create<RoomsState>((set, get) => {
   };
   const applyGraph = (raw: Graph) => {
     const g = visible(raw);
-    const { revealed, phase } = get();
-    // New nodes join the reveal queue: events and places first so people have somewhere to rise from.
+    const { revealed } = get();
+    // New nodes join the reveal queue, in the order they reach the map: rooms and places first so people
+    // have somewhere to stand, then people nearest to you outward. A run that is still going keeps
+    // adding people through this queue (in small batches, see the drain below), before and after ready.
+    const queued = new Set(queue);
     const fresh = [
       ...Object.keys(g.events),
       ...Object.keys(g.places),
       ...Object.keys(g.people),
-    ].filter((k) => !revealed.has(k) && !queue.includes(k));
-    if (phase === 'ready') for (const k of fresh) revealed.set(k, clock.now);
-    else queue.push(...fresh);
+    ].filter((k) => !revealed.has(k) && !queued.has(k));
+    if (fresh.length) {
+      queue.push(...fresh);
+      const sorted = revealOrder(g, get().origin, queue);
+      queue.length = 0;
+      queue.push(...sorted);
+    }
     set({ graph: g, index: indexGraph(g), revealVersion: get().revealVersion + 1 });
   };
   const scheduleRefetch = (gap = 1) => {
@@ -174,14 +182,19 @@ export const useRooms = create<RoomsState>((set, get) => {
 
   // Drain the reveal queue: at least 18 per second, faster when it is long, so a cached name still
   // finishes quickly and a 2,000-person graph arrives as a swarm rather than a 4-minute trickle.
-  let credit = 0;
+  let credit = 0, batchGap = 0;
   clock.onTick((dt) => {
     if (!queue.length) return;
-    // a long queue means the stream is already far ahead: catch up faster; once the server says ready,
-    // land the rest within about a second so ready follows the server's beat instead of our pacing
-    const rate = firmReady ? Math.max(80, queue.length * 2.5) : Math.min(400, Math.max(18, queue.length / 1.6));
+    // a long queue means the stream is already far ahead: catch up faster; before ready, once the
+    // server says so, land the rest within about a second so ready follows the server's beat. After
+    // ready the run is still adding people: they come in a steady stream of small batches
+    const live = get().phase === 'ready';
+    const rate = live ? Math.min(240, Math.max(30, queue.length * 1.5)) : firmReady ? Math.max(80, queue.length * 2.5) : Math.min(400, Math.max(18, queue.length / 1.6));
     credit += dt * rate;
-    if (credit < 1) return;
+    // a batch lands at most every 100 ms: one layout pass per batch, not one per frame
+    batchGap += dt;
+    if (credit < 1 || batchGap < 0.1) return;
+    batchGap = 0;
     const { revealed } = get();
     while (credit >= 1 && queue.length) {
       revealed.set(queue.shift()!, clock.now);
@@ -220,7 +233,7 @@ export const useRooms = create<RoomsState>((set, get) => {
         if (g && i.nodeId && (g.people[i.nodeId] || g.events[i.nodeId] || g.places[i.nodeId])) return;
         if (isFixture()) scheduleRefetch();
         else if (s.phase === 'ready') scheduleRefetch(3);
-        else if (s.phase === 'building' && !s.launchHold && chunkLoaded()) scheduleRefetch(8);
+        else if (s.phase === 'building' && !s.launchHold && chunkLoaded()) scheduleRefetch(3);
       },
       graph: (raw) => {
         applyGraph(raw);
@@ -228,7 +241,11 @@ export const useRooms = create<RoomsState>((set, get) => {
         readySyncing = false;
       },
       candidates: (c) => {
-        if (c.status === 'ready' && get().sessionId === id) mergeCandidates(c.candidates, !!c.stillLooking);
+        if (c.status === 'ready' && get().sessionId === id) {
+          mergeCandidates(c.candidates, !!c.stillLooking);
+          // the stream's list is the lookup's own; the cards' linked profiles come with one look at the API
+          a.candidates(id).then((r) => { if (r.status === 'ready' && get().sessionId === id) mergeCandidates(r.candidates, !!r.stillLooking || get().stillLooking); }).catch(() => {});
+        }
       },
       status: (st) => {
         // the server's own ready beat (depth 0-1 done) wins; anything after it is a quiet addition
@@ -244,7 +261,10 @@ export const useRooms = create<RoomsState>((set, get) => {
             refetch().catch(() => {}).finally(() => { firmReady = true; readySyncing = false; });
           });
         }
+        const wasDone = buildDone;
         buildDone = st.settled ?? (st.pending + st.running === 0 && st.done + st.dead > 0);
+        // the run finished: one last look, so the map holds everyone the agents found
+        if (buildDone && !wasDone && get().phase !== 'enter' && get().phase !== 'candidates') scheduleRefetch(1);
         if (st.pagesRead != null) set({ totals: { pagesRead: st.pagesRead, sourcesSearched: st.sourcesSearched ?? 0, peopleFound: st.peopleFound ?? 0, eventsFound: st.eventsFound ?? 0, linksFound: st.linksFound ?? 0 } });
       },
     });
@@ -275,6 +295,28 @@ export const useRooms = create<RoomsState>((set, get) => {
 
 
 
+  /**
+   * Dev only (`?s=<id>&replay=1`): play an existing session back as a live run. Nothing is fetched or
+   * written after the one read of the graph: the nearest people appear first, then it grows in steps
+   * through the same path a refetch takes (applyGraph, the reveal queue), so the map sees what a run does.
+   */
+  const replayOn = () => process.env.NODE_ENV !== 'production' && typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('replay');
+  const replay = (raw: Graph) => {
+    const total = Object.keys(raw.people).length;
+    const origin = get().origin;
+    // a step every 1.5 s, about 1.6x larger than the last, until the whole graph is in
+    const steps: number[] = [];
+    for (let n = 6; n < total; n = Math.ceil(n * 1.6)) steps.push(n);
+    steps.push(total);
+    const next = (i: number) => {
+      if (i >= steps.length || get().sessionId == null) return;
+      applyGraph(sliceGraph(raw, origin, steps[i]));
+      clock.after(1.5, () => next(i + 1));
+    };
+    next(0);
+    clock.after(1.5, () => set({ phase: 'ready', readyAt: clock.now }));
+  };
+
   const doResume = async (id: string) => {
       const a = await api();
       let loc: { lat: number; lng: number; located?: boolean } | null = null;
@@ -284,6 +326,7 @@ export const useRooms = create<RoomsState>((set, get) => {
         if (!raw?.meId || !raw.people[raw.meId]) throw new Error('no world yet');
         set({ sessionId: id, name: raw.people[raw.meId].name, origin: loc ? { lat: loc.lat, lng: loc.lng } : { lat: 43.6453, lng: -79.3806 }, located: loc?.located ?? true, phase: 'building', builtAt: clock.now, pickedEmpty: false });
         lastAgentAt = clock.now;
+        if (replayOn()) { replay(raw); return; }
         buildDone = null; firmReady = false; hasReady = false; readySince = null;
         openStream(a, id);
         // the graph just read is the current one: no second fetch, and no grace refetch when the
@@ -294,7 +337,11 @@ export const useRooms = create<RoomsState>((set, get) => {
         const { revealed } = get();
         for (const k of queue.splice(0)) revealed.set(k, clock.now);
         set({ revealVersion: get().revealVersion + 1 });
-        watchBuild(true);
+        // a reload of a world that already has people opens it at once (with the person page in the URL);
+        // a run still going keeps adding to it. Waiting for the server's ready beat here kept a finished
+        // world behind "Building your world" for up to 90 s whenever agents were still reading.
+        if (Object.keys(raw.people).length > 1) goReady();
+        else watchBuild(true);
       } catch {
         // gone or never built: start fresh
         forget();

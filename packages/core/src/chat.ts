@@ -43,7 +43,7 @@ export type Emit = (event: 'step' | 'lead' | 'answer' | 'done', data: unknown) =
 
 const MAX_STEPS = 6;
 const refSchema = z.object({ kind: z.enum(['person', 'event', 'place']), id: z.string() });
-const draftChannel = z.enum(['imessage', 'instagram', 'x', 'gmail']);
+const draftChannel = z.enum(['imessage', 'linkedin', 'instagram', 'x', 'gmail']);
 
 /** What the model passes to the final `answer` tool. The server fills in the heavy data from ids. */
 const modelBlock = z.discriminatedUnion('type', [
@@ -76,7 +76,7 @@ const TOOLS: OpenAI.Chat.ChatCompletionTool[] = [
   fn('search_sources', 'Full-text search over the public pages read so far.', { query: { type: 'string' } }, ['query']),
   fn('ask_swarm', 'Ask up to 64 small agents on the TELUS GPU to read the stored public pages for a fact the graph tools did not give (what a project does, where someone works or studied, who organised or judged something). About 4 s. Returns answers, each with a verbatim quote and its source page.', { question: { type: 'string' } }, ['question']),
   fn('shared_history', 'Events, projects and mutual people the user shares with a person.', { personId: { type: 'string' } }, ['personId']),
-  fn('draft_message', 'Draft a message to a person, researched and checked against the graph. `topic` is what the user wants to ask about when it is not a person (e.g. "a job at Aucctus", "robotics"); `aboutId` is a person to be introduced to. The draft it returns is final: show it with a draft block and never comment on its wording.', { toId: { type: 'string' }, aboutId: { type: 'string' }, topic: { type: 'string' }, target: { type: 'object', properties: { kind: { type: 'string' }, id: { type: 'string' } } }, channel: { type: 'string', enum: ['imessage', 'instagram', 'x', 'gmail'] } }, ['toId']),
+  fn('draft_message', 'Draft a message to a person, researched and checked against the graph. `topic` is what the user wants to ask about when it is not a person (e.g. "a job at Aucctus", "robotics"); `aboutId` is a person to be introduced to. The draft it returns is final: show it with a draft block and never comment on its wording.', { toId: { type: 'string' }, aboutId: { type: 'string' }, topic: { type: 'string' }, target: { type: 'object', properties: { kind: { type: 'string' }, id: { type: 'string' } } }, channel: { type: 'string', enum: ['imessage', 'linkedin', 'instagram', 'x', 'gmail'] } }, ['toId']),
   fn('research', 'Research a question on the open web. Needs the user to confirm: finish with a confirm block, do not call this to run it.', { question: { type: 'string' } }, ['question']),
   fn('add_event', 'Add an event from a link. Needs confirmation: finish with a confirm block.', { url: { type: 'string' } }, ['url']),
   fn('answer', 'Give the final answer as blocks. Always call this last.', {

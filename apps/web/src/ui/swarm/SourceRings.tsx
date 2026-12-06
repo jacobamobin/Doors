@@ -1,9 +1,8 @@
 'use client';
 /**
  * The sources view, in the launch sequence's ring style: your photo in the centre; around it a ring of the sites
- * read, each a logo tile with its page count (your own Devpost, GitHub, LinkedIn, Instagram and TikTok always
- * there, with what the rows say about each); beyond each tile, in its own arc, its pages as small dots that light
- * as they are read (memory colour for pages recalled from memory, grey outline for pages that could not be read);
+ * read, each a logo tile with its page count (your own profiles first, only the ones that are yours); beyond each tile, in its own arc, its pages as small dots that light
+ * as they are read (a calmer colour for pages fetched from an earlier run, grey outline for pages that could not be read);
  * and on the outer ring the people found, as their photos. Short soft spokes only. Everything is the session's
  * own rows.
  */
@@ -12,7 +11,8 @@ import { useRooms } from '@/state/store';
 import { portraitSrc, initials } from '@/world/atlas';
 import { useImg } from '../useImg';
 import { ownProfiles, profilesFromServer, tileStatus, type ProfileState } from '../profiles';
-import { siteLabel, type SwarmAgent, type SwarmProfile } from './data';
+import type { SwarmAgent, SwarmProfile } from './data';
+import { readSites } from './counts';
 import type { Track } from './Swarm';
 import { iconSrc } from './Cloud';
 import { brandPaths } from '../brands';
@@ -26,11 +26,9 @@ const DOT0 = 242;
 const DOT_STEP = 13;
 const DOT_MAX = 336;
 const FACE_R = 374;
-const OWN = ['Devpost', 'GitHub', 'LinkedIn', 'Instagram', 'TikTok'] as const;
-const HOSTS: Record<string, string> = { Devpost: 'devpost.com', GitHub: 'github.com', LinkedIn: 'linkedin.com', Instagram: 'instagram.com', TikTok: 'tiktok.com', Luma: 'lu.ma', Eventbrite: 'eventbrite.com', X: 'x.com', YouTube: 'youtube.com' };
 
 
-interface Site { site: string; host: string; pages: SwarmAgent[]; own: ProfileState | null }
+interface Site { site: string; host: string; pages: SwarmAgent[]; own: ProfileState | null; n: number; unit: 'profiles' | 'pages' }
 
 /** dots for one site's arc: rows of arcs outward from DOT0, as many as fit */
 function arcDots(n: number, a0: number, span: number) {
@@ -51,6 +49,8 @@ function arcDots(n: number, a0: number, span: number) {
 const short = (t: string) => {
   const n = siteName(t);
   if (n.length <= 14) return n;
+  // a long address keeps its last two parts ("blog.some-long-name.dev" -> "some-long-name.dev"), then is cut with an ellipsis
+  if (/^[\w-]+(\.[\w-]+)+$/.test(n)) { const two = n.split('.').slice(-2).join('.'); return two.length <= 18 ? two : `${two.slice(0, 17)}…`; }
   let out = '';
   for (const w of n.split(' ')) { if ((out ? out.length + 1 : 0) + w.length > 14) break; out = out ? `${out} ${w}` : w; }
   return out || n.slice(0, 14);
@@ -60,11 +60,10 @@ const ABSENT: ProfileState[] = ['notlinked', 'unconfirmed', 'none', 'unread'];
 function Tile({ s, x, y, live, i }: { s: Site; x: number; y: number; live: number; i: number }) {
   const mark = brandPaths(s.host) ?? brandPaths(s.site);
   const icon = useImg(mark ? null : iconSrc(s.host));
-  const done = s.pages.filter((a) => a.status === 'done' || a.status === 'cached').length;
-  // the number when there is one; else a word (Read, In memory, Reading, Not linked), never a bare 0
-  const st = tileStatus(done, live > 0, s.own);
+  // the count of what was read there (profiles or pages) with its unit; else one word (Reading), never a bare 0
+  const st = tileStatus(s.n, live > 0, s.own);
   const num = st.n != null ? st.n.toLocaleString('en-CA') : null;
-  const word = st.word;
+  const word = st.n != null ? (st.n === 1 ? s.unit.slice(0, -1) : s.unit) : st.word;
   const dim = !num && !live && (!s.own || ABSENT.includes(s.own) || s.own === 'blocked' || s.own === 'failed');
   return (
     <g className={`sr-tile ${dim ? 'empty' : ''} ${live ? 'live' : ''}`} transform={`translate(${x} ${y})`} style={{ ['--i' as string]: i }}>
@@ -92,7 +91,7 @@ function Face({ url, name, x, y, i }: { url: string; name: string; x: number; y:
   );
 }
 
-export function SourceRings({ agents, tracks, now, profiles }: { agents: SwarmAgent[]; tracks: Map<string, Track>; now: number; profiles?: SwarmProfile[] | null }) {
+export function SourceRings({ agents, tracks, now, profiles, profilesRead = null }: { agents: SwarmAgent[]; tracks: Map<string, Track>; now: number; profiles?: SwarmProfile[] | null; profilesRead?: Record<string, number> | null }) {
   const graph = useRooms((s) => s.graph);
   const picked = useRooms((s) => s.picked);
   const name = useRooms((s) => s.name);
@@ -100,27 +99,17 @@ export function SourceRings({ agents, tracks, now, profiles }: { agents: SwarmAg
   const you = useImg(portraitSrc(picked?.photoUrl ?? me?.photoUrl ?? null, 192));
   // core's own profile statuses when it sends them; else what the rows say
   const own = useMemo(() => (profiles?.length ? profilesFromServer(profiles) : ownProfiles(agents, { Devpost: picked?.devpost ?? me?.devpost, GitHub: picked?.github ?? me?.github, Instagram: me?.instagram })), [profiles, agents, picked, me]);
-  // the viewer's own work only (core marks agents on the people at an event they are at as ring 'event')
-  const pages = agents.filter((a) => (a.url || a.title) && a.ring !== 'event');
+  // the same sites and pages every other screen counts (counts.ts): your own profiles that are yours, then the
+  // other sites read for you. The biggest other sites get their own tile; the remainder share one "Web" tile.
   const sites = useMemo<Site[]>(() => {
-    const by = new Map<string, SwarmAgent[]>();
-    for (const a of pages) { const k = siteLabel(a); (by.get(k) ?? by.set(k, []).get(k)!).push(a); }
-    // your own profiles are always there; one core says is not yours (not linked, not confirmed) keeps none of
-    // the site's pages, which are then other people's
-    const list: Site[] = OWN.map((s) => {
-      const st = own.find((p) => p.site === s)?.state ?? null;
-      return { site: s, host: HOSTS[s], pages: st && ABSENT.includes(st) && profiles?.length ? [] : by.get(s) ?? [], own: st };
-    });
-    // any other site only when pages were read for you there (never a 0-page tile)
-    const readN = (as: SwarmAgent[]) => as.filter((a) => a.status === 'done' || a.status === 'cached').length;
-    const rest = [...by].filter(([s, as]) => !(OWN as readonly string[]).includes(s) && readN(as) > 0).sort((a, b) => readN(b[1]) - readN(a[1]));
-    // the biggest other sites get their own tile; the remainder share one "Web" tile
-    const named = rest.slice(0, 3), other = rest.slice(3).flatMap(([, as]) => as.filter((a) => a.status === 'done' || a.status === 'cached' || a.status === 'running' || a.status === 'extracting'));
-    for (const [s, as] of named) list.push({ site: s, host: HOSTS[s] ?? as.find((a) => a.host)?.host ?? s.toLowerCase(), pages: as, own: null });
-    if (other.length) list.push({ site: 'Web', host: 'web', pages: other, own: null });
+    const all = readSites(agents, own, !!profiles?.length, profilesRead);
+    const mine = all.filter((s) => s.own), rest = all.filter((s) => !s.own);
+    const list: Site[] = [...mine, ...rest.slice(0, 3)].map((s) => ({ site: s.site, host: s.host, pages: s.pages, own: s.own, n: s.n, unit: s.unit }));
+    const other = rest.slice(3).flatMap((s) => s.pages.filter((a) => a.status !== 'failed' && a.status !== 'queued'));
+    if (other.length) list.push({ site: 'Web', host: 'web', pages: other, own: null, n: other.filter((a) => a.status === 'done' || a.status === 'cached').length, unit: 'pages' });
     return list;
-  }, [pages, own]);
-  const K = sites.length;
+  }, [agents, own, profiles, profilesRead]);
+  const K = Math.max(1, sites.length);
   const span = (2 * Math.PI) / K;
   const people = graph ? Object.values(graph.people).filter((q) => q.id !== graph.meId && q.photoUrl).slice(0, 24) : [];
   return (

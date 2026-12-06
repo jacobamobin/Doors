@@ -3,7 +3,7 @@ import { sessionSwarm, swarmForget } from './swarm';
 import { agentTotals } from './swarmrun';
 import { upsertPerson, addEdge, HERE_NOW, LUMA_GOING, forgetGraphs, loadGraph } from './db';
 import { networkSize } from './graph';
-import { emptyCandidate, heldCandidates, normName, type Candidate } from './candidates';
+import { emptyCandidate, heldCandidates, normName, profileLinks, type Candidate } from './candidates';
 import { PgJobStore } from './queue.pg';
 import { enqueue, type EnqueueOutcome } from './queue';
 import { classifyEventUrl, classifyUserEventUrl } from './luma';
@@ -39,7 +39,7 @@ export async function getCandidates(sessionId: string): Promise<{ status: 'pendi
   if (!s) return null;
   const [job] = await sql()`select status, result from jobs where dedupe_key = ${'resolve_candidates:' + normName(s.name_input)}`;
   // stillLooking: the lookup hit its time box with searches still out (the list is what was found by then).
-  if (job?.status === 'done') return { status: 'ready', candidates: await pinnedPhotos((job.result?.data?.candidates as Candidate[]) ?? [emptyCandidate(s.name_input)]), ...(job.result?.data?.partial ? { stillLooking: true } : {}) };
+  if (job?.status === 'done') return { status: 'ready', candidates: await linkedProfilesSoon(await pinnedPhotos((job.result?.data?.candidates as Candidate[]) ?? [emptyCandidate(s.name_input)])), ...(job.result?.data?.partial ? { stillLooking: true } : {}) };
   // A dead lookup must not trap the user: they can still start from their name.
   if (job?.status === 'dead') return { status: 'ready', candidates: [emptyCandidate(s.name_input)] };
   // Hard cap from the moment the name was typed (CANDIDATE_CAP_MS, 12 s), queue wait and worker restarts included:
@@ -47,6 +47,31 @@ export async function getCandidates(sessionId: string): Promise<{ status: 'pendi
   const [age] = await sql()`select extract(epoch from now() - created_at) * 1000 as ms from sessions where id = ${sessionId}`;
   if (Number(age?.ms ?? 0) >= CANDIDATE_CAP_MS) return { status: 'ready', candidates: [...(await pinnedPhotos(await heldCandidates(s.name_input))), emptyCandidate(s.name_input)], stillLooking: true };
   return { status: 'pending', candidates: [] };
+}
+
+/** A candidate we hold shows every profile tied to them in person_links (LinkedIn, Instagram, X, their site, GitHub, Devpost), not only the
+ * page the cached lookup found them on. One query for the whole list; a failure leaves the list as it was. */
+const LINKS_BUDGET_MS = 400;
+/** linkedProfiles within a short budget: the list never waits on it. Past the budget the list goes out as it is, and the next poll
+ * (the page asks once more when a card has few profiles) brings the links. */
+function linkedProfilesSoon(cands: Candidate[]): Promise<Candidate[]> {
+  return Promise.race([linkedProfiles(cands), new Promise<Candidate[]>((res) => setTimeout(() => res(cands), LINKS_BUDGET_MS))]);
+}
+async function linkedProfiles(cands: Candidate[]): Promise<Candidate[]> {
+  const handles = cands.map((c) => c.devpost?.toLowerCase()).filter((h): h is string => !!h);
+  const ids = cands.map((c) => c.personId).filter((v): v is string => !!v);
+  if (!handles.length && !ids.length) return cands;
+  const rows = await sql()<{ id: string; h: string | null; github: string | null; links: string[] }[]>`
+    select p.id, lower(p.devpost) as h, p.github, coalesce(array_agg(l.url order by l.created_at) filter (where l.url is not null), '{}') as links
+    from people p left join person_links l on l.person_id = p.id
+    where not p.hidden and (lower(p.devpost) = any(${handles}::text[]) or p.id = any(${ids}::uuid[])) group by p.id`.catch(() => []);
+  if (!rows.length) return cands;
+  return cands.map((c) => {
+    const r = rows.find((x) => (c.personId && x.id === c.personId) || (c.devpost && x.h === c.devpost.toLowerCase()));
+    if (!r) return c;
+    const all = profileLinks(c.devpost, c.github ?? r.github, [...c.sources, ...r.links]);
+    return all.length > c.sources.length ? { ...c, sources: all } : c;
+  });
 }
 
 /** A candidate whose person chose their own photo (people.photo_pinned) shows that photo, not the one the cached lookup saw. */

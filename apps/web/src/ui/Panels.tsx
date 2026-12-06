@@ -7,10 +7,12 @@ import { isDemo } from '@/state/api';
 import { hostOf } from './Avatar';
 import { parseUrl } from './url';
 import { LogoTile, Faces, TileRow } from './ring';
-import { sourceOf } from './swarm/data';
+import { sourceOf, useLatestSwarm } from './swarm/data';
+import { useRun } from './swarm/useRun';
 import { loadImage } from './images';
 import { cleanMsg, plural } from './format';
 import { laneLine } from './profiles';
+import { rowTitle } from './swarm/words';
 
 /** a page's line in words: a lane's raw tool line ("Lane 5: read_stored https://…") as a sentence, a bare url as its site */
 const pageLine = (raw: string, url: string) => {
@@ -215,6 +217,8 @@ export function SourcesPanel() {
   const evs = useRooms((s) => s.agentEvents);
   const graph = useRooms((s) => s.graph);
   const answers = useRooms((s) => s.answers.length);
+  const swarm = useLatestSwarm();
+  const { counts } = useRun(swarm);
   type Row = { url: string; title: string; status: string; result: string | null; people: Set<string>; events: Set<string>; count: number };
   const sources = useMemo((): Row[] => {
     // one row per page: it appears when an agent starts reading it, and settles when it finishes
@@ -246,7 +250,7 @@ export function SourcesPanel() {
       const k = keyOf(s);
       if (done.has(k)) continue;
       const list = groups.get(k)!;
-      if (list.length < 3) { for (const x of list) out.push({ ...x, title: pageLine(x.title, x.url), result: x.result && (laneLine(cleanMsg(x.result)) ? null : cleanMsg(x.result)), count: 1 }); done.add(k); continue; }
+      if (list.length < 3) { for (const x of list) out.push({ ...x, title: rowTitle({ title: pageLine(x.title, x.url), url: x.url }), result: x.result && (laneLine(cleanMsg(x.result)) ? null : cleanMsg(x.result)), count: 1 }); done.add(k); continue; }
       done.add(k);
       const people = new Set<string>(), events = new Set<string>();
       for (const x of list) { x.people.forEach((p) => people.add(p)); x.events.forEach((e) => events.add(e)); }
@@ -266,11 +270,14 @@ export function SourcesPanel() {
     }
     return [...m.values()].sort((a, b) => b.n - a.n).slice(0, 8);
   }, [sources]);
+  // the header's count is the same pages-read number every other screen shows (counts.ts: pages read for you, each once);
+  // before the run reports, the pages listed here
+  const pagesN = swarm && counts.pages > 0 ? counts.pages : sources.reduce((n, s) => n + s.count, 0);
   // once ready it is a pill above the answer column, so an answer never has to hide it
   const show = (phase === 'building' || phase === 'ready') && sources.length > 0 && (phase === 'ready' || answers === 0);
   return (
     <div className={`side right glass reveal ${show ? '' : 'off'} ${phase === 'ready' ? 'ticker' : ''}`}>
-      <div className="side-hd"><b>Sources</b><span className="sp" /><span className="tnum"><Counter value={sources.reduce((n, s) => n + s.count, 0)} /> pages</span></div>
+      <div className="side-hd"><b>Sources</b><span className="sp" /><span className="tnum"><Counter value={pagesN} /> {pagesN === 1 ? 'page' : 'pages'}</span></div>
       <div className="side-body">
         {sites.length > 1 && <TileRow label="Pages by site">{sites.map((x, k) => <LogoTile key={x.site} site={x.site} host={x.host} n={x.n} live={x.live} i={k} />)}</TileRow>}
         {sources.slice(0, 40).map((s) => (

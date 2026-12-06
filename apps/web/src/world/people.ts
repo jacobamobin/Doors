@@ -35,6 +35,10 @@ export interface PersonSprite {
   ox: number; oy: number; oz: number;
   /** shown in its stack (eased 0..1) and its place there (0 on top) */
   so: number; rank: number;
+  /** arrival, 0..1 over about 250 ms: a short scale and fade when a face first appears */
+  pop: number;
+  /** a ghost: the person this is an older appearance of (the sprite's own id is "person~place") */
+  of?: string;
   // screen cache for picking
   sx: number; sy: number; sz: number; onScreen: boolean;
 }

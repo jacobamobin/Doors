@@ -3,15 +3,16 @@
 import { useState } from 'react';
 import type { Block } from './blocks';
 import { PassFace, PassRow } from '@/ui/StreetPass';
-import { More } from './cards';
+import { More, capOf } from './cards';
 
 /** A pass from today shows its time only (the row stays one line). */
 const torontoDay = (t: string | number) => new Date(t).toLocaleDateString('en-CA', { timeZone: 'America/Toronto' });
 const isToday = (iso: string | null | undefined) => !!iso && torontoDay(iso) === torontoDay(Date.now());
 
-export function PassesBlock({ block, cap = 6 }: { block: Extract<Block, { type: 'passes' }>; cap?: number }) {
+export function PassesBlock({ block, cap: cap0 = 6 }: { block: Extract<Block, { type: 'passes' }>; cap?: number }) {
   const [all, setAll] = useState(false);
   const [copied, setCopied] = useState(false);
+  const cap = capOf(block.passes.length, cap0);
   const shown = all ? block.passes : block.passes.slice(0, cap);
   const f = block.followUp;
   return (
