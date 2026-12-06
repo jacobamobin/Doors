@@ -48,6 +48,9 @@ export interface SwarmAgent {
   /** core's site key for the page (devpost, github, linkedin, instagram, tiktok, x, youtube, luma, personal, web) and its title without the site suffix */
   site?: string | null;
   shortTitle?: string | null;
+  /** core's gpu.ring: 'own' is the viewer's own work, 'event' an agent on the people at an event they are at
+   * (absent on rows from before core sent it: those count as own) */
+  ring?: 'own' | 'event';
 }
 /** One of the picked person's own profiles with core's true status for it (core Swarm.profiles). */
 export interface SwarmProfile { platform: string; url: string | null; domain: string | null; status: 'read' | 'recalled' | 'blocked' | 'reading' | 'not linked' | 'not attached' | 'unread'; note: string | null }
@@ -194,6 +197,7 @@ function normalize(raw: unknown): Swarm | null {
       title: sstr(o.title),
       host: sstr(o.domain) ?? hostname(url) ?? (typeof o.source === 'string' && !/^https?:/.test(o.source) ? o.source : null),
       depth: num(o.depth) ?? undefined,
+      ...(g?.ring === 'own' || g?.ring === 'event' ? { ring: g.ring } : {}),
       parentId: sstr(o.parentId),
       startedAt: tms(o.startedAt),
       finishedAt: tms(o.finishedAt),
