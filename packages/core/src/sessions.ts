@@ -92,6 +92,9 @@ export async function pickCandidate(sessionId: string, candidateId: string): Pro
     // Their public GitHub relationships as ties (in the background: depth 3 never holds ready). Keyed by person, so a returning viewer's cached run links its people at once.
     const [gh] = await db`select github from people where id = ${person.id}`.catch(() => []);
     if (gh?.github) await enqueue(jobs, sessionId, { kind: 'github_ties', key: person.id, payload: { personId: person.id, login: gh.github } }, 3);
+    // People named with them in their own public LinkedIn posts (only a profile already in their person_links; once a week per profile).
+    const [li] = await db`select url from person_links where person_id = ${person.id} and platform = 'linkedin' and url ~* 'linkedin\\.com/in/' limit 1`.catch(() => []);
+    if (li?.url && process.env.BRIGHTDATA_API_KEY) await enqueue(jobs, sessionId, { kind: 'linkedin_ties', key: person.id, payload: { personId: person.id, url: li.url } }, 3);
     // Events the owner is registered for that have not ended (HackAI) are part of ready; finished ones arrive in the background after it.
     await enqueueRemembered(sessionId, person.id, 'front');
     await db`update sessions set status = 'building' where id = ${sessionId}`;
