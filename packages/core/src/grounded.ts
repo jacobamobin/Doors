@@ -257,7 +257,7 @@ export function researchEvidence(r: DraftResearch): string[] {
 export const CHANNEL_CAP: Record<Channel, number> = { imessage: 320, x: 280, instagram: 320, gmail: 1100 };
 const META = /\b(?:this|the|a|my) (?:draft|template|message)\b(?! (?:is|was) (?:sent|not sent))|\bstarting point\b|\bplaceholder\b|\bgeneric\b|\bas an ai\b|\bthe tool\b|\[[^\]]{2,}\]|\{[^}]{2,}\}|\bTODO\b|\bfeel free to (?:edit|adjust|tweak)\b/i;
 /** Feelings or reasons the facts never state. */
-const INVENTED = /\b(?:was|were) (?:so )?fun\b|\bfun to build\b|\bwork(?:ed)? (?:so )?well\b|\bi know you(?! (?:are|'re) (?:a|an|the)\b)|\byou know how\b|\bfeels like (?:time|a good)\b|\bbig fan\b|\bi'?ve heard\b|\bi admire\b|\bhope (?:this|you're|you are) (?:finds|doing)\b|\breaching out\b|\btouching base\b/i;
+const INVENTED = /\b(?:was|were) (?:so )?fun\b|\bfun to build\b|\bwork(?:ed)? (?:so )?well\b|\bi know you(?! (?:are|'re) (?:a|an|the)\b)|\byou know how\b|\bfeels like (?:time|a good)\b|\bbig fan\b|\bi'?ve heard\b|\bi admire\b|\bhope (?:this|you're|you are) (?:finds|doing)\b|\breaching out\b|\btouching base\b|\bi figured\b|\bfigured i'?d\b|\bon my radar\b|\bwould be great\b/i;
 const PRONOUN = /\b(?:he|she|him|her|his|hers|himself|herself)\b/i;
 const CLAIMS_OPENING = /\b(?:is|are|you'?re|you are|they'?re|team'?s|team is)\s+(?:currently\s+|actively\s+)?hiring\b|\b(?:the|an?|your) (?:open|new)? ?(?:role|position|opening|job posting)\b(?! at)|\bopen (?:roles?|positions?)\b|\bthe opening\b/i;
 const PAST_WORDS = /\b(?:were|was|went|attended|met at|had a|it was|last (?:week|month)|loved|enjoyed|great time|good to see you at)\b/i;
