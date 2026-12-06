@@ -188,6 +188,8 @@ export class Arcs {
     svg.appendChild(this.layer);
     this.tip = document.createElement('div');
     this.tip.className = 'arc-tip';
+    // solid, with a light shadow: it reads over faces and ties
+    Object.assign(this.tip.style, { background: '#fff', backdropFilter: 'none', webkitBackdropFilter: 'none', boxShadow: '0 2px 10px rgba(20,20,30,0.14), 0 0 0 1px rgba(20,20,30,0.07)', zIndex: '4' } as Partial<CSSStyleDeclaration>);
     host.appendChild(this.tip);
     // the tip never outlives the hover: any click, scroll, key or camera move clears it
     const hide = () => this.hideTip();
