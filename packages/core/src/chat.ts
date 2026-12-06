@@ -12,7 +12,7 @@ import { nicheQuestion, nicheSearch, nicheLead, nicheJsRegex, nicheEventMatch } 
 import { routeOf, JOB_RE, INTRO_RE, CONNECT_RE, DOOR_RE, TEAM_RE, COMING_UP_RE, BUILT_MOST_RE } from './route';
 import { parseCityQuestion, torontoDate, torontoDateTime, upcomingOnly } from './cityq';
 import { findEventsByWords, listAttendees, listCityEvents, listPosts } from './citydb';
-import { draftMessage, draftFacts, momentsBetween, pickChannel, type Channel, type Draft } from './draft';
+import { draftMessage, draftFacts, momentsBetween, pickChannel, type Channel, type Draft, type DraftArgs } from './draft';
 import { computeDoor, knows, pathBetween, sharedHistory } from './graph';
 import { searchWeb } from './fetch';
 import { frontier } from './llm';
@@ -188,14 +188,42 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   }
 
   // "How do I get introduced to X?": the strongest route (teammates first) in code, with the bridge as the intro card; the draft goes to the bridge.
-  const introQ = INTRO_RE.test(text) ? /(?:introduced|intro'?d|introduce me) to\s+(.+?)\s*[?.!]*$/i.exec(text) : null;
+  const introQ = INTRO_RE.test(text) ? /(?:introduced|intro'?d|introduce me) to\s+(.+?)\s*[?.!]*$/i.exec(text)
+    : /^(?:please\s+)?(?:write|draft|get)\s+(?:me\s+)?(?:an?\s+)?intro(?:duction)?\s+to\s+(.+?)\s*[?.!]*$/i.exec(text);
   if (introQ) {
     const target = findPersonLoose(g, introQ[1]);
     const c = target ? describeConnection(g, g.meId, target.id) : null;
     if (target && c) {
       step({ tool: 'path_between', label: `Finding the best route to ${firstName(target.name)}`, nodes: [{ kind: 'person', id: g.meId }, ...c.steps.map((s) => ({ kind: 'person' as const, id: s.personId }))] });
       const via = c.steps.length > 1 ? g.people[c.steps[0].personId] : null;
-      emit('answer', { blocks: introBlocks(g, target, c.steps, c.strength), followUps: via ? [`Draft a message to ${via.name} asking for an intro to ${target.name}`, `How do ${firstName(via.name)} and ${firstName(target.name)} connect?`] : [`Draft a message to ${target.name}`] } satisfies Answer); emit('done', {}); return;
+      const route: Answer = { blocks: introBlocks(g, target, c.steps, c.strength), followUps: via ? [`How do ${firstName(via.name)} and ${firstName(target.name)} connect?`, 'Who should I meet next?'] : ['Who should I meet next?'] };
+      // The route first (no wait), then the same answer with the draft in it: to the bridge about the target, or to the target when direct.
+      emit('answer', route);
+      // Direct: a note to them introducing yourself (they asked to meet them, not to catch up).
+      const draft = await draftBlock({ g, sessionId: a.sessionId, drafts: new Map() }, via ? via.id : target.id, via ? target.id : null, step, via ? null : { kind: 'meet' }).catch(() => null);
+      if (draft) emit('answer', { ...route, blocks: [...route.blocks, draft] } satisfies Answer);
+      emit('done', {}); return;
+    }
+  }
+
+  // "Draft a message to X" / "... asking for an intro to Y": the draft itself, built in code, in one answer (no second "draft it?" turn).
+  const team = TEAM_PURPOSE_RE.exec(text);
+  const dq = DRAFT_RE.exec(team ? text.slice(0, team.index) : text);
+  if (dq) {
+    const to = findPersonLoose(g, dq[1]);
+    const about = dq[2] ? findPersonLoose(g, dq[2]) : null;
+    // "about <a topic>" (a company, a niche) is left to the model; a person, or no "about", is drafted here.
+    if (to && to.id !== g.meId && (!dq[2] || (about && about.id !== to.id && about.id !== g.meId))) {
+      // Team up: for the event named, else the one the user is at now.
+      const onNow = Object.values(g.events).find((e) => isOn(e) && g.edges.some((x) => x.src.id === g.meId && x.dst.id === e.id));
+      const purpose = team && !about ? { kind: 'team' as const, event: team[1]?.trim() || onNow?.name || null } : null;
+      const draft = await draftBlock({ g, sessionId: a.sessionId, drafts: new Map() }, to.id, about?.id ?? null, step, purpose).catch(() => null);
+      if (draft) {
+        const lead = about ? `Here is a draft asking ${firstName(to.name)} for an intro to ${about.name}. Nothing is sent.`
+          : purpose ? `Here is a draft asking ${firstName(to.name)} to team up${purpose.event ? ` for ${purpose.event}` : ''}. Nothing is sent.` : `Here is a draft to ${to.name}. Nothing is sent.`;
+        emit('answer', { blocks: [{ type: 'text', text: lead }, draft], followUps: about ? [`How do ${firstName(to.name)} and ${firstName(about.name)} connect?`] : [`How do ${firstName(to.name)} and I connect?`] } satisfies Answer);
+        emit('done', {}); return;
+      }
     }
   }
 
@@ -588,7 +616,26 @@ function peopleAt(g: Graph, eventId: string, known: Set<string>): string[] {
   return [...ids].sort((x, y) => Number(known.has(y)) - Number(known.has(x)));
 }
 
-async function getDraft(c: Ctx, toId: string, aboutId: string | null, target: NodeRef | null, channel: Channel | null): Promise<Draft> {
+/** "draft a message to <name>", optionally "asking for an intro to <name>" / "about <name>". */
+const DRAFT_RE = /^(?:please\s+)?(?:draft|write|send)\s+(?:a\s+|an\s+)?(?:short\s+)?(?:message|note|dm|email|text)\s+to\s+(.+?)(?:\s+(?:asking\s+(?:for\s+)?(?:an?\s+)?intro(?:duction)?\s+to|about|for an intro to)\s+(.+?))?\s*[?.!]*$/i;
+/** "... asking to team up", "... about teaming up", "... to team up (for X)": the stated purpose, cut off the name before matching. */
+const TEAM_PURPOSE_RE = /\s+(?:asking\s+(?:them\s+|him\s+|her\s+)?(?:if they want\s+)?to|about|to|for)\s+(?:team(?:ing)?\s+up|join(?:ing)?\s+(?:my|our)\s+team|build(?:ing)?\s+together)(?:\s+(?:for|at)\s+(.+?))?\s*[?.!]*$/i;
+
+/** A draft block (to, about, channel, body, evidence from the draft rules), with its step. Never invents: draftMessage cites only shared facts. */
+async function draftBlock(c: Ctx, toId: string, aboutId: string | null, step: (s: Step) => void, purpose: DraftArgs['purpose'] = null): Promise<Block> {
+  step({ tool: 'draft_message', label: `Drafting a message to ${firstName(c.g.people[toId]?.name ?? 'them')}`, nodes: [{ kind: 'person', id: toId }, ...(aboutId ? [{ kind: 'person' as const, id: aboutId }] : [])] });
+  const target: NodeRef = { kind: 'person', id: aboutId ?? toId };
+  const d = await getDraft(c, toId, aboutId, target, null, purpose);
+  const f = draftFacts(c.g, c.g.meId, toId, aboutId);
+  const nm = (id: string) => firstName(c.g.people[id]?.name ?? '');
+  const evidence = [
+    ...f.meTo.projects.map((t) => `You and ${nm(toId)} built "${t}"`), ...f.meTo.events.map((e) => `You and ${nm(toId)} were both at ${e}`),
+    ...(aboutId ? [...f.toAbout.projects.map((t) => `${nm(toId)} and ${nm(aboutId)} built "${t}"`), ...f.toAbout.events.map((e) => `${nm(toId)} and ${nm(aboutId)} were both at ${e}`)] : []),
+  ].slice(0, 6);
+  return { type: 'draft', toId, aboutId, target, draft: { channel: d.channel, subject: d.subject, body: d.body, blurb: d.blurb }, evidence };
+}
+
+async function getDraft(c: Ctx, toId: string, aboutId: string | null, target: NodeRef | null, channel: Channel | null, purpose: DraftArgs['purpose'] = null): Promise<Draft> {
   const { g } = c;
   const to = g.people[toId], me = g.people[g.meId];
   if (!to || !me) throw new Error('unknown person');
@@ -596,12 +643,12 @@ async function getDraft(c: Ctx, toId: string, aboutId: string | null, target: No
   if (!aboutId && target?.kind === 'person' && target.id !== toId && g.people[target.id]) aboutId = target.id;
   const t = target && inGraph(g, target) ? target : aboutId && g.people[aboutId] ? ({ kind: 'person', id: aboutId } as NodeRef) : ({ kind: 'person', id: toId } as NodeRef);
   const ch = channel ?? pickChannel(to, 'in');
-  const key = [toId, aboutId, t.kind, t.id, ch].join('|');
+  const key = [toId, aboutId, t.kind, t.id, ch, purpose?.kind ?? '', purpose?.event ?? ''].join('|');
   const hit = c.drafts.get(key);
   if (hit) return hit;
   const d = await draftMessage({
     me, to, about: aboutId ? g.people[aboutId] ?? null : null, target: t, targetName: nameOf(g, t),
-    evidence: g.edges.filter((e) => e.src.id === toId || e.dst.id === toId).slice(0, 5).map((e) => e.evidence), channel: ch, moments: momentsBetween(g, g.meId, toId), facts: draftFacts(g, g.meId, toId, aboutId && g.people[aboutId] ? aboutId : null),
+    purpose, evidence: g.edges.filter((e) => e.src.id === toId || e.dst.id === toId).slice(0, 5).map((e) => e.evidence), channel: ch, moments: momentsBetween(g, g.meId, toId), facts: draftFacts(g, g.meId, toId, aboutId && g.people[aboutId] ? aboutId : null),
   });
   c.drafts.set(key, d);
   return d;
