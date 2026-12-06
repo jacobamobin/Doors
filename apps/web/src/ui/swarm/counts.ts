@@ -91,8 +91,9 @@ export function runCounts(o: { swarm: Swarm | null; sites: readonly ReadSite[]; 
   // the server's slots in use; while it reports none but the stream shows lanes at work, the lanes
   const seen = o.lanes ? (inUse != null && (inUse > 0 || o.lanes.active === 0) ? inUse : o.lanes.active) : inUse;
   const most = [run?.peak, run?.width, o.lanes?.width, seen].filter((v): v is number => v != null && v > 0);
-  // before the worker has claimed the run there is no measured width yet: the run's configured size stands in until it reports
-  const agents = most.length ? Math.max(...most) : run?.planned && run.maxWidth ? run.maxWidth : null;
+  // the run's agents are its lanes (maxWidth): all of them start, and each waits its turn for a model call when the GPUs are
+  // shared or busy, so the count is the run's own size; how many hold a call right now is `working`
+  const agents = run?.maxWidth && run.maxWidth > 0 ? Math.max(run.maxWidth, ...most) : most.length ? Math.max(...most) : null;
   return {
     agents,
     working: agents == null ? null : Math.min(agents, seen ?? 0),
