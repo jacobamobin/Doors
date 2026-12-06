@@ -5,7 +5,7 @@ import { z } from 'zod';
  * Parsers keep doing structure; these add what a reader can see on a page. Nothing is stored unless code can tie it to a
  * source page, and every tie or role also needs a verbatim quote that is found in that page and a second "supported" call.
  */
-export type AgentRole = 'reader' | 'profile' | 'scout' | 'relationship' | 'company' | 'event' | 'verifier' | 'answer';
+export type AgentRole = 'reader' | 'sources' | 'profile' | 'scout' | 'relationship' | 'company' | 'event' | 'verifier' | 'answer';
 export const EXTRACTOR = 'qwen-telus';
 
 export interface StoredPage { url: string; title: string; markdown: string }
