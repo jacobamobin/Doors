@@ -25,7 +25,7 @@ export interface FlowIn {
 
 const TRAIL = 9;
 const STEP = 0.012;
-const LAP = 2.4; // seconds per run
+const LAP = 3.4; // seconds per run: unhurried
 
 export class FlowLayer {
   readonly sprite: THREE.Sprite;

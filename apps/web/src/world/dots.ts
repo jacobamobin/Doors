@@ -76,7 +76,8 @@ export class DotLayer {
     const flying = float(1).sub(step(1, tr));
     const hidden = born.mul(step(age, 0)); // born in the future: not yet
     const isMe = step(2.5, iDat.x);
-    const breathe = float(1).add(sin(now.mul(1.7)).mul(0.04).mul(isMe));
+    // you: one soft swell as you land, then still (nothing on the map breathes for ever)
+    const breathe = float(1).add(sin(clamp(age.sub(TRAVEL), 0, 1.2).mul(Math.PI / 1.2)).mul(0.08).mul(isMe).mul(born));
     const size = iPos.w.mul(breathe).mul(float(1).add(flying.mul(0.15)));
 
     const centre = Fn(() => {
@@ -112,10 +113,10 @@ export class DotLayer {
       const known = step(1.5, tier).mul(float(1).sub(isMe));
       const hop = step(0.5, tier).mul(float(1).sub(step(1.5, tier)));
       const out = float(1).sub(step(0.5, tier));
-      const rw = isMe.mul(0.2).add(known.mul(0.15)).add(hop.mul(0.13)).add(out.mul(0.06));
+      const rw = isMe.mul(0.24).add(known.mul(0.15)).add(hop.mul(0.13)).add(out.mul(0.06));
       const ringA = known.add(hop.mul(dash)).add(out.mul(0.55)).add(isMe);
       const ring = smoothstep(0.99, 1.02, r).mul(smoothstep(rw.add(1.02), rw.add(0.99), r)).mul(ringA).mul(float(1).sub(iCol.y.mul(0.55)));
-      const ringCol = isMe.greaterThan(0.5).select(vec3(0.1, 0.09, 0.085), out.greaterThan(0.5).select(vec3(0.62, 0.6, 0.58), accent));
+      const ringCol = isMe.greaterThan(0.5).select(accent, out.greaterThan(0.5).select(vec3(0.62, 0.6, 0.58), accent));
       // the face: photo inside a clean white rim
       const disc = smoothstep(1.0, 0.95, r);
       const inner = smoothstep(0.86, 0.82, r);
@@ -125,7 +126,7 @@ export class DotLayer {
       const quiet = mix(photo, mix(vec3(grey), vec3(1, 1, 1), 0.3), dim.mul(0.75));
       const face = mix(vec3(1, 1, 1), quiet, inner);
       // pulled forward: a soft accent glow behind the face
-      const glowA = smoothstep(1.7, 1.0, r).mul(emph).mul(0.35);
+      const glowA = smoothstep(1.7, 1.0, r).mul(max(emph, isMe.mul(0.7))).mul(0.35); // you always carry a soft warm halo
       let rgb = mix(vec3(0.12, 0.1, 0.08), accent, glowA.div(max(sh.add(glowA), 0.001)));
       let a = max(sh, glowA);
       rgb = mix(rgb, accent, ripple.div(max(a.add(ripple), 0.001)));

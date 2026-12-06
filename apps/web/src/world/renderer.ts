@@ -42,6 +42,8 @@ const PERSON_Y = 18;
 const PORTRAIT_PX = 30;
 /** the home camera heading; the venue-less arc fans out up-screen of the user from it */
 const HOME_HEADING = 0.22;
+/** ties drawn by default (your strongest); the rest show on hover */
+const DEFAULT_TIES = 8;
 const UP = Math.atan2(-Math.cos(HOME_HEADING), -Math.sin(HOME_HEADING));
 const MASK = 2048;
 /** fit(): points above this height are label anchors */
@@ -62,6 +64,8 @@ interface Marker {
   rise: number; vr: number; tr: number;
   /** measured label size, for overlap tests */
   lw?: number; lh?: number;
+  /** the label spot used last frame: tried first, so labels hold still while the camera moves */
+  lopt?: number;
   /** when the label was last measured (ms); a label measured hidden or before its font has no size */
   lAt?: number;
   /** where its label was drawn this frame (screen rect), null when hidden: labels are click targets */
@@ -259,7 +263,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   cityTiles.load(origin);
 
   // the user's own ground marker
-  const youRing = new THREE.Mesh(new THREE.RingGeometry(0.86, 1, 96).rotateX(-Math.PI / 2), new THREE.MeshBasicNodeMaterial({ color: '#16161a', transparent: true, opacity: 0.35, depthWrite: false }));
+  const youRing = new THREE.Mesh(new THREE.RingGeometry(0.86, 1, 96).rotateX(-Math.PI / 2), new THREE.MeshBasicNodeMaterial({ color: '#d4552a', transparent: true, opacity: 0.32, depthWrite: false }));
   youRing.position.y = 0.6;
   youRing.renderOrder = 2;
   scene.add(youRing);
@@ -297,7 +301,10 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   /** screen px covered by UI on each side (WorldApi.setInsets); null until the UI says */
   let uiInsets: { left: number; right: number; top: number; bottom: number } | null = null;
   /** 2D (straight down) or 3D (pitched): the user's choice, kept for the session */
-  let viewMode: ViewMode = (() => { try { return sessionStorage.getItem('doors.viewMode') === '2d' ? '2d' : '3d'; } catch { return '3d'; } })();
+  // the map always opens in 3D (the white city standing up is the first thing anyone should see);
+  // 2D is a choice for this visit, not something a reload brings back
+  let viewMode = '3d' as ViewMode;
+  try { sessionStorage.removeItem('doors.viewMode'); } catch { /* private mode */ }
   rig.flat = viewMode === '2d';
   /** the pitch the camera last landed at: zooming far out eases it flatter, zooming back in returns to it */
   let pitchGoal = 1.12;
@@ -306,14 +313,15 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     mode: (m) => setViewMode(m),
     north: () => { camNote('compass: north up'); const s = rig.destination(); rig.glide({ ...s, heading: 0 }, 0.6); },
     home: () => { camNote('home button'); flyHome(); },
+    turn: (rad) => rig.turn(rad),
   });
+  rig.onTurned = () => mapUi.turned();
   mapUi.setMode(viewMode);
   mapUi.setVisible(false);
   let mapUiOn = false, dockAt = 0;
   function setViewMode(m: ViewMode) {
     if (m === viewMode) return;
     viewMode = m;
-    try { sessionStorage.setItem('doors.viewMode', m); } catch { /* private mode: this page only */ }
     mapUi.setMode(m);
     rig.userTilted = false;
     const cur = rig.destination();
@@ -356,8 +364,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide });
       const y = positionLocal.y;
       m.colorNode = mix(upcoming ? color('#ffffff') : color(ACCENT), color(ACCENT), solid);
-      // a beacon is a solid column of the accent, lightening a little toward its top
-      m.opacityNode = mix(float(1).sub(y).pow(1.35).mul(upcoming ? 0.95 : 0.72), mix(float(0.92), float(0.6), y), solid).mul(opacity);
+      // a beacon is a slim column of the accent, soft and fading toward its top (never a slab)
+      m.opacityNode = mix(float(1).sub(y).pow(1.35).mul(upcoming ? 0.95 : 0.72), mix(float(0.8), float(0.12), y.pow(0.8)), solid).mul(opacity);
       // the door's light blooms (see `glow`): strongest at its foot, fading up the beam
       if (fx === 'high') m.mrtNode = mrt({ emissive: vec4((upcoming ? color('#ffffff') : color(ACCENT)).mul(float(1).sub(y).pow(2).mul(opacity).mul(0.55)), 1) });
       const beam = new THREE.Mesh(pillarGeo, m);
@@ -371,7 +379,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       cap.scale.setScalar(5.2);
       cap.name = 'cap';
       const dm = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
-      const pulse = sin(time.mul(2.2)).mul(0.5).add(0.5);
+      const pulse = sin(time.mul(1.2)).mul(0.5).add(0.5); // a slow breath, never a flash
       dm.colorNode = color(ACCENT);
       const r = positionLocal.xz.length();
       dm.opacityNode = smoothstep(1, 0.86, r).mul(mix(float(0.1), float(0.34), smoothstep(0.75, 0.98, r))).mul(opacity).mul(mix(float(0.85), float(1.15), pulse));
@@ -440,12 +448,23 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   const stackV = new THREE.Vector3(), camRight = new THREE.Vector3(), camUp = new THREE.Vector3();
   const stackCells = new Map<string, { x: number; y: number; head: PersonSprite; members: PersonSprite[] }[]>();
   const stackList: PersonSprite[] = [];
+  /** where each face would stand on screen this frame, before stacking */
+  const stackAt = new Map<PersonSprite, [number, number]>();
   /** faces shown on a stack before the rest fold into its "+N" chip */
   const STACK = 3;
   /** each face in a stack sits this many face widths right of the one above it */
   const STACK_STEP = 0.58;
   /** a stack fanned out by a click on its chip; it folds again when the zoom moves on */
   let fanned: { id: string; d: number } | null = null;
+  // event labels hang from their door on a thin leader with a small pin at the foot of the label's line
+  const leaderSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  Object.assign(leaderSvg.style, { position: 'absolute', left: '0', top: '0', width: '100%', height: '100%', pointerEvents: 'none', overflow: 'visible' } as Partial<CSSStyleDeclaration>);
+  const leaderPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  Object.assign(leaderPath.style, { fill: 'none', stroke: 'rgba(38,38,44,0.45)', strokeWidth: '1', strokeLinecap: 'round' } as Partial<CSSStyleDeclaration>);
+  const leaderPins = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  Object.assign(leaderPins.style, { fill: '#d4552a', stroke: '#fff', strokeWidth: '1.5' } as Partial<CSSStyleDeclaration>);
+  leaderSvg.append(leaderPath, leaderPins);
+  dom.labels.prepend(leaderSvg);
   const chipPool: HTMLButtonElement[] = [];
   const namePool: HTMLDivElement[] = [];
   const chipFor = (i: number) => {
@@ -487,6 +506,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     camRight.setFromMatrixColumn(camera.matrixWorld, 0);
     camUp.setFromMatrixColumn(camera.matrixWorld, 1);
     stackCells.clear();
+    stackAt.clear();
     stackList.length = 0;
     for (const p of list) if (p.da > 0.003 && !p.hidden) stackList.push(p);
     stackList.sort(byPri);
@@ -506,6 +526,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       if (stackV.z < 1) for (let i = -span; i <= span && !hit; i++) for (let j = -span; j <= span && !hit; j++) {
         for (const c of stackCells.get(`${gx + i},${gy + j}`) ?? []) if (Math.hypot(c.x - sx, c.y - sy) < R) { hit = c; break; }
       }
+      stackAt.set(p, [sx, sy]);
       if (hit) hit.members.push(p);
       else {
         const c = { x: sx, y: sy, head: p, members: [p] };
@@ -514,6 +535,23 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         (stackCells.get(key) ?? stackCells.set(key, []).get(key)!).push(c);
       }
     }
+    // one cluster, one stack: stacks whose drawn faces (and chip) would touch fold into the more
+    // relevant one, so the map never shows piles of faces or two chips side by side
+    const box = (c: (typeof stacks)[number]): [number, number, number, number] => {
+      const k0 = Math.min(c.members.length, c.members.length === STACK + 1 ? STACK + 1 : STACK);
+      const r = (faceBase * TIER_PX[c.head.tier]) / 2;
+      const chipW = c.members.length > k0 ? 34 : 0;
+      return [c.x - r, c.y - r, r * 2 + (k0 - 1) * faceBase * STACK_STEP + chipW, r * 2];
+    };
+    const kept: { c: (typeof stacks)[number]; b: [number, number, number, number] }[] = [];
+    for (const c of stacks) {
+      const b = box(c);
+      const into = fanned ? null : kept.find((o) => b[0] < o.b[0] + o.b[2] + 6 && o.b[0] < b[0] + b[2] + 6 && b[1] < o.b[1] + o.b[3] + 4 && o.b[1] < b[1] + b[3] + 4);
+      if (into) { into.c.members.push(...c.members); into.b = box(into.c); }
+      else kept.push({ c, b });
+    }
+    stacks.length = 0;
+    for (const o of kept) { o.c.members.sort(byPri); stacks.push(o.c); }
     const k = Math.min(1, dt * 7);
     let chips = 0;
     for (const c of stacks) {
@@ -532,6 +570,9 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
           ox = Math.min(i, shown - 1) * sz * STACK_STEP;
           show = i < shown ? 1 : 0;
         }
+        // offsets are from the stack's head as drawn: every member sits at a fixed step from it
+        const at = stackAt.get(p);
+        if (at) { ox += c.x - at[0]; oy += c.y - at[1]; }
         const wpp = camera.position.distanceTo(stackV.set(p.x, p.y, p.z)) * (fov() / H);
         const tx = (camRight.x * ox - camUp.x * oy) * wpp, ty = (camRight.y * ox - camUp.y * oy) * wpp, tz = (camRight.z * ox - camUp.z * oy) * wpp;
         p.ox += (tx - p.ox) * k; p.oy += (ty - p.oy) * k; p.oz += (tz - p.oz) * k;
@@ -542,6 +583,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       if (!fan && n > shown) {
         const b = chipFor(chips++);
         b.dataset.head = c.head.id;
+        b.dataset.last = c.members[Math.min(n, shown) - 1].id;
         b.textContent = `+${n - STACK}`;
         b.title = `${n} people here: show them`;
         b.style.transform = `translate3d(${(c.x + (STACK - 1) * sz * STACK_STEP + sz * TIER_PX[c.members[Math.min(n, STACK) - 1].tier] * 0.5 + 3).toFixed(1)}px, ${(c.y - 10).toFixed(1)}px, 0)`;
@@ -562,10 +604,11 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     const mine = me();
     if (dotsOn() && mine && mine.onScreen && mine.so > 0.5) {
       const y = mine.sy + dotPx(mine) / 2 + 5, r = dotPx(mine) / 2;
-      taken.push([mine.sx - 16, y, 32, 15], [mine.sx - r, mine.sy - r, r * 2, r * 2]);
+      taken.push([mine.sx - 20, y, 40, 19], [mine.sx - r, mine.sy - r, r * 2, r * 2]);
       const el = nameFor(n++);
       if (el.textContent !== 'You') el.textContent = 'You';
-      el.style.color = '#b8461f';
+      // you are the hero: a small orange pill under your face
+      Object.assign(el.style, { color: '#fff', background: '#d4552a', padding: '1px 8px', borderRadius: '999px', textShadow: 'none', boxShadow: '0 1px 4px rgba(120,40,10,0.25)' });
       el.style.transform = `translate3d(${mine.sx.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, 0)`;
       el.style.opacity = '1';
     }
@@ -588,7 +631,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         if (node.id === mine?.id) continue;
         const el = nameFor(n++);
         if (el.textContent !== name) el.textContent = name;
-        el.style.color = '#26262c';
+        Object.assign(el.style, { color: '#26262c', background: 'none', padding: '0', borderRadius: '0', textShadow: '0 0 4px #fff, 0 0 2px #fff, 0 0 1px #fff', boxShadow: 'none' });
         el.style.transform = `translate3d(${p.sx.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, 0)`;
         el.style.opacity = '1';
       }
@@ -785,6 +828,14 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     const p = n.kind === 'person' ? sprites.get(n.id) : null;
     const h = p && dotsOn() && p.head ? sprites.get(p.head) : null;
     return h && h.da > 0.05 ? new THREE.Vector3(h.x + h.ox, Math.max(4, h.y + 6 + h.oy), h.z + h.oz) : posOf(n);
+  }
+
+  /** a face's ring radius on screen (px), for ties that stop at the ring */
+  function faceR(n: NodeRef, head = false): number {
+    let p = n.kind === 'person' ? sprites.get(n.id) : undefined;
+    if (p && head && p.head && dotsOn()) p = sprites.get(p.head) ?? p;
+    if (!p) return 8;
+    return dotsOn() ? (dotPx(p) / 2) * 1.2 + 2 : (PORTRAIT_PX / 2) * (1 + p.lift * 0.35) + 3;
   }
 
   function relayout() {
@@ -1081,7 +1132,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         const e = direct.get(id);
         const ev = e ? null : [...(ix.attended.get(id) ?? [])].find((x) => mineSet.has(x));
         const evidence = e?.evidence ?? (ev && g.events[ev] ? `You were both at ${g.events[ev].name}` : 'Someone you know');
-        specs.push({ key: `ln:${id}`, from: () => stackPos(meRef), to: () => stackPos(o), ends: [meRef, o], tone: mates?.has(id) ? 'accent' : 'soft', arch: netOn ? 'flat' : 'low', merge: true, trim: netOn ? 20 : 14, strength: mates?.has(id) ? 'weak' : 'net', evidence, sourceUrl: e?.sourceUrl ?? '' });
+        // the map opens on a few ties (the strongest first): the rest come in when their face is hovered
+        specs.push({ key: `ln:${id}`, from: () => stackPos(meRef), to: () => stackPos(o), ends: [meRef, o], tone: mates?.has(id) ? 'accent' : 'soft', arch: netOn ? 'flat' : 'low', merge: true, trimEnds: () => [faceR(meRef, true), faceR(o, true)], strength: 'weak', evidence, sourceUrl: e?.sourceUrl ?? '', quiet: !netOn && nk >= DEFAULT_TIES });
         nk++;
       }
       let nh = 0;
@@ -1090,7 +1142,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         if (!shown(id)) continue;
         const a: NodeRef = known.has(e.src.id) ? e.src : e.dst, b: NodeRef = { kind: 'person', id };
         if (!shown(a.id)) continue;
-        specs.push({ key: `lh:${id}`, from: () => stackPos(a), to: () => stackPos(b), ends: [a, b], tone: 'grey', arch: 'flat', merge: true, trim: 14, strength: 'net', evidence: e.evidence, sourceUrl: e.sourceUrl });
+        specs.push({ key: `lh:${id}`, from: () => stackPos(a), to: () => stackPos(b), ends: [a, b], tone: 'grey', arch: 'flat', merge: true, trimEnds: () => [faceR(a, true), faceR(b, true)], strength: 'net', evidence: e.evidence, sourceUrl: e.sourceUrl, quiet: !netOn });
         nh++;
       }
     }
@@ -1108,7 +1160,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         const o: NodeRef = { kind: 'person', id };
         const ev = t.eventId ? g.events[t.eventId]?.name : null;
         const how = t.strength === 'hung out' ? 'Hung out with' : t.strength === 'talked' ? 'Talked with' : 'Crossed paths with';
-        specs.push({ key: `sp:${id}:${t.strength}`, from: () => posOf(meRef), to: () => posOf(o), tone: 'ink', pass: t.strength, arch: netOn ? 'flat' : 'low', trim: 16, strength: 'net', evidence: `${how} ${g.people[id].name}${ev ? ` at ${ev}` : ''} (StreetPass)`, sourceUrl: '' });
+        specs.push({ key: `sp:${id}:${t.strength}`, from: () => posOf(meRef), to: () => posOf(o), ends: [meRef, o], tone: 'ink', pass: t.strength, arch: netOn ? 'flat' : 'low', trimEnds: () => [faceR(meRef) + 2, faceR(o) + 2], strength: 'net', evidence: `${how} ${g.people[id].name}${ev ? ` at ${ev}` : ''} (StreetPass)`, sourceUrl: '' });
       }
     }
     // while the world builds, links draw themselves in as they are found: me to each room I was in,
@@ -1148,6 +1200,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         specs.push({ key: `w:${k}`, from: () => posOf(e.src), to: () => posOf(e.dst), strength: 'net', evidence: e.evidence, sourceUrl: e.sourceUrl });
       }
     }
+    // calm unless something is open: then its ties carry the one flow and the rest are dimmed
+    arcs.calm = !dimming;
     arcs.set(specs, now);
   }
 
@@ -1171,6 +1225,9 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       if (distanceM(origin, areaFor ?? STAN_HQ) > 150) loadCity(origin);
       skyline.load(origin);
       cityTiles.load(origin);
+      // the street map (and its street names) is laid out round the origin too: one built round the
+      // default origin before the session's arrived stood ~1 km off (Front St and Bay St beside Stan)
+      if (cityView) gta.load(origin);
     }
     if (s.phase !== prev.phase) onPhase(s.phase, prev.phase);
     if (s.view !== prev.view) (s.view === 'network' ? enterNetwork() : leaveNetwork());
@@ -1198,7 +1255,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     beforeAnswer = null;
     if (!back) return frameCity('answer closed: whole GTA (it opened outside the city view)');
     camNote('answer closed: back to the view before it');
-    rig.glide(back, 1.4);
+    rig.glide({ ...back, heading: rig.destination().heading }, 1.4);
   }
   /** when an answer last framed its nodes (the city view leaves that frame alone) */
   let answerFramedAt = -Infinity;
@@ -1232,12 +1289,12 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (phase === 'candidates' && prev === 'enter') {
       rippleStart = clock.now;
       camNote('phase: candidates');
-      rig.fly({ target: new THREE.Vector3(0, 0, 0), distance: 2300, tilt: 0.78, heading: 0.35 }, 2.2);
+      rig.fly({ target: new THREE.Vector3(0, 0, 0), distance: 2300, tilt: 0.78 }, 2.2);
     }
     // a world opened straight to building or ready (a saved session) still rises: never a flat city
     if ((phase === 'building' || phase === 'ready') && rippleStart == null) rippleStart = clock.now;
     if (phase === 'building') camNote('phase: building');
-    if (phase === 'building') rig.fly({ target: new THREE.Vector3(0, 0, -60), distance: 1900, tilt: 0.86, heading: 0.3 }, 2.5);
+    if (phase === 'building') rig.fly({ target: new THREE.Vector3(0, 0, -60), distance: 1900, tilt: 0.86 }, 2.5);
     if (phase === 'ready') {
       flyHome();
       // the landing: a soft bloom from you, and a spark to every room
@@ -1270,7 +1327,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (uiInsets) {
       // the UI says what it covers: frame in what is left, with a little air
       const u = uiInsets;
-      return { l: u.left + 24, t: Math.max(u.top + 24, 60), r: Math.max(u.right + 24, right), b: u.bottom + 40 };
+      // (`right` is the old reserve for an answer column on the right: the UI reports what it covers now)
+      return { l: u.left + 24, t: Math.max(u.top + 24, 60), r: u.right + 24, b: u.bottom + 40 };
     }
     const live = !!document.querySelector('.companion:not(.off)');
     const left = building ? 330 : cs.calendar ? (cs.open ? 750 : companionReserve()) : Math.max(rooms().selected || cs.open ? 360 : 32, live ? companionReserve() : 0);
@@ -1286,7 +1344,10 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   function fit(pts: THREE.Vector3[], ins: { l: number; t: number; r: number; b: number }, o: { heading?: number; tilt?: number; k?: number; minD?: number; maxD?: number; dur?: number } = {}) {
     if (!pts.length) return;
     const cur = rig.current();
-    const heading = rig.flat ? cur.heading : o.heading ?? cur.heading, tilt = rig.flat ? FLAT_TILT : o.tilt ?? Math.min(cur.tilt, 0.8);
+    // the map only turns when the user turns it: every framing keeps the bearing it has (o.heading is
+    // the old preferred bearing, no longer applied; the compass's north-up is the one move that turns it)
+    void o.heading;
+    const heading = rig.destination().heading, tilt = rig.flat ? FLAT_TILT : o.tilt ?? Math.min(cur.tilt, 0.8);
     scratch.fov = cityView && !netOn ? 50 : camera.fov; scratch.aspect = W / H; scratch.near = camera.near; scratch.far = camera.far;
     scratch.updateProjectionMatrix();
     const target = new THREE.Vector3();
@@ -1442,6 +1503,28 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   }
 
   /**
+   * Frame just these nodes, tight in the free area (the UI's insets): one is a close-up on it, a few
+   * are their own box. You are not added. One eased move, keeping the current bearing.
+   */
+  function frameOnly(nodes: NodeRef[], rightPx: number) {
+    if (layoutDirty) relayout();
+    const pts: THREE.Vector3[] = [];
+    for (const n of nodes) {
+      const sp = n.kind === 'person' ? sprites.get(n.id) : null;
+      const p = sp ? new THREE.Vector3(sp.tx, PERSON_Y, sp.tz) : posOf(n);
+      if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.z)) continue;
+      pts.push(p.clone().setY(n.kind === 'event' ? Math.max(LABEL_Y + 1, p.y) : PERSON_Y));
+    }
+    if (!pts.length) return;
+    camNote(`frame only: ${nodes.length}`);
+    const one = pts.length === 1;
+    let span = 0;
+    for (const a of pts) for (const b of pts) span = Math.max(span, Math.hypot(a.x - b.x, a.z - b.z));
+    const city = cityView && !netOn;
+    // spread across the city: pulled back and a little steeper, so every point stands inside the frame
+    fit(pts, insets(rightPx), { tilt: city ? (span > 6000 ? 0.8 : 0.95) : 0.84, minD: one ? 650 : 900, maxD: city ? 40000 : 6000, dur: one ? 0.8 : 1.0 });
+  }
+  /**
    * Frame the people an answer names: their own bounding box in the free area, never closer than a
    * street view. When they are spread over most of the map, hold the whole map and let the highlight
    * show them instead of diving into one corner of it.
@@ -1510,7 +1593,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     else if (!netOn) {
       // back to exactly where the camera stood before (or headed, if it was still landing)
       camNote('city view off');
-      if (homeShot && !rooms().selected && !rooms().answers.length) rig.glide(homeShot, 1.4);
+      if (homeShot && !rooms().selected && !rooms().answers.length) rig.glide({ ...homeShot, heading: rig.destination().heading }, 1.4);
       else flyHome();
       homeShot = null;
     }
@@ -1564,14 +1647,26 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (cityDirty) syncCity();
     // downtown in 3D: the skyline from the lake to Bloor, pitched so the horizon and the sky show
     // (the whole GTA from straight up read as a flat map); zooming out still reaches the GTA
-    const pts = [[43.636, -79.398], [43.636, -79.368], [43.662, -79.398], [43.662, -79.368]]
+    let pts = [[43.636, -79.398], [43.636, -79.368], [43.662, -79.398], [43.662, -79.368]]
       .map(([lat, lng]) => { const l = toLocal(origin, { lat, lng }); return new THREE.Vector3(l.x, 0, l.z); });
+    // you at the heart of the frame with the people nearest you round you (the city box is the fallback)
+    const mine = me();
+    if (mine) {
+      const near = [...sprites.values()].filter((p) => p !== mine && !p.hidden && p.tier >= 1 && p.ta > 0.5)
+        .map((p) => ({ p, d: Math.hypot(p.x - mine.x, p.z - mine.z) })).filter((o) => o.d < 4500).sort((a, b) => a.d - b.d).slice(0, 10);
+      if (near.length >= 3) {
+        const cx = mine.x, cz = mine.z;
+        // (not mirrored: a lakeside you would otherwise get a frame that is half lake)
+        pts = [new THREE.Vector3(cx, PERSON_Y, cz), ...near.map((o) => new THREE.Vector3(o.p.x, PERSON_Y, o.p.z))];
+      }
+    }
     // one eased move of about a second and a half, then the camera holds still until the user acts
     // the free area: under the top bar (with room for the northern pillars above Newmarket and
     // Goodwood), above the ask bar, clear of the right-hand panels (an answer's column, or the
     // sources panel at the top right) and of an open card on the left
     const ins = insets(rooms().answers.length ? 448 : 0);
-    fit(pts, { ...ins, t: 150, b: 140, r: Math.max(ins.r, 120) }, { heading: 0, tilt: 1.12, minD: 2600, maxD: 6000, dur: 1.4 });
+    // (on a phone the bottom sheet is the bottom inset: the city frames above it)
+    fit(pts, { ...ins, t: Math.max(ins.t, 150), b: Math.max(ins.b, 140), r: Math.max(ins.r, 120) }, { heading: 0, tilt: 1.0, minD: 1800, maxD: 6000, dur: 1.4 });
   }
 
   /**
@@ -1586,7 +1681,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       console.warn('city view: camera lost, framing the city again');
       camNote('heal: camera NaN');
       rig.stop();
-      rig.set({ target: new THREE.Vector3(0, 0, 0), distance: 200000, tilt: 0.42, heading: 0 });
+      rig.set({ target: new THREE.Vector3(0, 0, 0), distance: 200000, tilt: 0.42, heading: rig.current().heading });
       blankFor = 0;
       frameCity('heal: camera NaN');
       return;
@@ -1866,22 +1961,34 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       if (m.kind === 'event') {
         const beam = m.group.children[0], cap = m.group.children[1];
         beam.scale.y = Math.max(0.01, m.height * m.rise);
-        const bw = m.beacon ? Math.max(18, rig.current().distance * 0.0026) : 7;
+        // widths are held in screen pixels, measured where the column comes nearest the camera: a
+        // close camera must never see a pillar or beacon as a slab (or its cap as a blob)
+        const gp = m.group.position, cp = camera.position, top = m.height * m.rise * pinScale;
+        const ny = Math.min(Math.max(cp.y, 0), top);
+        const near = Math.max(1, Math.hypot(cp.x - gp.x, cp.y - ny, cp.z - gp.z));
+        const mPerPx = (2 * near * Math.tan((camera.fov * Math.PI) / 360)) / Math.max(1, H) / pinScale;
+        // a beacon is a slim soft column (about 5 px wide); a plain pillar 7 m, at most 7 px
+        const bw = m.beacon ? 2.6 * mPerPx : Math.min(7, 3.5 * mPerPx);
         beam.scale.x += (bw - beam.scale.x) * Math.min(1, dt * 4); beam.scale.z = beam.scale.x;
         cap.position.y = m.height * m.rise;
-        cap.scale.setScalar((m.beacon ? Math.max(16, rig.current().distance * 0.0042) : 9) * Math.max(0.01, m.rise));
+        // the cap stands at the top: its own distance sets its size (a 7 px dot for a beacon, at most 9 px)
+        const capD = Math.max(1, Math.hypot(cp.x - gp.x, cp.y - top, cp.z - gp.z));
+        const capMpp = (2 * capD * Math.tan((camera.fov * Math.PI) / 360)) / Math.max(1, H) / pinScale;
+        cap.scale.setScalar((m.beacon ? 3.5 * capMpp : Math.min(9, 4.5 * capMpp)) * Math.max(0.01, m.rise));
         m.solid.value = (m.solid.value as number) + ((m.beacon ? 1 : 0) - (m.solid.value as number)) * Math.min(1, dt * 4);
       } else {
         const d = m.group.getObjectByName('diamond')!;
-        d.rotation.y = now * 0.6;
-        d.position.y = 34 + Math.sin(now * 1.4 + m.spot.x) * 2.5;
+        // a place marker stands still: a map of spinning, bobbing pins reads as noise
+        d.rotation.y = 0.4;
+        d.position.y = 34;
         d.scale.set(7 * m.rise, 10 * m.rise, 7 * m.rise);
       }
     }
-    youRing.scale.setScalar(30 + Math.sin(now * 1.8) * 2);
+    youRing.scale.setScalar(30); // still: the map does not breathe
     // the network view stands further back: keep its faces out of the haze
     // the Toronto layer holds still: a drifting city makes every badge and chip swim
-    { const ph = rooms().phase; rig.drift = viewMode === '2d' ? 0 : ph === 'enter' || ph === 'candidates' ? 0.035 : ph === 'building' ? 0.012 : ph === 'ready' && !rooms().selected && !rooms().highlight && rooms().view === 'map' && !useCity.getState().on ? 0.008 : cityView && ph === 'ready' && !rooms().selected && !rooms().answers.length && !useCity.getState().open ? 0.012 : 0; }
+    // the map never turns on its own: no idle orbit, no drift (the user turns it)
+    rig.drift = 0;
     // the city view may stand further back; on the way home the limit follows the camera down
     ground.scale.setScalar(cityView ? 60 : 1); // the plane's edge would show from the city view's height
     // the city view is tilted (3D) from the whole GTA down, tilting back further toward the street;
@@ -1987,6 +2094,14 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       const s = asDots ? project(v3.set(p.x + p.ox, Math.max(4, p.y + 6 + p.oy + p.lift * 6), p.z + p.oz)) : project(v3.set(p.x, p.y + p.lift * 6, p.z));
       p.sx = s.x; p.sy = s.y; p.sz = v3.z; p.onScreen = s.ok && (asDots ? p.da * p.so > 0.3 && (p.born < 0 || dotClock() - p.born > 1.1) : p.a > 0.01);
     }
+    // the stacks' "+N" chips sit just right of the last face as drawn (faces ease; a chip placed from
+    // the stack's target lagged them and looked loose)
+    if (asDots) for (const b of chipPool) {
+      if (b.style.opacity === '0' || !b.dataset.last) continue;
+      const p = sprites.get(b.dataset.last);
+      if (!p || !p.onScreen) continue;
+      b.style.transform = `translate3d(${(p.sx + dotPx(p) / 2 + 5).toFixed(1)}px, ${(p.sy - 10).toFixed(1)}px, 0)`;
+    }
     nameFaces();
     const s = rooms();
     const sel = s.selected;
@@ -2012,6 +2127,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       else m.label.style.opacity = '0';
     }
     cands.sort((a, b) => b.pri - a.pri);
+    let leaders = '', pins = '';
     const placed: [number, number, number, number][] = [];
     const faces: [number, number, number, number][] = [];
     if (asDots) {
@@ -2022,7 +2138,9 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     else for (const p of list) if (p.onScreen && p.ta > 0.5) faces.push([p.sx - 15, p.sy - 15, 30, 30]);
     // a budget: a handful of room names at once (the most relevant), the rest fade until asked about
     // fewer at the default zoom (people first), more as you come in
-    const LABEL_BUDGET = cityView ? Math.round(Math.min(7, Math.max(2, 2 + (4200 - rig.current().distance) / 600))) : 5;
+    // and fewer on a small screen (what is left of a phone above its sheet holds two or so)
+    const freeArea = Math.max(0, W - (uiInsets?.left ?? 0) - (uiInsets?.right ?? 0)) * Math.max(0, H - (uiInsets?.top ?? 0) - (uiInsets?.bottom ?? 0));
+    const LABEL_BUDGET = Math.max(1, Math.round((cityView ? Math.min(7, Math.max(2, 2 + (4200 - rig.current().distance) / 600)) : 5) * Math.min(1, Math.max(0.35, freeArea / 1.0e6))));
     let budget = LABEL_BUDGET;
     const clash = (r: [number, number, number, number], set: [number, number, number, number][], pad: number) =>
       set.some((p) => r[0] < p[0] + p[2] + pad && p[0] < r[0] + r[2] + pad && r[1] < p[1] + p[3] + pad && p[1] < r[1] + r[3] + pad);
@@ -2080,16 +2198,22 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         let x = c.x + dx, y = c.y + dy;
         const r: [number, number, number, number] = c.m.kind === 'event' ? [x - w / 2, y - h - 12, w, h] : [x + 10, y - h / 2, w, h];
         if (r[1] < TOP) { y += TOP - r[1]; r[1] = TOP; }
-        if (r[0] < 8) { x += 8 - r[0]; r[0] = 8; }
-        if (r[0] + w > W - 8) { x -= r[0] + w - (W - 8); r[0] = W - 8 - w; }
+        // inside the free area: never cut by the screen's edge or tucked under a side panel
+        const L = (uiInsets?.left ?? 0) + 8, R = W - (uiInsets?.right ?? 0) - 8;
+        if (r[0] < L) { x += L - r[0]; r[0] = L; }
+        if (r[0] + w > R) { x -= r[0] + w - R; r[0] = R - w; }
         return { x, y, r };
       };
       let best: { x: number; y: number; r: [number, number, number, number]; cost: number } | null = null;
       // a room of mine always gets its name: when every spot touches a face, take the one touching least
       const mustShow = c.pri >= 1e4;
       if (!mustShow && budget <= 0) { c.m.label.style.opacity = '0'; c.m.lr = null; continue; }
-      for (const [dx, dy] of opts) {
-        const o = spot(dx, dy);
+      // last frame's spot first (hysteresis: a label does not hop between spots as the camera moves)
+      const order = opts.map((_, i) => i);
+      if (c.m.lopt != null && c.m.lopt < opts.length) { order.splice(order.indexOf(c.m.lopt), 1); order.unshift(c.m.lopt); }
+      for (const oi of order) {
+        const [dx, dy] = opts[oi];
+        const o = { ...spot(dx, dy), oi };
         // a venue's name gives way to the rooms' names with room to spare
         if (clash(o.r, placed, c.m.kind === 'place' && c.pri < 1e4 ? 12 : 4) || clash(o.r, chrome, 6)) continue;
         const cost = overlap(o.r, faces);
@@ -2098,17 +2222,36 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       }
       if (best && (mustShow || best.cost === 0)) {
         if (!mustShow) budget--;
+        c.m.lopt = (best as { oi?: number }).oi;
         placed.push(best.r);
         c.m.lr = best.r;
         c.m.label.style.transform = `translate3d(${best.x.toFixed(1)}px, ${best.y.toFixed(1)}px, 0)`;
         c.m.label.style.opacity = String(Math.min(1, c.m.alpha) * c.m.lk);
+        if (c.m.kind === 'event' && c.m.alpha * c.m.lk > 0.5) {
+          // from the nearest point of the label's lower edge down to the door's top: a leader and a pin
+          const r = best.r, lx = Math.min(r[0] + r[2] - 10, Math.max(r[0] + 10, c.x)), ly = r[1] + r[3];
+          if (Math.hypot(lx - c.x, ly - c.y) > 6) leaders += `M${lx.toFixed(1)} ${ly.toFixed(1)}L${c.x.toFixed(1)} ${c.y.toFixed(1)}`;
+          pins += `M${(c.x + 3).toFixed(1)} ${c.y.toFixed(1)}a3 3 0 1 0 -6 0a3 3 0 1 0 6 0`;
+        }
       } else { c.m.label.style.opacity = '0'; c.m.lr = null; }
     }
+    if (leaderPath.getAttribute('d') !== leaders) leaderPath.setAttribute('d', leaders);
+    if (leaderPins.getAttribute('d') !== pins) leaderPins.setAttribute('d', pins);
     { const d = rig.current().distance; gta.draw(project, d, chrome, [...placed, ...cityLayer.taken, ...(asDots ? faces : [])], TOP, (d * fov()) / H); }
     cityLayer.draw(project, (d) => H / (fov() * Math.max(1, d)), chrome, asDots ? [...placed, ...faces] : placed, camera.position, TOP);
     if (tagFor) {
       const p = sprites.get(tagFor);
       if (p && p.onScreen) tag.style.transform = `translate3d(${p.sx.toFixed(1)}px, ${(p.sy + (PORTRAIT_PX * (1 + p.lift * 0.35)) / 2 + 8).toFixed(1)}px, 0)`;
+    }
+    // ties pass under the faces, and the hovered person's ties come forward
+    {
+      const cuts: { x: number; y: number; r: number }[] = [];
+      for (const p of list) {
+        if (!p.onScreen) continue;
+        if (asDots ? p.da * p.so > 0.5 : p.ta > 0.5) cuts.push({ x: p.sx, y: p.sy, r: asDots ? (dotPx(p) / 2) * 1.12 : (PORTRAIT_PX / 2) * (1 + p.lift * 0.35) });
+      }
+      arcs.cut(cuts);
+      arcs.hot = rooms().hovered?.id ?? null;
     }
     arcs.update(clock.now, project);
     flow.write(arcs.flows);
@@ -2126,14 +2269,15 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       startLoop();
       setWorld(api);
       const w = window as unknown as { __rooms?: Record<string, unknown> };
-      w.__rooms = { ...(w.__rooms ?? {}), world: api, backend, store: useRooms, camera: rig, cityLayer, renderer, camLog, scene, skyline, cityTiles, fps: fpsReport, dots, flow, arcs, lowFx };
+      w.__rooms = { ...(w.__rooms ?? {}), world: api, backend, store: useRooms, camera: rig, cityLayer, renderer, camLog, scene, skyline, cityTiles, fps: fpsReport, dots, flow, arcs, lowFx, markers, origin: () => origin, toLocal: (ll: { lat: number; lng: number }) => toLocal(origin, ll) };
     },
     flyTo(n) {
-      // a node and what it connects to, framed with you: never a blind close-up
+      // "show on map": just what was asked for. A person is a close-up on them; a door or a place is
+      // it with the people there. You are not pulled into the frame (your tie runs off and fades).
       const g = rooms().graph;
       const refs: NodeRef[] = [n];
-      if (g) for (const e of connectionsOf(g, n).slice(0, 30)) refs.push(otherEnd(e, n));
-      frameNodes(refs, 0, 5);
+      if (g && n.kind !== 'person') for (const e of connectionsOf(g, n).slice(0, 30)) { const o = otherEnd(e, n); if (!g.meId || o.id !== g.meId) refs.push(o); }
+      frameOnly(refs, 0); // the UI's reported insets keep it clear of the panels
     },
     flyHome,
     setCovered(covered) {
@@ -2215,7 +2359,10 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     },
     frame(nodes, rightPx = 0, mode = 'me') {
       answerFramedAt = performance.now();
-      const go = () => (mode === 'people' ? framePeople(nodes, rightPx) : frameNodes(nodes, rightPx, 4, mode !== 'chain'));
+      // what the answer is about, tight, without widening to you (a chain keeps its route)
+      const g0 = rooms().graph;
+      const only = nodes.filter((x) => !g0 || x.id !== g0.meId);
+      const go = () => (mode === 'chain' ? frameNodes(nodes, rightPx, 4, false) : only.length ? frameOnly(only, rightPx) : frameNodes(nodes, rightPx, 4, true));
       go();
       // the answer's faces step out of their rooms as the highlight lands: frame again once they
       // have moved, unless the user has taken the camera meanwhile
