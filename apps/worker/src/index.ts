@@ -21,6 +21,8 @@ process.on('SIGINT', () => (stopping = true));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let running = 0;
 let claimFails = 0;
+/** Job kinds a person is waiting on: they run in the database priority lane. Declared before the loop below, which uses it. */
+const PRIORITY = new Set(['resolve_candidates']);
 let ran = 0;
 
 const reaper = setInterval(async () => {
@@ -74,7 +76,6 @@ while (!stopping) {
 }
 
 /** Starts one job without waiting for it. Returns false when the queue was empty. */
-const PRIORITY = new Set(['resolve_candidates']);
 async function runOneDetached(): Promise<boolean> {
   // Claims and name lookups never wait behind a live run's queued queries.
   const job = await withDbPriority(() => store.claim());
