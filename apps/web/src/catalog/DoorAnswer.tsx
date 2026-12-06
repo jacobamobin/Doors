@@ -4,11 +4,11 @@ import type { Edge, NodeRef } from '@rooms/core';
 import type { DoorResponse, DoorResponseRow } from './blocks';
 import { useRooms } from '@/state/store';
 import { nodeName } from '@/state/graph';
-import { world } from '@/world/instance';
 import { Avatar, hostOf } from '@/ui/Avatar';
 import { grabbable } from '@/ui/drag';
 import { MessagePreview } from './MessagePreview';
 import { metaLine } from '@/ui/PersonMeta';
+import { usePersonView } from '@/state/person';
 import { More } from './cards';
 import { sameFact } from '@rooms/core/src/facts';
 import { EvidenceQuote, type Quoted } from '@/ui/Evidence';
@@ -94,9 +94,9 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
     return (
       <div key={r.personId} className={`drow ${focus === r.personId ? 'hl' : ''} ${isOpen ? 'open' : ''}`} onPointerEnter={() => setFocus(r.personId)} onPointerLeave={() => setFocus(null)}>
         <div className="dline">
-          <Avatar name={p.name} photoUrl={p.photoUrl} size={34} refNode={onMap ? P(r.personId) : undefined} kind={t === 'known' ? 'known' : t === 'outside' ? 'outside' : undefined} onClick={onMap ? () => world()?.flyTo(P(r.personId)) : undefined} />
+          <Avatar name={p.name} photoUrl={p.photoUrl} size={34} refNode={onMap ? P(r.personId) : undefined} kind={t === 'known' ? 'known' : t === 'outside' ? 'outside' : undefined} onClick={() => usePersonView.getState().open(r.personId)} />
           <div className="bd">
-            <div className="nm2"><span className="nmx" title={p.name}>{p.name}</span><small title={metaLine(p)}>{small}</small></div>
+            <div className="nm2"><button type="button" className="nmx pv-name" title={`Open ${p.name}`} onClick={() => usePersonView.getState().open(r.personId)}>{p.name}</button><small title={metaLine(p)}>{small}</small></div>
             <div className="evd">
               {via && <span className="route">{t === 'outside' ? 'best route' : 'via'} {via.name.split(' ')[0]}{introYes.includes(via.id) ? <span className="yes">Intro confirmed</span> : null}</span>}
               <span className="evt" title={ev?.text}>{ev?.text}</span>
