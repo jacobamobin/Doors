@@ -17,7 +17,7 @@ import { mountMapControls, type ViewMode } from './mapcontrols';
 import { LANDMARKS, Skyline } from './skyline';
 import { horizon, skyNode, sunDir } from './water';
 import { buildGround, GROUND, scan } from './ground';
-import { Atlas } from './atlas';
+import { Atlas, portraitSrc, initials } from './atlas';
 import { PeopleLayer, type PersonSprite } from './people';
 import { DotLayer, type DotIn } from './dots';
 import { FlowLayer } from './flow';
@@ -44,6 +44,12 @@ const PORTRAIT_PX = 30;
 const HOME_HEADING = 0.22;
 /** ties drawn by default (your strongest); the rest show on hover */
 const DEFAULT_TIES = 8;
+/** an answer spread wider than this (m) frames its densest group, the rest get edge chips */
+const SPREAD = 2800;
+/** the group round the door (or the densest point) an answer frames (m) */
+const GROUP = 1200;
+/** event labels further than this (m) show only when they are part of what is open */
+const FAR_LABEL = 10000;
 const UP = Math.atan2(-Math.cos(HOME_HEADING), -Math.sin(HOME_HEADING));
 const MASK = 2048;
 /** fit(): points above this height are label anchors */
@@ -819,6 +825,21 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     return new Date(iso).toLocaleDateString('en-CA', { month: 'short', year: 'numeric' });
   }
 
+  /** a room's real distance from the origin (m): far rooms stand pulled in, labelled with the real figure */
+  const distOf = new Map<string, number>();
+  let distFor: LatLng | null = null;
+  function realDist(m: Marker): number {
+    if (distFor !== origin) { distOf.clear(); distFor = origin; }
+    let d = distOf.get(m.id);
+    if (d == null) {
+      const g = rooms().graph;
+      const e = g?.events[m.id], pl = e?.placeId ? g?.places[e.placeId] : g?.places[m.id];
+      const ll = e && e.lat != null && e.lng != null ? { lat: e.lat, lng: e.lng } : pl ? { lat: pl.lat, lng: pl.lng } : null;
+      d = ll ? distanceM(origin, ll) : Math.hypot(m.spot.x, m.spot.z);
+      distOf.set(m.id, d);
+    }
+    return d;
+  }
   function posOf(n: NodeRef): THREE.Vector3 | null {
     if (n.kind === 'person') {
       const p = sprites.get(n.id);
@@ -1517,21 +1538,37 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
    */
   function frameOnly(nodes: NodeRef[], rightPx: number) {
     if (layoutDirty) relayout();
-    const pts: THREE.Vector3[] = [];
+    let pts: THREE.Vector3[] = [];
+    const doors: THREE.Vector3[] = [];
     for (const n of nodes) {
       const sp = n.kind === 'person' ? sprites.get(n.id) : null;
       const p = sp ? new THREE.Vector3(sp.tx, PERSON_Y, sp.tz) : posOf(n);
       if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.z)) continue;
-      pts.push(p.clone().setY(n.kind === 'event' ? Math.max(LABEL_Y + 1, p.y) : PERSON_Y));
+      const q = p.clone().setY(n.kind === 'event' ? Math.max(LABEL_Y + 1, p.y) : PERSON_Y);
+      pts.push(q);
+      if (n.kind !== 'person') doors.push(q);
     }
     if (!pts.length) return;
     camNote(`frame only: ${nodes.length}`);
-    const one = pts.length === 1;
     let span = 0;
     for (const a of pts) for (const b of pts) span = Math.max(span, Math.hypot(a.x - b.x, a.z - b.z));
-    const city = cityView && !netOn;
-    // spread across the city: pulled back and a little steeper, so every point stands inside the frame
-    fit(pts, insets(rightPx), { tilt: city ? (span > 6000 ? 0.8 : 0.95) : 0.84, minD: one ? 650 : 900, maxD: city ? 40000 : 6000, dur: one ? 0.8 : 1.0 });
+    // spread over more than a few km: a frame that held them all is a flat, empty map with tiny faces.
+    // Frame the densest group instead (the door and the people near it); the far ones get edge chips
+    if (span > SPREAD && pts.length > 1) {
+      const near = (c: THREE.Vector3) => pts.filter((p) => Math.hypot(p.x - c.x, p.z - c.z) < GROUP);
+      // the door anchors it when people stand near it; a door far from everyone (an out-of-town
+      // hackathon) gives way to where its people are
+      const people = pts.filter((p) => !doors.includes(p));
+      const densest = (people.length ? people : pts).reduce((best, p) => (near(p).length > near(best).length ? p : best), (people.length ? people : pts)[0]);
+      const door = doors.find((d) => near(d).length >= 3);
+      const anchor = door ?? densest;
+      pts = near(anchor);
+      span = 0;
+      for (const a of pts) for (const b of pts) span = Math.max(span, Math.hypot(a.x - b.x, a.z - b.z));
+    }
+    const one = pts.length === 1;
+    // pitched like the default view (never flatter than about 40 degrees), and close
+    fit(pts, insets(rightPx), { tilt: 0.95, minD: one ? 650 : 900, maxD: 6000, dur: one ? 0.8 : 1.0 });
   }
   /**
    * Frame the people an answer names: their own bounding box in the free area, never closer than a
@@ -1748,6 +1785,74 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     s.textContent = n.id === g.meId ? p.name : both ? `${both} room${both === 1 ? '' : 's'} together${p.headline ? ' · ' + p.headline : ''}` : p.publicRole ?? p.headline ?? 'Via your network';
     tag.append(b, s);
     tag.classList.add('on');
+  }
+
+  /* ---------- edge chips: the answer's people who are off screen ---------- */
+  const edgePool: HTMLButtonElement[] = [];
+  const edgeV = new THREE.Vector3();
+  function edgeChip(i: number) {
+    let b = edgePool[i];
+    if (!b) {
+      b = document.createElement('button');
+      b.type = 'button';
+      Object.assign(b.style, { position: 'absolute', left: '0', top: '0', display: 'flex', alignItems: 'center', gap: '6px', height: '30px', padding: '0 10px 0 3px', borderRadius: '999px', border: 'none', cursor: 'pointer', font: '600 12px/1 Inter, system-ui, sans-serif', color: '#26262c', background: 'rgba(255,255,255,0.96)', boxShadow: '0 1px 3px rgba(20,20,30,0.16), inset 0 0 0 1.5px #d4552a', whiteSpace: 'nowrap', opacity: '0', transition: 'opacity 0.3s', willChange: 'transform', zIndex: '3' } as Partial<CSSStyleDeclaration>);
+      const face = document.createElement('span');
+      Object.assign(face.style, { width: '24px', height: '24px', borderRadius: '50%', background: '#e9e4de center/cover', display: 'grid', placeItems: 'center', font: '600 10px/1 Inter, system-ui, sans-serif', color: '#55545a', flex: 'none' } as Partial<CSSStyleDeclaration>);
+      const name = document.createElement('span');
+      const arrow = document.createElement('span');
+      arrow.textContent = '→';
+      Object.assign(arrow.style, { display: 'inline-block', color: '#d4552a', fontSize: '13px' } as Partial<CSSStyleDeclaration>);
+      b.append(face, name, arrow);
+      b.addEventListener('pointerdown', (e) => e.stopPropagation());
+      b.addEventListener('click', (e) => { e.stopPropagation(); const id = b!.dataset.id; if (!id) return; const r = { kind: 'person' as const, id }; rooms().select(r); api.flyTo(r); });
+      dom.labels.appendChild(b);
+      edgePool[i] = b;
+    }
+    return b;
+  }
+  /** an answer's people beyond the frame: a chip on the edge of the free area, pointing their way */
+  function edgeChips(s: ReturnType<typeof rooms>) {
+    let n = 0;
+    const edgeTaken: [number, number][] = [];
+    const g = s.graph, hl = s.highlight;
+    if (g && hl && dotsOn() && !netOn) {
+      const ins = insets(0);
+      const x0 = ins.l + 8, x1 = W - ins.r - 8, y0 = ins.t + 8, y1 = H - ins.b - 8;
+      const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+      for (const node of hl.nodes) {
+        if (node.kind !== 'person' || node.id === g.meId || n >= 6) continue;
+        const p = sprites.get(node.id), P = g.people[node.id];
+        if (!p || !P || p.so < 0.5) continue;
+        edgeV.set(p.x + p.ox, PERSON_Y, p.z + p.oz).project(camera);
+        const behind = edgeV.z > 1;
+        let sx = (edgeV.x * 0.5 + 0.5) * W, sy = (-edgeV.y * 0.5 + 0.5) * H;
+        if (!behind && sx > x0 + 20 && sx < x1 - 20 && sy > y0 + 20 && sy < y1 - 20) continue;
+        if (behind) { sx = 2 * cx - sx; sy = 2 * cy - sy; }
+        // from the free area's centre toward them, stopped at its edge
+        const dx = sx - cx, dy = sy - cy;
+        const k = Math.min(Math.abs((x1 - cx - 70) / (dx || 1e-6)), Math.abs((y1 - cy - 18) / (dy || 1e-6)));
+        let ex = cx + dx * Math.min(1, k), ey = cy + dy * Math.min(1, k);
+        // chips heading the same way line up instead of piling on each other
+        const side = Math.abs(ex - x0) < 80 || Math.abs(ex - x1) < 80;
+        for (let t = 0; t < 6 && edgeTaken.some(([qx, qy]) => Math.abs(qx - ex) < 140 && Math.abs(qy - ey) < 34); t++) { if (side) ey += ey > cy ? -36 : 36; else ex += ex > cx ? -146 : 146; }
+        edgeTaken.push([ex, ey]);
+        const b = edgeChip(n++);
+        if (b.dataset.id !== node.id) {
+          b.dataset.id = node.id;
+          const face = b.children[0] as HTMLSpanElement, name = b.children[1] as HTMLSpanElement;
+          const src = portraitSrc(P.photoUrl ?? null, 64);
+          face.style.backgroundImage = src ? `url("${src}")` : 'none';
+          face.textContent = src ? '' : initials(P.name);
+          name.textContent = P.name.split(/\s+/)[0];
+          b.title = `${P.name}: off the map this way. Show them`;
+        }
+        (b.children[2] as HTMLSpanElement).style.transform = `rotate(${Math.atan2(dy, dx).toFixed(3)}rad)`;
+        b.style.transform = `translate3d(${ex.toFixed(1)}px, ${ey.toFixed(1)}px, 0) translate(-50%, -50%)`;
+        b.style.opacity = '1';
+        b.style.pointerEvents = 'auto';
+      }
+    }
+    for (let i = n; i < edgePool.length; i++) { edgePool[i].style.opacity = '0'; edgePool[i].style.pointerEvents = 'none'; edgePool[i].dataset.id = ''; }
   }
 
   /* ---------- picking ---------- */
@@ -2129,7 +2234,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       const top = project(v3.set(m.spot.x, topY, m.spot.z));
       m.sx = base.x; m.sy = base.y; m.topY = top.y; m.onScreen = base.ok && top.ok;
       const forced = sel?.id === m.id || focusLabels.has(m.id) || s.hovered?.id === m.id;
-      const want = m.onScreen && m.alpha > 0.3 && m.rise > 0.4 && (forced || (!sel && !netOn && roomNames > 0.02));
+      const want = m.onScreen && m.alpha > 0.3 && m.rise > 0.4 && (forced || (!sel && !netOn && roomNames > 0.02 && realDist(m) < FAR_LABEL));
       m.lk = forced ? 1 : roomNames;
       m.lr = null;
       if (want) cands.push({ m, x: top.x, y: top.y, pri: (s.hovered?.id === m.id ? 1e6 : 0) + (sel?.id === m.id ? 1e5 : 0) + (forced ? 1e4 : 0) + (m.kind === 'event' ? 1000 + m.height : 40) });
@@ -2248,6 +2353,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (leaderPins.getAttribute('d') !== pins) leaderPins.setAttribute('d', pins);
     { const d = rig.current().distance; gta.draw(project, d, chrome, [...placed, ...cityLayer.taken, ...(asDots ? faces : [])], TOP, (d * fov()) / H); }
     cityLayer.draw(project, (d) => H / (fov() * Math.max(1, d)), chrome, asDots ? [...placed, ...faces] : placed, camera.position, TOP);
+    edgeChips(s);
     if (tagFor) {
       const p = sprites.get(tagFor);
       if (p && p.onScreen) tag.style.transform = `translate3d(${p.sx.toFixed(1)}px, ${(p.sy + (PORTRAIT_PX * (1 + p.lift * 0.35)) / 2 + 8).toFixed(1)}px, 0)`;
@@ -2261,6 +2367,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       }
       arcs.cut(cuts);
       arcs.hot = rooms().hovered?.id ?? null;
+      arcs.free = uiInsets ? { l: uiInsets.left, t: uiInsets.top, r: uiInsets.right, b: uiInsets.bottom } : { l: 0, t: 0, r: 0, b: 0 };
     }
     arcs.update(clock.now, project);
     flow.write(arcs.flows);
