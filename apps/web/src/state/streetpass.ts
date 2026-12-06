@@ -24,7 +24,16 @@ interface SpState {
   forget(): Promise<void>;
   setOpen(open: boolean): void;
   pulsePlaces(): void;
+  /** Passes from the "Try it" preview (a demo peer): this browser session only, tagged demo, never sent to the
+   * server, never counted as real passes (not in `passes`, so not in doors, ties or "Forget"). */
+  previewPasses: Pass[];
+  addPreviewPass(p: Pass): void;
 }
+
+const PREVIEW_KEY = 'doors:streetpass-preview';
+const readPreview = (): Pass[] => { try { const v = JSON.parse(sessionStorage.getItem(PREVIEW_KEY) ?? '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
+/** a preview pass: its person id says so, wherever it travels */
+export const isPreviewPass = (p: Pass) => p.personId.startsWith('preview:');
 
 const PING_EVERY_MS = 60_000;
 let timer: ReturnType<typeof setInterval> | null = null;
@@ -85,6 +94,14 @@ export const useStreetPass = create<SpState>((set, get) => {
 
   return {
     enabled: false, loaded: false, busy: false, open: false, passes: [], error: null, toast: null, passPlaces: [],
+    previewPasses: typeof window === 'undefined' ? [] : readPreview(),
+    addPreviewPass(p) {
+      const list = [p, ...get().previewPasses.filter((x) => x.personId !== p.personId)].slice(0, 5);
+      set({ previewPasses: list, toast: `Demo pass with ${p.name}` });
+      try { sessionStorage.setItem(PREVIEW_KEY, JSON.stringify(list)); } catch { /* private mode */ }
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => set({ toast: null }), 4200);
+    },
     async load() {
       const id = sid();
       if (!id) return;
