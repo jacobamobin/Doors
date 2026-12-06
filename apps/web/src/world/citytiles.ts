@@ -7,10 +7,11 @@
  */
 import * as THREE from 'three/webgpu';
 import { Builder } from './skyline';
+import { fetchRetry } from './fetchretry';
 import { toLocal, type LatLng } from './projection';
 
 interface Index { box: { s: number; w: number; n: number; e: number }; cell: [number, number]; tiles: Record<string, number> }
-interface Tile { key: string; x: number; z: number; state: 'loading' | 'parsing' | 'ready'; mesh?: THREE.Mesh; buf?: DataView; at?: number; b?: Builder; ox?: number; oy?: number }
+interface Tile { key: string; x: number; z: number; state: 'loading' | 'parsing' | 'ready'; mesh?: THREE.Mesh; buf?: DataView; at?: number; b?: Builder; ox?: number; oy?: number; tries?: number }
 
 export class CityTiles {
   readonly group = new THREE.Group();
@@ -24,7 +25,7 @@ export class CityTiles {
 
   constructor(scene: THREE.Scene, private mat: THREE.Material) {
     scene.add(this.group);
-    void fetch('/geo/city/index.json').then((r) => (r.ok ? r.json() : null)).then((d: Index | null) => { this.index = d; }).catch(() => {});
+    void fetchRetry('/geo/city/index.json', 12).then((r) => (r ? r.json() : null)).then((d: Index | null) => { this.index = d; }).catch(() => {});
   }
 
   load(origin: LatLng) {
@@ -64,14 +65,18 @@ export class CityTiles {
         while (next < keys.length) {
           const key = keys[next++], t = this.tiles.get(key)!;
           try {
-            const r = await fetch(`/geo/city/${key}.bin`);
-            const ab = r.ok ? await r.arrayBuffer() : null;
+            const r = await fetchRetry(`/geo/city/${key}.bin`);
+            const ab = r ? await r.arrayBuffer() : null;
             if (this.tiles.get(key) !== t) continue;
             if (!ab) { t.state = 'ready'; continue; }
             const [tx, ty] = key.split('_').map(Number);
             t.buf = new DataView(ab); t.at = 0; t.b = new Builder(); t.state = 'parsing';
             t.oy = ix.box.s + ty * ix.cell[1]; t.ox = ix.box.w + tx * ix.cell[0];
-          } catch { t.state = 'ready'; }
+          } catch {
+            // the body broke off mid-read: queue it again rather than leave the block empty
+            if (this.tiles.get(key) === t && (t.tries = (t.tries ?? 0) + 1) < 4) keys.push(key);
+            else t.state = 'ready';
+          }
         }
       };
       for (let i = 0; i < 12; i++) void pump();

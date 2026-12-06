@@ -44,7 +44,14 @@ export class CameraRig {
     c.zoomToCursor = true;
     c.zoomSpeed = 2.6; // a mouse notch (100) is about 13%: five notches roughly halve the distance
     c.rotateSpeed = 0.5;
-    c.addEventListener('start', () => { this.flight = null; this.tween = null; this.touchedAt = performance.now(); this.everTouched = true; this.active = true; this.startTilt = this.current().tilt; });
+    // a gesture's tilt is measured from where it began: OrbitControls sends 'start' again when one finger of
+    // two lifts, and that must not move the mark (or a two-finger tilt reads as no tilt and eases back)
+    c.addEventListener('start', () => { this.flight = null; this.tween = null; this.touchedAt = performance.now(); this.everTouched = true; if (!this.active) this.startTilt = this.current().tilt; this.active = true; });
+    // touch: two fingers moving together turn (sideways) and tilt (up and down), the pinch zooms. The
+    // wheel's zoom speed would make a pinch zoom ~6x for a 2x spread; a pinch tracks the fingers 1:1.
+    c.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE };
+    dom.addEventListener('pointerdown', (e) => { c.zoomSpeed = e.pointerType === 'touch' ? 1 : 2.6; });
+    dom.addEventListener('wheel', () => { c.zoomSpeed = 2.6; }, { passive: true });
     // a pitch the user set by hand is theirs: nothing eases it again until the view mode changes
     c.addEventListener('end', () => { this.active = false; if (Math.abs(this.current().tilt - this.startTilt) > 0.03) this.userTilted = true; });
     // double click: half the distance, toward the point under the cursor

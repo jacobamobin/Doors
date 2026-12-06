@@ -10,6 +10,7 @@ let started = false;
 let last = 0;
 let covered = false;
 let lastCovered = 0;
+let paused = false;
 
 /**
  * While an opaque full-screen UI covers the map, the world draws about once a second (enough to keep
@@ -18,6 +19,14 @@ let lastCovered = 0;
 export function setCovered(c: boolean) {
   covered = c;
   lastCovered = 0;
+}
+
+/**
+ * Stop drawing altogether (the landing story shows over a still map) and start again on false. Unlike
+ * setCovered this is not a reveal: it never starts the entrance. The clock keeps running.
+ */
+export function setPaused(p: boolean) {
+  paused = p;
 }
 
 export function setRenderer(r: Renderer | null) {
@@ -36,7 +45,8 @@ export function startLoop() {
     const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
     last = now;
     clock.advance(dt);
-    if (!covered) render?.();
+    if (paused) { /* nothing drawn */ }
+    else if (!covered) render?.();
     else if (now - lastCovered > 1000) { lastCovered = now; render?.(); }
     requestAnimationFrame(frame);
   };

@@ -13,6 +13,7 @@ export interface MapControlsUi {
   setVisible(on: boolean): void;
   /** stand clear of something docked bottom right (its top edge, px from the bottom) */
   setBottom(px: number): void;
+  setRight(px: number): void;
   dispose(): void;
 }
 
@@ -89,6 +90,10 @@ export function mountMapControls(host: HTMLElement, on: { mode(m: ViewMode): voi
     setBottom(px) {
       const v = `${Math.round(px)}px`;
       if (box.style.bottom !== v) box.style.bottom = v;
+    },
+    setRight(px) {
+      const v = `${Math.round(px)}px`;
+      if (box.style.right !== v) box.style.right = v;
     },
     setVisible(v) {
       box.style.opacity = v ? '1' : '0';

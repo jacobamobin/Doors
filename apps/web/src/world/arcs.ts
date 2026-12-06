@@ -2,7 +2,7 @@
  * Connection arcs: quadratic curves lifted off the ground in 3D, projected each frame into one SVG
  * overlay (crisp, cheap, and hoverable for their evidence). Each draws itself in over ~400 ms.
  */
-import type { Color, Vector3 } from 'three/webgpu';
+import { Color, type Vector3 } from 'three/webgpu';
 import type { NodeRef } from '@rooms/core';
 import type { FlowIn } from './flow';
 
@@ -15,6 +15,8 @@ export interface ArcSpec {
   sourceUrl: string;
   /** the two ends, for the flowing light's colours */
   ends?: [NodeRef, NodeRef];
+  /** a fixed colour for the whole tie (the person page: orange to you, grey to their collaborators) */
+  tone?: 'accent' | 'grey';
 }
 
 /** how bright and thick a tie's flowing light runs */
@@ -34,6 +36,13 @@ interface Live {
 }
 
 const NS = 'http://www.w3.org/2000/svg';
+const TONE = { accent: '#d4552a', grey: '#bdb8b1' } as const;
+const TONE_LIN = { accent: new Color(TONE.accent), grey: new Color(TONE.grey) };
+/** how a tone sits on the SVG line */
+const toneStyle = (el: SVGPathElement, tone: ArcSpec['tone']) => {
+  el.style.stroke = tone ? TONE[tone] : '';
+  el.style.strokeWidth = tone === 'grey' ? '1.4' : tone === 'accent' ? '2.6' : '';
+};
 /** How high an arc of this span peaks (m): routes clear the rooftops (the tallest towers are ~300 m) and long ones rise higher. */
 export const arcLift = (span: number, net = false) => (net ? Math.min(90, 8 + span * 0.1) : span < 1500 ? 30 + span * 0.22 : Math.min(5200, 360 + (span - 1500) * 0.2));
 const SAMPLES = 28;
@@ -83,12 +92,14 @@ export class Arcs {
       const have = this.live.get(spec.key);
       if (have) {
         have.spec = spec;
+        toneStyle(have.el, spec.tone);
         if (have.dying != null) { have.dying = null; have.born = now - 0.4; }
         return;
       }
       const el = document.createElementNS(NS, 'path');
       el.setAttribute('class', `arc arc-${spec.strength}`);
       el.setAttribute('pathLength', '1');
+      toneStyle(el, spec.tone);
       const hit = document.createElementNS(NS, 'path');
       hit.setAttribute('class', 'arc-hit');
       hit.addEventListener('pointerenter', (e) => this.showTip(spec, e));
@@ -163,7 +174,9 @@ export class Arcs {
       l.hit.setAttribute('d', d);
       const power = POWER[l.spec.strength];
       if (this.tint && power > 0 && l.spec.ends && grow > 0.9) {
-        this.flows.push({ a, c: { x: cx, y: cy, z: cz }, b, ca: this.tint(l.spec.ends[0]), cb: this.tint(l.spec.ends[1]), power, alpha: fade, seed: l.seed });
+        const t = l.spec.tone;
+        // a grey tie carries no light: the light is for the way to you
+        if (t !== 'grey') this.flows.push({ a, c: { x: cx, y: cy, z: cz }, b, ca: t ? TONE_LIN[t] : this.tint(l.spec.ends[0]), cb: t ? TONE_LIN[t] : this.tint(l.spec.ends[1]), power, alpha: fade, seed: l.seed });
       }
       l.el.style.strokeDashoffset = String(1 - grow);
       l.el.style.opacity = String(fade);

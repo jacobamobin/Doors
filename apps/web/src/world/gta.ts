@@ -13,6 +13,7 @@ import * as THREE from 'three/webgpu';
 import { attribute, color, float, length, positionLocal, positionWorld, smoothstep, uniform, vec3 } from 'three/tsl';
 import { toLocal, type LatLng } from './projection';
 import { waterColor } from './water';
+import { fetchRetry } from './fetchretry';
 
 type Rect = [number, number, number, number];
 type Ring = number[][];
@@ -129,15 +130,25 @@ export class GtaMap {
     scene.add(this.group);
   }
 
+  private gtaData: Promise<{ features: Feature[] }> | null = null;
+  /** Start fetching the map now (it is small, and must not queue behind the skyline on a slow line). */
+  prefetch() {
+    this.gtaData ??= fetchRetry('/geo/gta.json', 10).then((res) => {
+      if (!res) throw new Error('gta unavailable');
+      return res.json() as Promise<{ features: Feature[] }>;
+    });
+    // a failure is not kept: the next load() asks again
+    this.gtaData.catch(() => { this.gtaData = null; });
+    return this.gtaData;
+  }
+
   /** Build the map round `origin` (once per origin; the GeoJSON is fetched once). */
   load(origin: LatLng) {
     if (this.builtFor && this.builtFor.lat === origin.lat && this.builtFor.lng === origin.lng) return;
     this.builtFor = origin;
     this.coreState = 'none';
     this.loading = (async () => {
-      const res = await fetch('/geo/gta.json');
-      if (!res.ok) throw new Error(`gta ${res.status}`);
-      const fc = (await res.json()) as { features: Feature[] };
+      const fc = await this.prefetch();
       if (this.builtFor !== origin) return;
       this.build(fc.features, origin);
     })().catch((e) => { console.warn('gta map unavailable', e); this.builtFor = null; });
@@ -149,8 +160,8 @@ export class GtaMap {
     if (!origin || this.coreState !== 'none') return;
     this.coreState = 'loading';
     void (async () => {
-      const res = await fetch('/geo/core.json');
-      if (!res.ok) throw new Error(`core ${res.status}`);
+      const res = await fetchRetry('/geo/core.json', 10);
+      if (!res) throw new Error('core unavailable');
       const core = (await res.json()) as Core;
       if (this.builtFor !== origin) { this.coreState = 'none'; return; }
       this.buildCore(core, origin);
