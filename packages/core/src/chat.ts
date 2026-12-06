@@ -99,7 +99,7 @@ export function homeEventLine(ev: Pick<AtEvent, 'name' | 'startsAt' | 'endsAt' |
   if (!ev || !ev.startsAt) return '';
   const range = torontoRange(ev.startsAt, ev.endsAt) ?? '';
   const state = eventIsOn(ev, now) ? 'is ON NOW (it has not ended; never say it is over)' : eventEnded(ev, now) ? 'has ended' : 'is coming up';
-  return `The event this app runs at: ${ev.name}${range ? `, ${range}` : ''}${ev.place ? ` at ${ev.place}` : ''}. It ${state}.`;
+  return `The event this app runs at: ${ev.name}${range ? `, ${range}` : ''}${ev.place ? ` at ${ev.place}` : ''}. It ${state}. Bring it up only when the user asks about it: a question about another event or place (named, or the one in "The user is asking about") is about that one, never this one.`;
 }
 
 function systemPrompt(g: Graph, chips: NodeRef[], home: AtEvent | null = null): string {
@@ -119,7 +119,7 @@ function systemPrompt(g: Graph, chips: NodeRef[], home: AtEvent | null = null): 
     'Skill questions ("who is good at X"): call search_sources 2-3 times IN THE SAME STEP (parallel tool calls), e.g. "computer vision", "opencv OR yolo OR image recognition"); each hit lists the people tied to that page. Answer with a people block of those people (known ones first), each reason naming the project title from the hit. Never answer with text alone when hits have people.',
     'When the graph tools leave a factual question unanswered (what someone built, where they work or study, who ran an event), call ask_swarm once with the question; use only answers it returns, each with its source.',
     'Event names are loose: "HackAI" means "HackAI Toronto @ StanHQ". For any question about an event by name, call find_event first. Never say you cannot find an event without calling find_event. If it is on now, say so.',
-    'Team-up questions ("I\'m at X, who should I team with"): call people_at on the event that is on now; rank people marked here:true first, then by projects/hackathonsEntered/shared history; every reason names a concrete project, hackathon or shared event from the tool result, one line each.',
+    'Team-up questions ("I\'m at X, who should I team with"): call people_at on the event the user names or is asking about (listed above); only when they name none, the one on now; rank people marked here:true first, then by projects/hackathonsEntered/shared history; every reason names a concrete project, hackathon or shared event from the tool result, one line each.',
     'Never state hours or days spent together (event lengths are not time together); say how many events you shared, e.g. "2 events together".',
     'Never use gendered pronouns (he, she, him, her) unless a source says so: use the person\'s first name or "they". Never state that anyone has agreed to, accepted or is passing on an introduction.',
     'Message requests: call draft_message with the user\'s topic (e.g. topic "a job at Aucctus"), then answer with a draft block with the same toId, aboutId and topic. The draft is researched and checked: never describe, judge or criticise it, never say it is generic or missing something, and never add a callout about it. Your text only says who it is to and what it asks, in one sentence.',
@@ -266,7 +266,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   const team = TEAM_PURPOSE_RE.exec(text);
   const dq = DRAFT_RE.exec(team ? text.slice(0, team.index) : text);
   if (dq) {
-    const ans = await draftRequest(g, a.sessionId, dq[1], dq[2] ?? null, team, step).catch((e) => { console.error('draft request failed', String(e)); return null; });
+    const ans = await draftRequest(g, a.sessionId, dq[1], dq[2] ?? null, team, step, a.chips).catch((e) => { console.error('draft request failed', String(e)); return null; });
     if (ans) { emit('answer', ans); emit('done', {}); return; }
   }
 
@@ -729,7 +729,7 @@ async function draftBlock(c: Ctx, o: { to: Person; about: Person | null; ask: Dr
  * A draft request in code: resolves the recipient (in the graph, or a person on the company door the user was shown), the person to be
  * introduced to, and the ask (job at a company, intro, team up, question, catch-up), then researches and writes. Null: leave it to the model.
  */
-async function draftRequest(g: Graph, sessionId: string, toPhrase: string, aboutPhrase: string | null, team: RegExpExecArray | null, step: (s: Step) => void): Promise<Answer | null> {
+async function draftRequest(g: Graph, sessionId: string, toPhrase: string, aboutPhrase: string | null, team: RegExpExecArray | null, step: (s: Step) => void, chips: NodeRef[] = []): Promise<Answer | null> {
   let to: Person | null = findPersonLoose(g, toPhrase);
   if (to && to.id === g.meId) return null;
   let about: Person | null = null;
@@ -737,8 +737,10 @@ async function draftRequest(g: Graph, sessionId: string, toPhrase: string, about
   const aboutPerson = aboutPhrase ? findPersonLoose(g, aboutPhrase.replace(/^(?:an?\s+)?intro(?:duction)?\s+to\s+/i, '')) : null;
   if (aboutPerson && aboutPerson.id !== g.meId && aboutPerson.id !== to?.id) { about = aboutPerson; ask = { kind: 'intro', topic: aboutPerson.name }; }
   else if (team) {
+    // the event named, else the one being asked about (open on screen), else the one on now you are at
+    const asked = chips.find((c) => c.kind === 'event' && c.id in g.events);
     const onNow = Object.values(g.events).find((e) => isOn(e) && g.edges.some((x) => x.src.id === g.meId && x.dst.id === e.id));
-    ask = { kind: 'team', topic: null, event: team[1]?.trim() || onNow?.name || null };
+    ask = { kind: 'team', topic: null, event: team[1]?.trim() || (asked ? g.events[asked.id].name : null) || onNow?.name || null };
   } else ask = parseAsk(aboutPhrase);
   if (ask.kind === 'intro' && !about) return null;
   // A company named in the ask: the same door the UI shows (who works there, who can bridge), so a door's draft chip always drafts.
