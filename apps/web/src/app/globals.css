@@ -2068,6 +2068,27 @@ html.landing.ld-focus .world { --ld-z: 1.1; }
   .ld-input, .ln { animation: none; }
   .ld-bt, .ld-msg { transition: none; }
 }
+/* the name box holds just the name and the start button (no location toggle on the landing) */
+.ld-input { padding-right: 76px; }
+/* the story stage: the picture fills the stage, the beat's title sits centred under it */
+.ld-story { background: #fcfbf9; }
+.ld-beat { left: 50%; right: auto; top: auto; bottom: 34px; translate: -50% 0; width: min(760px, 92vw); height: 104px; }
+.ld-bt { justify-content: flex-end; align-items: center; text-align: center; }
+.ld-bt h2 { margin-top: 6px; font-size: clamp(28px, 2.9vw, 42px); }
+.ld-bt p { margin-top: 8px; font-size: 15px; }
+.ld-msg { right: max(40px, 8vw); top: calc(50% - 34px); width: min(440px, 34vw); padding: 20px 22px 18px; border-radius: 22px 22px 22px 6px; }
+.ld-msg p { font-size: 17px; min-height: 76px; }
+.ld-msg .lda-cite { font-size: 12px; padding: 4px 10px; }
+.ld-msg-to { align-items: center; gap: 8px; }
+.ld-pg { flex: none; }
+@media (max-width: 700px) {
+  .ld-input { padding-right: 66px; }
+  .ld-beat { bottom: 22px; width: calc(100vw - 40px); height: 100px; }
+  .ld-bt h2 { font-size: 28px; }
+  .ld-bt p { font-size: 14px; margin-top: 6px; }
+  .ld-msg { left: 20px; right: 20px; width: auto; top: auto; bottom: 146px; }
+  .ld-msg p { font-size: 14px; min-height: 0; }
+}
 
 /* ---------- Text diet: briefing ---------- */
 .cp-chipstats { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }

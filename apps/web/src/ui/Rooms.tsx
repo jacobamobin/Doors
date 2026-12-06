@@ -9,6 +9,7 @@ import { Candidates } from './EntryScreen';
 import { Landing } from './Landing';
 import { SignUpBlock } from './SignUp';
 import { Launch } from './Launch';
+import { HowItWorks } from './HowItWorks';
 import { SourcesPanel } from './Panels';
 import { ConnectionCard } from './ConnectionCard';
 import { PersonPeek } from './PersonPeek';
@@ -127,6 +128,7 @@ export function Rooms() {
       <Lightbox />
       <Candidates />
       <Landing />
+      <HowItWorks />
       <Launch />
       <DoorPass />
       <DoorIntro />

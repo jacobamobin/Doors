@@ -11,6 +11,8 @@ export interface Task {
   /** An agent has already read this target for another role (unread targets go first). */
   read?: boolean;
   url?: string;
+  /** sources tasks: the person's own profile pages just stored (the agent reads them). */
+  urls?: string[];
   personId?: string;
   eventId?: string;
   /** The slot whose finding put this task here (the fleet view draws the hand-off). */

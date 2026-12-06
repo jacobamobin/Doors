@@ -71,11 +71,14 @@ async function status() {
 let liveSeen = false;
 setInterval(async () => {
   try {
-    const [r] = await db`select count(*)::int n from jobs where kind = 'swarm_run' and status = 'running' and locked_at > now() - interval '5 minutes'`;
+    // A live run, or a session picked moments ago whose run the worker is about to claim: yield before the claim, not after it.
+    const [r] = await db`select (select count(*) from jobs where kind = 'swarm_run' and status = 'running' and locked_at > now() - interval '5 minutes')::int
+      + (select count(*) from sessions s where s.person_id is not null and s.status <> 'prewarm' and s.created_at > now() - interval '5 minutes'
+          and not exists (select 1 from jobs j where j.dedupe_key = 'swarm_run:' || s.id::text))::int as n`;
     const live = (r.n as number) > 0;
     if (live !== liveSeen) { gpu.live(live ? 1 : -1); liveSeen = live; log(live ? 'live run: collector paused' : 'live run over: collector resumes'); }
   } catch { /* keep the last state */ }
-}, 1000);
+}, 500);
 setInterval(() => { if (gpu.inflight) log(`gpu slots in use ${gpu.inflight}/${Math.min(BATCH_WIDTH, gpu.width)}${gpu.clampedFor ? ` (clamped: ${gpu.clampedFor})` : ''}`); }, 10_000);
 setInterval(status, 180_000);
 setInterval(async () => { stop ??= await check(); }, 30_000);
