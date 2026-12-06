@@ -1,0 +1,22 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { laneLine, ownProfiles, shortName } from './profiles';
+
+test('lane lines read as sentences', () => {
+  assert.equal(laneLine('Lane 13: search_web linkedin faris-abuain'), 'Searching LinkedIn for Faris A.');
+  assert.equal(laneLine('Reading Web: Lane 2: fetch_page https://www.devpost.com/software/x'), 'Reading devpost.com');
+  assert.equal(laneLine('Reading Devpost: jacobamobin'), null);
+  assert.equal(shortName('ada-lovelace-1a2b3c'), 'Ada L.');
+});
+
+test('own profiles: only a row says read; other people\'s pages do not count', () => {
+  const rows = [
+    { kind: 'devpost profile', label: 'Reading Devpost: jacobamobin', status: 'cached', url: 'https://devpost.com/jacobamobin', depth: 0 },
+    { kind: 'devpost profile', label: 'Reading Devpost: someone', status: 'done', url: 'https://devpost.com/someone', depth: 1 },
+    { kind: 'github profile', label: 'Reading GitHub: jacobamobin', status: 'done', url: 'https://github.com/jacobamobin', depth: 1 },
+    { kind: 'agent relationship', label: 'Agent relationship', status: 'done', url: 'https://www.linkedin.com/posts/someone_activity-1', depth: 3 },
+    { kind: 'instagram profile', label: 'Reading Instagram: jacob', status: 'failed', title: 'Log in to Instagram', url: 'https://instagram.com/jacob', depth: 0 },
+  ];
+  const p = ownProfiles(rows, { Devpost: 'https://devpost.com/jacobamobin', GitHub: 'jacobamobin' });
+  assert.deepEqual(p.map((x) => x.state), ['recalled', 'read', 'none', 'blocked']);
+});

@@ -35,6 +35,8 @@ export interface RoomsState {
   sessionId: string | null;
   candidates: Candidate[] | null;
   pickedEmpty: boolean;
+  /** the candidate you picked: its photo is shown during the launch (you chose it), its handles mark your own profiles */
+  picked: Candidate | null;
   graph: Graph | null;
   index: Index | null;
   /** node id → clock time it appeared on screen; the first-run sequence paces these. */
@@ -263,6 +265,7 @@ export const useRooms = create<RoomsState>((set, get) => {
     sessionId: null,
     candidates: null,
     pickedEmpty: false,
+    picked: null,
     graph: null,
     index: null,
     revealed: new Map(),
@@ -314,9 +317,10 @@ export const useRooms = create<RoomsState>((set, get) => {
     async pick(candidateId) {
       const id = get().sessionId;
       if (!id) return;
-      const empty = !!get().candidates?.find((c) => c.id === candidateId)?.empty;
+      const chosen = get().candidates?.find((c) => c.id === candidateId);
+      const empty = !!chosen?.empty;
       readyWanted = false;
-      set({ phase: 'building', builtAt: clock.now, pickedEmpty: empty });
+      set({ phase: 'building', builtAt: clock.now, pickedEmpty: empty, picked: chosen ?? null });
       lastAgentAt = clock.now;
       buildDone = null;
       firmReady = false;
