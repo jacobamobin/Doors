@@ -77,7 +77,9 @@ export function briefingLead(n: number): string {
 }
 
 export function briefingOf(doors: Door[], stats: string | null = null, settled = false): Briefing {
-  const lead = briefingLead(doors.length);
+  // Only event-based doors (a stranger at the event): say so, never as people they know.
+  const eventOnly = doors.length > 0 && doors.every((d) => d.tier === 'outside' && /Event-based/.test(d.why));
+  const lead = eventOnly ? `I have not found people you know yet. Here ${doors.length === 1 ? 'is a door' : `are ${doors.length} doors`} through the event you are at; more will open as the agents find your ties.` : briefingLead(doors.length);
   return {
     ready: true,
     settled,
@@ -214,6 +216,54 @@ async function companyDoor(g: Graph, skipPlaceNames: string[], rowsOf: (ids: str
     ask: `Who can get me hired at ${c.name}?`, action: `Open the ${c.name} door` };
 }
 
+// ---------------------------------------------------------------- the event you are at (when you have no doors of your own)
+
+/** The event this deployment runs at (HackAI Toronto @ StanHQ), with its hosts we hold and how many people we know are there. */
+export interface AtEvent { id: string; name: string; startsAt: string | null; endsAt: string | null; kind: string; place: string | null; people: number;
+  hosts: { id: string; name: string }[] }
+export const HOME_EVENT = process.env.SWARM_EVENT_ID ?? '2ea644e0-23f8-49e1-876c-5641d199fbf1';
+async function loadAtEvent(): Promise<AtEvent | null> {
+  const db = sql();
+  const [e] = await db`select e.id, e.name, e.starts_at, e.ends_at, e.kind, coalesce(pl.name, e.place_name) as place,
+      (select count(distinct x.src_id) from edges x where x.dst_id in (select id from events where id = e.id or merged_into = e.id) and x.src_kind = 'person' and not x.hidden)::int as people
+    from events e left join places pl on pl.id = e.place_id where e.id = ${HOME_EVENT}`;
+  if (!e) return null;
+  const hosts = await db`select distinct p.id, p.name from edges x join people p on p.id = x.src_id where x.kind = 'hosted' and not x.hidden and not p.hidden
+    and x.dst_id in (select id from events where id = ${HOME_EVENT} or merged_into = ${HOME_EVENT}) limit 4`;
+  return { id: e.id, name: e.name, startsAt: e.starts_at ? new Date(e.starts_at).toISOString() : null, endsAt: e.ends_at ? new Date(e.ends_at).toISOString() : null, kind: e.kind,
+    place: e.place, people: e.people, hosts: hosts.map((h) => ({ id: h.id as string, name: h.name as string })) };
+}
+function cityNext(now: number) { return listCityEvents({ from: new Date(now).toISOString(), to: new Date(now + 60 * 86400_000).toISOString() }); }
+let AT: { at: number; p: Promise<AtEvent | null> } | null = null;
+const atEventCached = () => { if (!AT || Date.now() - AT.at > 60_000) AT = { at: Date.now(), p: loadAtEvent().catch(() => null) }; return AT.p; };
+
+/**
+ * Event-based doors for a viewer with none of their own: the event on now (you are at it, not people you know), one of its hosts, and the
+ * next Toronto hackathon with who runs it. Tier 'outside' and said so in `why`; never a tie that is not in the data. Pure.
+ */
+export function eventDoors(ev: AtEvent | null, city: CityEvent[], now: number, taken: Set<Slot>): Door[] {
+  const out: Door[] = [];
+  const onNow = !!ev && isOn({ startsAt: ev.startsAt, endsAt: ev.endsAt, kind: ev.kind } as Event, now);
+  if (ev && onNow && !taken.has('now')) {
+    const hostNames = ev.hosts.map((h) => h.name);
+    out.push({ id: `now:${ev.id}`, slot: 'now', kind: 'event', title: ev.name, tier: 'outside', ref: { kind: 'event', id: ev.id }, when: 'On now',
+      why: `On now${ev.place ? ` at ${ev.place}` : ''}: ${ev.people} people here in our data${hostNames.length ? `, hosted by ${hostNames.slice(0, 2).join(' and ')}` : ''}. Event-based: none of them are people you know yet.`,
+      ask: `Who should I meet at ${ev.name}?`, action: 'Meet people here' });
+  }
+  const host = ev && onNow ? ev.hosts[0] : undefined;
+  if (host && !taken.has('intro')) out.push({ id: `host:${host.id}`, slot: 'intro', kind: 'person', title: host.name, tier: 'outside', ref: { kind: 'person', id: host.id },
+    why: `Hosts ${ev!.name}, which is on now. Event-based: there is no tie between you in the data.`, ask: `How do I meet ${host.name}?`, action: `Meet ${firstName(host.name)}` });
+  const next = city.filter((e) => e.hackathon && e.id !== ev?.id && !!e.startsAt && Date.parse(e.startsAt) > now).sort((a, b) => Date.parse(a.startsAt!) - Date.parse(b.startsAt!))[0];
+  if (next && !taken.has('upcoming')) {
+    const when = torontoDateTime(next.startsAt, next.endsAt)?.replace(/, \d{4}/, '') ?? null;
+    const by = next.hosts.map((h) => h.name).filter(Boolean).slice(0, 2);
+    out.push({ id: `next:${next.id}`, slot: 'upcoming', kind: 'event', title: next.name, tier: 'outside', ref: { kind: 'event', id: next.id }, when,
+      why: `${when ? `${when.replace(/\.$/, '')}. ` : ''}The next Toronto hackathon${by.length ? `, run by ${by.join(' and ')}` : ''}. Event-based, not through people you know.`,
+      ask: `Who is at ${next.name}?`, action: 'See who is going' });
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- briefing and agenda
 
 /** Where a briefing reads from; tests pass their own. */
@@ -227,6 +277,9 @@ export interface BriefingDeps {
   passes(personId: string, demo?: boolean): Promise<PassOut[]>;
   companies(personIds: string[]): Promise<CompanyRow[]>;
   now(): number;
+  /** The event on now (for a viewer with no doors of their own); tests leave it out. */
+  atEvent?(): Promise<AtEvent | null>;
+  city?(now: number): Promise<CityEvent[]>;
 }
 const DEFAULT_DEPS: BriefingDeps = {
   ready: (id) => sessionReadiness(id).then((r) => r.ready),
@@ -235,9 +288,11 @@ const DEFAULT_DEPS: BriefingDeps = {
   passes: (pid, demo) => passesFor(pid, !!demo),
   companies: companyRowsOf,
   now: () => Date.now(),
+  atEvent: atEventCached,
+  city: cityNext,
 };
 
-export async function computeBriefing(g: Graph, now = Date.now(), stats: string | null = null, deps: Pick<BriefingDeps, 'passes' | 'companies'> = DEFAULT_DEPS, settled = false, demo = false): Promise<Briefing> {
+export async function computeBriefing(g: Graph, now = Date.now(), stats: string | null = null, deps: Pick<BriefingDeps, 'passes' | 'companies' | 'atEvent' | 'city'> = DEFAULT_DEPS, settled = false, demo = false): Promise<Briefing> {
   const nd = nowDoor(g, now);
   const skip = nd ? nd.ref.id : null;
   const venue = skip ? g.places[g.events[skip]?.placeId ?? '']?.name : undefined;
@@ -245,7 +300,13 @@ export async function computeBriefing(g: Graph, now = Date.now(), stats: string 
     g.meId ? deps.passes(g.meId, demo).catch(() => [] as PassOut[]) : Promise.resolve([] as PassOut[]),
     companyDoor(g, venue ? [venue] : [], deps.companies).catch(() => null),
   ]);
-  const doors = rankDoors([nd, introDoor(g), hackathonDoor(g, now, skip), passDoor(g, passes, now), co, upcomingDoor(g, now, skip)].filter((d): d is Door => !!d));
+  let doors = rankDoors([nd, introDoor(g), hackathonDoor(g, now, skip), passDoor(g, passes, now), co, upcomingDoor(g, now, skip)].filter((d): d is Door => !!d));
+  // Fewer than two doors of their own (a stranger at the event): add the event's own doors, labelled event-based, in the empty slots.
+  if (doors.length < 2 && deps.atEvent) {
+    const [ev, city] = await Promise.all([deps.atEvent().catch(() => null), (deps.city ?? cityNext)(now).catch(() => [] as CityEvent[])]);
+    const taken = new Set(doors.map((d) => d.slot));
+    doors = rankDoors([...doors, ...eventDoors(ev, city, now, taken).filter((d) => !doors.some((x) => x.ref.id === d.ref.id))]);
+  }
   return briefingOf(doors, stats, settled);
 }
 
