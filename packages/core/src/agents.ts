@@ -12,6 +12,7 @@ import {
   type AgentRole, type StoredPage,
 } from './agentroles';
 import type { Task } from './frontier';
+import { discoverSources, SOURCE_CAPS } from './personsources';
 
 // ---------------------------------------------------------------- buffered writes (no DB connection is held during a model call)
 // Each agent call is a row in jobs (kind agent_<role>, dedupe key agent_<role>:<target>, so a target an agent finished is never read
@@ -70,6 +71,8 @@ export interface AgentCtx {
   fromSlot?: number | null;
   /** Tool agents: the run's spend guard, its URL claims (one fetch per URL per run) and its deadline. */
   spend?: SpendGuard; claims?: Map<string, Promise<Page | null>>; deadline?: number;
+  /** The run's personal-sources budget (SOURCE_CAPS, a child of spend). */
+  sourcesSpend?: SpendGuard;
 }
 export interface TaskOutcome { followUps: Task[]; found: Record<string, number>; tokens: number }
 
@@ -232,6 +235,8 @@ export function pageTasks(url: string, hop: number, extra: Partial<Task> = {}): 
   if (isEventUrl(url)) return [{ role: 'event', target: url, url, hop, ...extra }];
   return [{ role: 'relationship', target: url, url, hop, ...extra }, { role: 'company', target: url, url, hop, ...extra }];
 }
+/** Personal sources for a person (their own LinkedIn, site, X, YouTube, Instagram, found and read once; then an agent saves what they state). */
+export const sourcesTask = (personId: string, hop: number, ties = 0): Task => ({ role: 'sources', target: `person:${personId}`, personId, hop, ties });
 export const personTasks = (personId: string, hop: number, ties = 0): Task[] =>
   (['profile', 'company'] as const).map((role) => ({ role, target: `person:${personId}`, personId, hop, ties }));
 
@@ -257,7 +262,7 @@ export async function runTask(t: Task, ctx: AgentCtx): Promise<TaskOutcome> {
 type RoleFn = (t: Task, ctx: AgentCtx, rec: Recorder, out: TaskOutcome) => Promise<string | null>;
 const titleOf = (p: StoredPage) => (p.title || hostOf(p.url) || p.url).slice(0, 60);
 
-const ROLE: Record<'reader' | 'profile' | 'scout' | 'relationship' | 'company' | 'event', RoleFn> = {
+const ROLE: Record<'reader' | 'sources' | 'profile' | 'scout' | 'relationship' | 'company' | 'event', RoleFn> = {
   async reader(t, ctx, rec, out) {
     const page = await loadPage(t.url!); if (!page) throw new Error('page not readable');
     rec.page(page.url, page.title, page.recalled);
@@ -266,6 +271,27 @@ const ROLE: Record<'reader' | 'profile' | 'scout' | 'relationship' | 'company' |
     fact(rec, { kind: 'project', claim: { ...r, links }, source: page.url });
     out.found = { tags: r.tags.length, tech: r.tech.length, links: links.length };
     return `Reader agent read ${titleOf(page)}: ${r.tech.length} technologies, ${r.tags.length} tags${r.prizes.length ? `, ${r.prizes.length} prizes` : ''}`;
+  },
+
+  async sources(t, ctx, rec, out) {
+    const spend = ctx.sourcesSpend ?? new SpendGuard(SOURCE_CAPS, ctx.spend);
+    const goal = 'Find and read their own public profiles';
+    let n = 0;
+    const d = await discoverSources(t.personId!, spend, (s) => {
+      const callId = `${rec.row.id.slice(0, 8)}-s${++n}`;
+      rec.stepStart({ callId, tool: s.tool, arg: s.arg }, goal);
+      rec.step({ ...s, callId }, goal);
+      if (s.ok && s.tool === 'fetch_page') rec.page(s.arg, rec.data.title ?? '', false);
+    });
+    if (!d) throw new Error('person not found');
+    const read = d.profiles.filter((p) => p.stored);
+    const walled = d.profiles.filter((p) => /sign-in/.test(p.note ?? '')).length;
+    const found = { links: d.profiles.length, profilesRead: read.length, signInWalls: walled };
+    if (!read.length) { out.found = found; return `Sources agent: ${d.profiles.length} profile link${d.profiles.length === 1 ? '' : 's'} for ${d.name}, none readable${walled ? ` (${walled} behind sign-in, nothing stored)` : ''}`; }
+    rec.page(read[0].url, `${d.name}: ${read[0].platform}`, false);
+    const msg = await toolRole({ ...t, urls: read.map((p) => p.url) }, ctx, rec, out);
+    out.found = { ...out.found, ...found };
+    return `Sources agent read ${d.name}'s ${read.map((p) => p.platform).join(', ')}${walled ? ` (${walled} behind sign-in, nothing stored)` : ''}. ${msg ?? ''}`.trim();
   },
 
   // Every other role is a tool-using agent with a goal (search_web, fetch_page, read_stored, list_links, save_finding).
@@ -297,6 +323,13 @@ async function goalFor(t: Task): Promise<Goal | null> {
     const leads = [...new Set([...(pp.site ? [pp.site] : []), ...ownLinks])].filter((u) => scoutable(u) && !stored.has(u)).slice(0, 12);
     const ctxText = `Person id: ${id}\n${handles}\nStored pages (read_stored):\n${pages}${leads.length ? `\nLinks on their own pages (fetch_page, free):\n${leads.map((u) => `- ${u}`).join('\n')}` : ''}`;
     const hasLead = pp.pages.length > 0 || leads.length > 0;
+    if (t.role === 'sources') {
+      const urls = t.urls ?? [];
+      for (const u of urls) ownUrls.add(u.replace(/\/$/, '').toLowerCase());
+      return { ownUrls, hasLead: true, subjectName: pp.name, subject: t.personId, eventId: null, eventName: null,
+        goal: `Read ${pp.name}'s own profile pages listed below (stored copies: read each with read_stored and its url) and save the roles, schools, projects, skills and events they state, each with a short quote.`,
+        context: `${ctxText}\nTheir own profiles, just found and stored (read_stored <url>):\n${urls.map((u) => `- ${u}`).join('\n')}` };
+    }
     if (t.role === 'company') return { ownUrls, hasLead, subjectName: pp.name, goal: `Find where ${pp.name} works or has worked and where they studied, as stated on public pages about them.`, context: ctxText, subject: t.personId, eventId: null, eventName: null };
     return { ownUrls, hasLead, subjectName: pp.name, goal: `Find what is public about ${pp.name}'s work (projects, skills) and who they built things with.`, context: ctxText, subject: t.personId, eventId: null, eventName: null };
   }
