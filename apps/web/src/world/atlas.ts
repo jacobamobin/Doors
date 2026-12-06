@@ -34,6 +34,15 @@ export class Atlas {
   readonly rows: number;
   private ctx: CanvasRenderingContext2D;
   private slots = new Map<string, number>();
+  private srcs = new Map<string, string>();
+  private urgent = new Set<string>();
+  /** A face on screen: its photo jumps the portrait queue (the rest keep their initials a little longer). */
+  promote(id: string) {
+    if (this.urgent.has(id)) return;
+    this.urgent.add(id);
+    const src = this.srcs.get(id);
+    if (src) void loadImage(src, true);
+  }
   private next = 0;
   private dirty = false;
   private pendingFlush = false;
@@ -78,7 +87,8 @@ export class Atlas {
     this.markDirty();
     const src = portraitSrc(photoUrl, TILE * 2);
     if (src) {
-      loadImage(src).then((img) => {
+      this.srcs.set(id, src);
+      loadImage(src, this.urgent.has(id)).then((img) => {
         if (!img || this.slots.get(id) !== i) return;
         const s = Math.min(img.naturalWidth, img.naturalHeight);
         this.ctx.drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 3, s, s, x, y, TILE, TILE);

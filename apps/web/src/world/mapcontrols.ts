@@ -23,6 +23,9 @@ const INK = '#26262c', MUTED = '#6b6a70', ACCENT = '#d4552a';
 const font = '600 12px/1 Inter, system-ui, sans-serif';
 const surface = { background: 'rgba(255,255,255,0.96)', boxShadow: '0 1px 2px rgba(20,20,30,0.08), 0 4px 14px rgba(20,20,30,0.08), inset 0 0 0 1px rgba(20,20,30,0.07)' };
 
+/** a touch screen: every control is at least 40 px to the finger */
+const coarse = () => typeof window !== 'undefined' && typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+
 export function mountMapControls(host: HTMLElement, on: { mode(m: ViewMode): void; north(): void; home(): void; turn?(rad: number): void }): MapControlsUi {
   const box = document.createElement('div');
   Object.assign(box.style, { position: 'absolute', right: '16px', bottom: '34px', transition: 'opacity 0.25s, bottom 0.3s', display: 'flex', alignItems: 'center', gap: '8px', zIndex: '5', pointerEvents: 'auto' } as Partial<CSSStyleDeclaration>);
@@ -39,7 +42,8 @@ export function mountMapControls(host: HTMLElement, on: { mode(m: ViewMode): voi
     b.title = label;
     b.setAttribute('aria-label', label);
     b.innerHTML = svg;
-    Object.assign(b.style, { width: '34px', height: '34px', borderRadius: '999px', border: 'none', display: 'grid', placeItems: 'center', cursor: 'pointer', color: INK, padding: '0', ...surface } as Partial<CSSStyleDeclaration>);
+    const px = coarse() ? '40px' : '34px';
+    Object.assign(b.style, { width: px, height: px, borderRadius: '999px', border: 'none', display: 'grid', placeItems: 'center', cursor: 'pointer', color: INK, padding: '0', ...surface } as Partial<CSSStyleDeclaration>);
     b.addEventListener('click', cb);
     return b;
   };
@@ -82,7 +86,7 @@ export function mountMapControls(host: HTMLElement, on: { mode(m: ViewMode): voi
     b.textContent = m.toUpperCase();
     b.title = `${m.toUpperCase()} view (T)`;
     b.setAttribute('role', 'radio');
-    Object.assign(b.style, { height: '28px', minWidth: '38px', padding: '0 10px', borderRadius: '999px', border: 'none', cursor: 'pointer', font, letterSpacing: '0.02em', transition: 'background 0.2s, color 0.2s', background: 'transparent', color: MUTED } as Partial<CSSStyleDeclaration>);
+    Object.assign(b.style, { height: coarse() ? '34px' : '28px', minWidth: coarse() ? '44px' : '38px', padding: '0 10px', borderRadius: '999px', border: 'none', cursor: 'pointer', font, letterSpacing: '0.02em', transition: 'background 0.2s, color 0.2s', background: 'transparent', color: MUTED } as Partial<CSSStyleDeclaration>);
     b.addEventListener('click', () => on.mode(m));
     return b;
   };
@@ -98,8 +102,10 @@ export function mountMapControls(host: HTMLElement, on: { mode(m: ViewMode): voi
   const touch = typeof window !== 'undefined' && (navigator.maxTouchPoints > 0 && matchMedia('(pointer: coarse)').matches);
   const safari = typeof window !== 'undefined' && 'GestureEvent' in window;
   const hint = document.createElement('div');
-  hint.textContent = touch || safari ? 'Drag to move · twist two fingers to rotate' : 'Drag to move · right-drag or ⌥-drag to rotate';
-  Object.assign(hint.style, { position: 'absolute', right: '2px', bottom: '44px', whiteSpace: 'nowrap', pointerEvents: 'none', font: '500 11.5px/1 Inter, system-ui, sans-serif', color: MUTED, padding: '6px 10px', borderRadius: '999px', background: 'rgba(255,255,255,0.86)', boxShadow: '0 1px 2px rgba(20,20,30,0.06), inset 0 0 0 1px rgba(20,20,30,0.06)', opacity: seen ? '0' : '1', transition: 'opacity 0.6s' } as Partial<CSSStyleDeclaration>);
+  hint.textContent = touch ? 'Twist to rotate' : safari ? 'Drag to move · twist two fingers to rotate' : 'Drag to move · right-drag or ⌥-drag to rotate';
+  // on a touch screen it sits beside the controls, not over the map (where it covered the You pill)
+  const side = touch ? { right: 'calc(100% + 8px)', top: '50%', bottom: 'auto', transform: 'translateY(-50%)' } : { right: '2px', bottom: coarse() ? '50px' : '44px' };
+  Object.assign(hint.style, { position: 'absolute', ...side, whiteSpace: 'nowrap', pointerEvents: 'none', font: '500 11.5px/1 Inter, system-ui, sans-serif', color: MUTED, padding: '6px 10px', borderRadius: '999px', background: 'rgba(255,255,255,0.86)', boxShadow: '0 1px 2px rgba(20,20,30,0.06), inset 0 0 0 1px rgba(20,20,30,0.06)', opacity: seen ? '0' : '1', transition: 'opacity 0.6s' } as Partial<CSSStyleDeclaration>);
   if (!seen) box.appendChild(hint);
 
   const onKey = (e: KeyboardEvent) => {

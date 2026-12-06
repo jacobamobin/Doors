@@ -10,7 +10,7 @@ import { useRooms, rooms, type RoomsState } from '@/state/store';
 import { clock } from '@/state/clock';
 import { connectionsOf, eventTime, homeEvent, knows, otherEnd, pathBetween, refKey, sameRef } from '@/state/graph';
 import { startDrag } from '@/ui/drag';
-import { loadArea, groundMask } from './area';
+import { loadArea, groundMask, STAN_NEAR, STAN_COVERS } from './area';
 import { buildCity, ripple, cityFade, ACCENT } from './buildings';
 import { flat } from './light';
 import { mountMapControls, type ViewMode } from './mapcontrols';
@@ -228,8 +228,15 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   async function loadCity(o: LatLng) {
     if (areaFor && distanceM(areaFor, o) < 150) return;
     areaFor = o;
+    // first frames: the pre-warmed downtown file re-anchored here (instant), so the city stands at once;
+    // the live area for this spot (an Overpass query, ~15 s cold) replaces it when it lands
+    const d = distanceM(o, STAN_HQ);
+    if (d >= STAN_NEAR && d < STAN_COVERS) await buildArea(o, true);
+    if (areaFor === o) await buildArea(o, false);
+  }
+  async function buildArea(o: LatLng, quick: boolean) {
     try {
-      const area = await loadArea(o);
+      const area = await loadArea(o, quick);
       if (areaFor !== o) return;
       // the modelled landmarks (./skyline.ts) stand where their footprints would
       const lm = Object.values(LANDMARKS).map((l) => ({ ...toLocal(o, l), r: l.clear }));
@@ -247,9 +254,9 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       city = mesh;
       ground = g;
       scene.add(ground, city);
-      host.dataset.city = "1";
+      host.dataset.city = quick ? "quick" : "1";
     } catch (e) {
-      console.warn('city unavailable', e);
+      if (!quick) console.warn('city unavailable', e);
     }
   }
   loadCity(origin);
@@ -577,6 +584,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         const tx = (camRight.x * ox - camUp.x * oy) * wpp, ty = (camRight.y * ox - camUp.y * oy) * wpp, tz = (camRight.z * ox - camUp.z * oy) * wpp;
         p.ox += (tx - p.ox) * k; p.oy += (ty - p.oy) * k; p.oz += (tz - p.oz) * k;
         p.so += (show - p.so) * k;
+        // a face drawn on screen gets its photo first (the portrait queue is three at a time)
+        if (show && p.onScreen) atlas.promote(p.id);
         p.rank = i;
         p.head = c.head.id;
       });
