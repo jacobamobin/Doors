@@ -1395,7 +1395,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         const k = e.src.id < e.dst.id ? e.src.id + e.dst.id : e.dst.id + e.src.id;
         if (seen.has(k)) continue;
         seen.add(k);
-        specs.push({ key: `n:${k}`, from: () => posOf(e.src), to: () => posOf(e.dst), strength: 'net', evidence: e.evidence, sourceUrl: e.sourceUrl });
+        specs.push({ key: `n:${k}`, from: () => posOf(e.src), to: () => posOf(e.dst), trimEnds: () => [faceR(e.src), faceR(e.dst)], strength: 'net', evidence: e.evidence, sourceUrl: e.sourceUrl });
       }
     }
     if (s.phase === 'building' && !netOn && !sel && !hl) {
@@ -1418,11 +1418,18 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         if (seen.has(k)) continue;
         seen.add(k);
         web++;
-        specs.push({ key: `w:${k}`, from: () => posOf(e.src), to: () => posOf(e.dst), strength: 'net', evidence: e.evidence, sourceUrl: e.sourceUrl });
+        specs.push({ key: `w:${k}`, from: () => posOf(e.src), to: () => posOf(e.dst), trimEnds: () => [faceR(e.src), faceR(e.dst)], strength: 'net', evidence: e.evidence, sourceUrl: e.sourceUrl });
       }
     }
     // calm unless something is open: then its ties carry the one flow and the rest are dimmed
     arcs.calm = !dimming;
+    // every tie that ends on a face stops at its ring, with a small gap (the ones above that choose their
+    // own ends keep them); the mask in arcs.cut keeps any tie from crossing a face on the way
+    for (const sp of specs) {
+      const [e0, e1] = sp.ends ?? [];
+      if (sp.trimEnds || sp.trim || !e0 || !e1) continue;
+      sp.trimEnds = () => [e0.kind === 'person' ? faceR(e0) : 0, e1.kind === 'person' ? faceR(e1) : 0];
+    }
     arcs.set(specs, now);
     drawnTies = specs;
   }
@@ -2661,12 +2668,31 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     }
     // ties pass under the faces, and the hovered person's ties come forward
     {
+      // a face is clear of ties as soon as it is visible at all (not only once mostly in), out to its
+      // ring plus a small gap: the same radius a tie's own end is trimmed to (faceR)
       const cuts: { x: number; y: number; r: number }[] = [];
       for (const p of list) {
         if (!p.onScreen) continue;
-        if (asDots ? p.da * p.so > 0.5 : p.ta > 0.5) cuts.push({ x: p.sx, y: p.sy, r: asDots ? (dotPx(p) / 2) * 1.12 : (PORTRAIT_PX / 2) * (1 + p.lift * 0.35) });
+        if (asDots ? p.da * p.so > 0.04 : p.ta > 0.04) cuts.push({ x: p.sx, y: p.sy, r: asDots ? (dotPx(p) / 2) * 1.2 + 2 : (PORTRAIT_PX / 2) * (1 + p.lift * 0.35) + 3 });
       }
-      arcs.cut(cuts);
+      // the "+N" chips and badges are clear too: a tie never runs across a count
+      const boxes: { x: number; y: number; w: number; h: number }[] = [];
+      for (const b of chipPool) {
+        if (b.style.opacity === '0' || !b.textContent) continue;
+        const m = /translate3d\(([-\d.]+)px, ([-\d.]+)px/.exec(b.style.transform);
+        if (!m) continue;
+        const w = b.textContent.length * 6.6 + 18, x = +m[1], y = +m[2];
+        // a stack's chip hangs from its top left; a fan's is centred on its point
+        boxes.push(b.dataset.last ? { x: x - 3, y: y - 3, w: w + 6, h: 26 } : { x: x - w / 2 - 3, y: y - 13, w: w + 6, h: 26 });
+      }
+      for (const b of badges.values()) {
+        if (b.style.opacity === '0' || !b.textContent) continue;
+        const m = /translate3d\(([-\d.]+)px, ([-\d.]+)px/.exec(b.style.transform);
+        if (!m) continue;
+        const w = b.textContent.length * 7 + 20, x = +m[1], y = +m[2];
+        boxes.push({ x: x - w / 2 - 3, y: y - 15, w: w + 6, h: 30 });
+      }
+      arcs.cut(cuts, boxes);
       arcs.hot = rooms().hovered?.id ?? null;
       arcs.free = uiInsets ? { l: uiInsets.left, t: uiInsets.top, r: uiInsets.right, b: uiInsets.bottom } : { l: 0, t: 0, r: 0, b: 0 };
     }
