@@ -61,6 +61,8 @@ export interface RoomsState {
   resuming: boolean;
   /** the launch sequence is on screen: the build may not go ready before its minimum duration */
   launchHold: boolean;
+  /** the "how it works" onboarding slides are on screen: the pick is already sent; the launch sequence follows them */
+  onboarding: boolean;
 
   start(name: string, loc: { lat: number; lng: number }, located?: boolean): Promise<void>;
   /** turn location sharing on or off for the running session */
@@ -71,6 +73,8 @@ export interface RoomsState {
   skip(): void;
   /** Hold or release the move to ready (the launch sequence's minimum duration). Releasing goes ready if the build already settled. */
   holdReady(on: boolean): void;
+  /** The onboarding slides are done: the launch sequence starts. */
+  finishOnboarding(): void;
   select(n: NodeRef | null): void;
   hover(n: NodeRef | null): void;
   setHighlight(h: RoomsState['highlight']): void;
@@ -284,6 +288,7 @@ export const useRooms = create<RoomsState>((set, get) => {
     readyAt: null,
     resuming: false,
     launchHold: false,
+    onboarding: false,
 
     async start(name, loc, located = true) {
       set({ name: name.trim(), origin: loc, located, phase: 'candidates', candidates: null, error: null });
@@ -316,7 +321,10 @@ export const useRooms = create<RoomsState>((set, get) => {
       if (!id) return;
       const empty = !!get().candidates?.find((c) => c.id === candidateId)?.empty;
       readyWanted = false;
-      set({ phase: 'building', builtAt: clock.now, pickedEmpty: empty });
+      // the onboarding slides come first, once per session; the pick is sent and the stream opened right away either way
+      const intro = !onboardingSeen(id);
+      if (intro) markOnboardingSeen(id);
+      set(intro ? { onboarding: true, pickedEmpty: empty } : { phase: 'building', builtAt: clock.now, pickedEmpty: empty });
       lastAgentAt = clock.now;
       buildDone = null;
       firmReady = false;
@@ -329,7 +337,17 @@ export const useRooms = create<RoomsState>((set, get) => {
         .then(() => (isFixture() ? refetch() : undefined))
         .catch((e) => console.warn('pick failed', e));
       openStream(a, id);
-      watchBuild(empty);
+      if (!intro) watchBuild(empty);
+    },
+
+    finishOnboarding() {
+      const s = get();
+      if (!s.onboarding) return;
+      set({ onboarding: false });
+      if (s.phase !== 'candidates' || !s.sessionId) return;
+      set({ phase: 'building', builtAt: clock.now });
+      lastAgentAt = clock.now;
+      watchBuild(s.pickedEmpty);
     },
 
     async setLocated(on, loc) {
@@ -459,3 +477,12 @@ function forget() {
 
 // dev builds only: the store on window, for checking answer layouts by hand (useRooms.getState().ask(q, blocks))
 if (process.env.NODE_ENV !== 'production' && typeof window !== 'undefined') (window as unknown as { __rooms?: typeof useRooms }).__rooms = useRooms;
+
+/** the onboarding slides show once per session (per tab), so a reload or a reopened session goes straight on */
+const ONBOARDING_KEY = 'doors:how-it-works:';
+function onboardingSeen(id: string): boolean {
+  try { return sessionStorage.getItem(ONBOARDING_KEY + id) === '1'; } catch { return false; }
+}
+function markOnboardingSeen(id: string) {
+  try { sessionStorage.setItem(ONBOARDING_KEY + id, '1'); } catch { /* private mode */ }
+}
