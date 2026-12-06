@@ -11,7 +11,7 @@ import { useMemo } from 'react';
 import { useRooms } from '@/state/store';
 import { portraitSrc, initials } from '@/world/atlas';
 import { useImg } from '../useImg';
-import { ownProfiles, profilesFromServer, PROFILE_WORDS, type ProfileState } from '../profiles';
+import { ownProfiles, profilesFromServer, tileStatus, type ProfileState } from '../profiles';
 import { siteLabel, type SwarmAgent, type SwarmProfile } from './data';
 import type { Track } from './Swarm';
 import { iconSrc } from './Cloud';
@@ -62,8 +62,9 @@ function Tile({ s, x, y, live, i }: { s: Site; x: number; y: number; live: numbe
   const icon = useImg(mark ? null : iconSrc(s.host));
   const done = s.pages.filter((a) => a.status === 'done' || a.status === 'cached').length;
   // the number when there is one; else a word (Read, In memory, Reading, Not linked), never a bare 0
-  const num = done > 0 ? done.toLocaleString('en-CA') : null;
-  const word = num ? null : s.own ? PROFILE_WORDS[s.own] : live ? 'Reading' : null;
+  const st = tileStatus(done, live > 0, s.own);
+  const num = st.n != null ? st.n.toLocaleString('en-CA') : null;
+  const word = st.word;
   const dim = !num && !live && (!s.own || ABSENT.includes(s.own) || s.own === 'blocked' || s.own === 'failed');
   return (
     <g className={`sr-tile ${dim ? 'empty' : ''} ${live ? 'live' : ''}`} transform={`translate(${x} ${y})`} style={{ ['--i' as string]: i }}>
@@ -116,7 +117,7 @@ export function SourceRings({ agents, tracks, now, profiles }: { agents: SwarmAg
     // the biggest other sites get their own tile; the remainder share one "Web" tile
     const named = rest.slice(0, 3), other = rest.slice(3).flatMap(([, as]) => as.filter((a) => a.status === 'done' || a.status === 'cached' || a.status === 'running' || a.status === 'extracting'));
     for (const [s, as] of named) list.push({ site: s, host: HOSTS[s] ?? as.find((a) => a.host)?.host ?? s.toLowerCase(), pages: as, own: null });
-    if (other.length) list.push({ site: 'Web', host: 'google.com', pages: other, own: null });
+    if (other.length) list.push({ site: 'Web', host: 'web', pages: other, own: null });
     return list;
   }, [pages, own]);
   const K = sites.length;

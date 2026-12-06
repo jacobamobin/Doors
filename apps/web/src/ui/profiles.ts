@@ -102,4 +102,14 @@ export function laneLine(label: string): string | null {
 }
 
 /** LinkedIn, X, Instagram, TikTok, GitHub, Devpost with core's own status for each (the building panel's tiles) */
+/**
+ * A site tile's words, the same in the sources ring and the building panel: the count of pages read when there
+ * is one; else "Reading" while a page is being read; else the profile's status (none for "not found yet").
+ */
+export function tileStatus(read: number, live: boolean, own: ProfileState | null): { n: number | null; word: string | null } {
+  if (read > 0) return { n: read, word: null };
+  if (live) return { n: null, word: 'Reading' };
+  return { n: null, word: own && own !== 'none' ? PROFILE_WORDS[own] : null };
+}
+
 export const panelProfiles = (list: { platform: string; url: string | null; status: string }[]): Profile[] => profilesFromServer(list, PANEL_SITES);
