@@ -4,6 +4,7 @@ import { loadImage } from './images';
 import type { NodeRef } from '@rooms/core';
 import { initials, portraitSrc, tint } from '@/world/atlas';
 import { grabbable } from './drag';
+import { hostname } from './url';
 
 export function Avatar({ name, photoUrl, size = 32, refNode, kind, onClick }: {
   name: string;
@@ -37,11 +38,7 @@ export function Avatar({ name, photoUrl, size = 32, refNode, kind, onClick }: {
 }
 
 export function hostOf(url: string): string {
-  try {
-    return new URL(url).hostname.replace(/^www\./, '');
-  } catch {
-    return url;
-  }
+  return hostname(url) ?? url;
 }
 
 export function SourceLink({ url, label }: { url: string; label?: string }) {

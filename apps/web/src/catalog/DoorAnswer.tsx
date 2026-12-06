@@ -8,6 +8,8 @@ import { nodeName } from '@/state/graph';
 import { Avatar, hostOf } from '@/ui/Avatar';
 import { grabbable } from '@/ui/drag';
 import { MessagePreview } from './MessagePreview';
+import { pickChannel } from './draft';
+import { BrandMark } from '@/ui/brands';
 import { metaLine } from '@/ui/PersonMeta';
 import { usePersonView } from '@/state/person';
 import { More } from './cards';
@@ -111,8 +113,8 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
               {ev?.sourceUrl && <a className="srci" href={ev.sourceUrl} target="_blank" rel="noreferrer" title={`Open ${hostOf(ev.sourceUrl)}`} onPointerDown={(e) => e.stopPropagation()}>↗</a>}
             </div>
           </div>
-          {(onMap || target.kind === 'company' || target.kind === 'niche') && <button className={`btn xs ${isOpen ? '' : 'ghost'}`} onClick={() => setOpen(isOpen ? null : r.personId)} aria-label={`Draft a message to ${to}`} title={`Draft a message to ${to}`}>
-            {isOpen ? 'Close' : <>Draft<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M1.5 6h8M6.5 2.5 10 6l-3.5 3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg></>}
+          {(onMap || target.kind === 'company' || target.kind === 'niche') && <button className="btn xs draft" onClick={() => setOpen(isOpen ? null : r.personId)} aria-label={`Draft a message to ${to}`} title={`Draft a message to ${to}`}>
+            {isOpen ? 'Close' : <><BrandMark site={pickChannel(via ?? p, via ? 'in' : 'hi')} size={12} />Draft</>}
           </button>}
         </div>
         {isOpen && <MessagePreview toId={via ? via.id : r.personId} aboutId={via ? r.personId : null} target={target} mode={mode} person={via ? undefined : p} />}

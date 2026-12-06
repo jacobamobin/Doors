@@ -1,5 +1,8 @@
 'use client';
 import { visibleName } from './format';
+import { SiteLogo } from './SiteLogo';
+import { BrandMark } from './brands';
+import { pickChannel } from '@/catalog/draft';
 /**
  * A person's page in the companion: who they are, how you connect and the one thing to do about it, then
  * their socials, work and school, projects (with teammates you can walk to), events, the people they work
@@ -156,14 +159,14 @@ export function PersonView() {
                 </span>
               </div>
               {tv.evidence[0] && <p className="pv-ev one" title={tv.evidence[0].text}>{tv.evidence[0].text}</p>}
-              {action && <button type="button" className="btn primary pv-act" onClick={() => ask(action.q)}>{action.label}</button>}
+              {action && <button type="button" className={`btn pv-act ${tv?.tier === 'known' && !fromDoor ? 'draft' : 'primary'}`} onClick={() => ask(action.q)}>{tv?.tier === 'known' && !fromDoor && graph?.people[id] && <BrandMark site={pickChannel(graph.people[id], 'hi')} size={14} />}{action.label}</button>}
             </div>
           )}
           {busy && <p className="pv-live"><i className="dot live" />Agents reading about {first(d.person.name)}…</p>}
 
           <Sect title="Socials" show={d.socials.length > 0}>
             <div className="pv-chips">
-              {d.socials.map((s) => <a key={s.url} className="pv-chip" href={s.url} target="_blank" rel="noreferrer" title={`${SOCIAL[s.kind]}${s.handle ? `: ${s.handle}` : ''}`} aria-label={`${SOCIAL[s.kind]}${s.handle ? ` ${s.handle}` : ''} (opens in a new tab)`}><i className={`pv-ic k-${s.kind}`} aria-hidden>{SOCIAL[s.kind].charAt(0)}</i>{s.handle ? <span>{s.handle}</span> : <span>{SOCIAL[s.kind]}</span>}</a>)}
+              {d.socials.map((s) => <a key={s.url} className="pv-chip" href={s.url} target="_blank" rel="noreferrer" title={`${SOCIAL[s.kind]}${s.handle ? `: ${s.handle}` : ''}`} aria-label={`${SOCIAL[s.kind]}${s.handle ? ` ${s.handle}` : ''} (opens in a new tab)`}><SiteLogo site={s.kind === 'site' || s.kind === 'other' ? host(s.url) : SOCIAL[s.kind]} host={s.kind === 'site' || s.kind === 'other' ? host(s.url) : null} size={18} className={`pv-ic k-${s.kind}`} />{s.handle ? <span>{s.handle}</span> : <span>{SOCIAL[s.kind]}</span>}</a>)}
             </div>
           </Sect>
 

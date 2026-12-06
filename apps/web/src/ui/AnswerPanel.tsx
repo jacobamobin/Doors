@@ -1,11 +1,12 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
+import { hostname } from './url';
 import { AnswerView } from '@/catalog/answer';
 
 type Ev = Record<string, unknown>;
 const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
-const hostOf = (u: string | null) => { try { return u ? new URL(u).hostname.replace(/^www\./, '') : null; } catch { return null; } };
+const hostOf = hostname;
 
 /**
  * When a question sends agents out (stream events with role "answer"), the fan-out sits beside the
