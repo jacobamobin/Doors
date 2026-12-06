@@ -1,7 +1,7 @@
 import { isAllDay } from './cityq';
 import { sql } from './sql';
 import { mergePerson, strongKeys, tidyName } from './identity';
-import { visible } from './graph';
+import { TIE_KINDS, visible } from './graph';
 import type { Edge, Event, Graph, Person, Place } from './types';
 
 type R = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -266,7 +266,7 @@ export function loadGraph(sessionId: string, opts: { fresh?: boolean; maxAgeMs?:
 async function loadGraphNow(sessionId: string): Promise<Graph> {
   const db = sql();
   // Round trip 1: the session, its items, the merge maps and who is "here now" (all independent).
-  const [sRows, items, m, here, passRows] = await Promise.all([
+  const [sRows, items, m, here, passRows, tieRows] = await Promise.all([
     db`select person_id from sessions where id = ${sessionId}`,
     db`select kind, node_id from session_items where session_id = ${sessionId}`,
     mergeMaps(),
@@ -285,13 +285,20 @@ async function loadGraphNow(sessionId: string): Promise<Graph> {
         from v join streetpass_encounters x on (x.a_visitor = v.k or x.b_visitor = v.k) and not x.demo
         left join events ev on ev.id = x.event_id left join places pl on pl.id = coalesce(x.place_id, ev.place_id)
         order by x.last_at desc limit 200`.catch(() => [] as R[]),
+    // The owner's direct public ties (GitHub collaborators and mutual follows, LinkedIn post mentions...): stored once per
+    // profile, so a later session would otherwise not list them in session_items.
+    db`select distinct case when e.src_id = s.person_id then e.dst_id else e.src_id end as other
+        from sessions s join edges e on (e.src_id = s.person_id or e.dst_id = s.person_id)
+        where s.id = ${sessionId} and e.src_kind = 'person' and e.dst_kind = 'person' and not e.hidden
+          and e.kind = any(${[...TIE_KINDS]}::text[]) and e.confidence >= 0.6
+        limit 60`.catch(() => [] as R[]),
   ]);
   const s = sRows[0];
   if (!s) throw new Error('unknown session');
   const ids = (k: string) => items.filter((i) => i.kind === k).map((i) => i.node_id as string);
   const eventIds = [...new Set(ids('event').map(m.event))];
   const evWithLosers = [...new Set([...eventIds, ...[...m.ev.keys()].filter((k) => eventIds.includes(m.event(k)))])];
-  const personIds = [...new Set([...ids('person'), ...here.map((r) => r.src_id as string), ...passRows.map((r) => r.other as string), ...(s.person_id ? [s.person_id as string] : [])])];
+  const personIds = [...new Set([...ids('person'), ...here.map((r) => r.src_id as string), ...passRows.map((r) => r.other as string), ...tieRows.map((r) => r.other as string), ...(s.person_id ? [s.person_id as string] : [])])];
   const placeItems = [...new Set(ids('place').map(m.place))];
   const none = ['00000000-0000-0000-0000-000000000000'];
   const A = [...personIds, ...evWithLosers];
