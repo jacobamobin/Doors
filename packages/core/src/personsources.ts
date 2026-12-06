@@ -2,7 +2,9 @@
 // Identity rules (never on a name alone):
 //  - a profile is attached only when a page already tied to the person links to it (their Devpost or GitHub profile, or a site
 //    confirmed below), or it is already in person_links (written from those same profiles);
-//  - a search hit counts only when the page itself links back to their Devpost or GitHub handle (a reciprocal link);
+//  - a search hit is used only for a personal site, and only when the site links back to their Devpost or GitHub handle (a reciprocal link).
+//    A social profile found by search (a same-name LinkedIn, Instagram, X...) is never requested and never listed: only profiles linked from
+//    their own pages or already in person_links are read;
 //  - no login, no cookies: social profiles are read once through a rendered public fetch; a page behind a sign-in wall stores nothing.
 import { sql } from './sql';
 import { classifyLink, parseDevpostProfilePage, parseGithubProfile, type ProfileLink } from './profiles';
@@ -99,10 +101,10 @@ export async function discoverSources(personId: string, spend: SpendGuard, step:
   if (p.site) add(classifyLink(p.site as string), 'people.site');
   const has = (pl: string) => [...found.values()].some((x) => x.platform === pl);
 
-  // 3. A few searches when their own pages name no site or LinkedIn. A hit is kept only when it links back to their handle.
-  if (handles.length && (!has('site') || !has('linkedin'))) {
+  // 3. One search when their own pages name no site: a personal site that links back to their handle is theirs (and names their profiles).
+  if (handles.length && !has('site')) {
     const handle = p.github ?? p.devpost;
-    const queries = [`"${p.name}" ${handle}`, ...(!has('linkedin') ? [`"${p.name}" ${handle} linkedin`] : [])];
+    const queries = [`"${p.name}" ${handle}`];
     for (const q of queries) {
       let hits = await cachedSearch(q);
       if (!hits) {
@@ -121,7 +123,8 @@ export async function discoverSources(personId: string, spend: SpendGuard, step:
           const s = found.get(keyOf(pg.url));
           if (s && !behindSignIn(pg.markdown, 'site')) { await storeProfilePage(pg, pg.title || h.title); s.stored = true; s.status = 'read'; s.note = `links back to ${handles.join(' / ')}`; }
           for (const x of linksIn(pg.markdown)) { const c = classifyLink(x); if (c && c.platform !== 'site') add(c, pg.url); }
-        } else if (l.platform !== 'github') add(l, h.url, true); // a social hit: needs a link back once read
+        }
+        // A social profile from search is someone with the same name until their own pages link it: not requested, not listed.
       }
     }
   }

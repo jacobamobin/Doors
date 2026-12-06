@@ -2,6 +2,7 @@
 // that had already finished before this session started is marked 'cached' (its results were served
 // from storage, which is why a known name builds in seconds); nothing here is simulated.
 import { sql } from './sql';
+import { classifyLink } from './profiles';
 import { sessionReadiness } from './sessions';
 import { gpuLabel, gpuConfigured } from './gpu';
 import { SWARM_SECONDS, SWARM_WIDTH } from './swarmrun';
@@ -35,7 +36,10 @@ export interface SwarmAgent {
   domain?: string | null; site?: string | null; shortTitle?: string | null;
   /** GPU agents only (docs/swarm.md): role, lane 1..128, goal, tool calls so far, model, where it ran, tokens from the response usage. */
   gpu?: { role: string; slot: number | null; goal: string | null; steps: { tool: string; arg: string; ms: number; bytes: number; ok: boolean; note?: string }[];
-    model: string | null; ranOn: string | null; promptTokens: number; completionTokens: number; found: Record<string, unknown> };
+    model: string | null; ranOn: string | null; promptTokens: number; completionTokens: number; found: Record<string, unknown>;
+    /** 'own': the viewer's own world (their person and the rings around them); 'event': the event's people, read after the viewer's rings ran out.
+     * Only 'own' lines should be shown as the viewer's work. */
+    ring: 'own' | 'event' };
 }
 export interface Swarm {
   agents: SwarmAgent[];
@@ -252,7 +256,14 @@ export function profilesOf(p: { devpost: string | null; github: string | null; s
   out.push(p.github ? mk('github', `https://github.com/${p.github}`, p.gh ? 'recalled' : 'unread') : mk('github', null, 'not linked'));
   const found = (Array.isArray(p.profiles) ? p.profiles : []) as { platform: string; url: string; status: P['status']; note?: string | null }[];
   const running = p.status === 'pending' || p.status === 'running';
-  for (const f of found) if (f.platform !== 'github' && f.platform !== 'devpost') out.push(mk(f.platform === 'site' ? 'personal' : f.platform, f.url, f.status, f.note ?? null));
+  // Only profiles tied to them: a same-name search hit ('not attached', or anything not in person_links) is not theirs and is not listed.
+  const tied = p.links === undefined ? null : new Set(((Array.isArray(p.links) ? p.links : []) as { url: string }[]).map((l) => l.url));
+  for (const f of found) {
+    if (f.platform === 'github' || f.platform === 'devpost' || f.status === 'not attached') continue;
+    if (tied && !tied.has(f.url)) continue;
+    if (f.platform === 'linkedin' && !classifyLink(f.url)) continue;
+    out.push(mk(f.platform === 'site' ? 'personal' : f.platform, f.url, f.status, f.note ?? null));
+  }
   // Links on their own pages that no sources run has annotated yet: recalled when a stored copy exists, else unread.
   const links = (Array.isArray(p.links) ? p.links : []) as { platform: string; url: string; stored: boolean }[];
   for (const l of links) {
@@ -361,7 +372,8 @@ export function swarmOf(rows: { id: string; kind: string; status: string; depth:
       // Recalled: served from a stored result (a cached job) or an agent that read only stored pages.
       recalled: status === 'cached' || (gpuAgent && d.recalled === true),
       ...(gpuAgent ? { gpu: { role: r.kind.slice(6), slot: (p.slot as number | null) ?? null, goal: (p.goal as string | null) ?? null, steps: (p.steps as never[]) ?? [],
-        model: (d.model as string | null) ?? null, ranOn: (d.ranOn as string | null) ?? null, promptTokens: Number(d.promptTokens ?? 0), completionTokens: Number(d.completionTokens ?? 0), found: (d.found as Record<string, unknown>) ?? {} } } : {}),
+        model: (d.model as string | null) ?? null, ranOn: (d.ranOn as string | null) ?? null, promptTokens: Number(d.promptTokens ?? 0), completionTokens: Number(d.completionTokens ?? 0), found: (d.found as Record<string, unknown>) ?? {},
+        ring: p.ring === 'event' ? 'event' as const : 'own' as const } } : {}),
     };
     return { ...extra, id: r.id, kind: KIND[r.kind] ?? r.kind.replace(/_/g, ' '), label: swarmLabel(r.kind, r.payload ?? {}), source, status,
       startedAt: lock != null ? new Date(lock).toISOString() : null, finishedAt: fin != null ? new Date(fin).toISOString() : null,
