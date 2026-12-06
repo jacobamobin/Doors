@@ -446,7 +446,7 @@ export function Companion() {
   const person = !!personId && !answering;
 
   return (
-    <aside className={`companion reveal ${live ? '' : 'off'} ${phase === 'building' || folding ? 'building' : ''} ${answering || person ? 'answering' : ''}`} aria-label="Doors companion">
+    <aside className={`companion reveal ${live ? '' : 'off'} ${phase === 'building' || folding ? 'building' : ''} ${answering || person ? 'answering' : ''} ${person ? 'personview' : ''}`} aria-label="Doors companion">
       <SheetHandle />
       <header className="cp-hd">
         {answering || person ? (
