@@ -10,8 +10,9 @@ import { storeProfilePage } from './profilestore';
 export type SocialOutcome = { status: 'ok'; posts: number; people: number; result: BrightResult } | { status: 'blocked' | 'not tied' | 'no budget'; reason: string; result?: BrightResult };
 
 /** Who `url` is tied to (person_links), with the handle and the page that links it. */
-async function tiedTo(url: string): Promise<{ person_id: string; handle: string | null; source: string }[]> {
-  return sql()<{ person_id: string; handle: string | null; source: string }[]>`select person_id, handle, source from person_links where url = ${url}`;
+async function tiedTo(urls: string[]): Promise<{ person_id: string; handle: string | null; source: string }[]> {
+  const rows = await sql()<{ person_id: string; handle: string | null; source: string }[]>`select person_id, handle, source from person_links where url = any(${[...new Set(urls)]}::text[])`;
+  return rows.filter((r, i) => rows.findIndex((x) => x.person_id === r.person_id) === i);
 }
 
 /** Reads and stores one profile. `budget` (a live run's) is checked and taken here; the process cap and pacing are brightProfile's. */
@@ -19,7 +20,7 @@ export async function readSocialProfile(rawUrl: string, o: { budget?: BrightBudg
   const url = classifyLink(rawUrl)?.url ?? rawUrl;
   const platform = brightPlatformOf(url);
   if (!platform) return { status: 'blocked', reason: 'not a profile Bright Data serves' };
-  const people = await tiedTo(url);
+  const people = await tiedTo([url, rawUrl]);
   if (!people.length) return { status: 'not tied', reason: 'not in person_links: never read' };
   const b = o.budget ?? new BrightBudget();
   if (!b.can()) return { status: 'no budget', reason: 'Bright Data budget used' };
@@ -37,7 +38,7 @@ export async function readSocialProfile(rawUrl: string, o: { budget?: BrightBudg
     return { status: 'blocked', reason: r.reason, result: r };
   }
   await storeProfilePage(r.page, r.page.title);
-  const summary = { status: 'ok', url, ...brightSummary(platform, r.row), fetchedAt: at };
+  const summary: Record<string, unknown> = { status: 'ok', url, ...brightSummary(platform, r.row), fetchedAt: at };
   const posts = brightPosts(platform, r.row);
   for (const p of people) {
     await db`update people set social = coalesce(social, '{}'::jsonb) || jsonb_build_object(${platform}::text, ${db.json({ ...summary, handle: p.handle } as never)}::jsonb),
@@ -48,7 +49,7 @@ export async function readSocialProfile(rawUrl: string, o: { budget?: BrightBudg
   for (const x of posts) {
     const [row] = await db`insert into event_posts (event_id, platform, url, author_handle, author_name, caption, caption_full, posted_at, kind, thumb_url, person_id, like_count, comment_count, view_count,
         source, post_key, enrich_status, enriched_at, verdict)
-      values (null, ${platform}, ${x.url}, ${author.handle}, ${summary.name ?? null}, ${(x.text ?? '').slice(0, 280) || null}, ${x.text}, ${x.postedAt}, ${x.kind}, ${x.mediaUrl},
+      values (null, ${platform}, ${x.url}, ${author.handle}, ${(summary.name as string | null) ?? null}, ${(x.text ?? '').slice(0, 280) || null}, ${x.text}, ${x.postedAt}, ${x.kind}, ${x.mediaUrl},
         ${people.length === 1 ? author.person_id : null}, ${x.likes}, ${x.comments}, ${x.views}, 'brightdata', ${x.url.replace(/[?#].*$/, '').replace(/\/$/, '').toLowerCase()}, 'ok', now(), 'keep')
       on conflict (url) do update set caption_full = coalesce(excluded.caption_full, event_posts.caption_full), like_count = coalesce(excluded.like_count, event_posts.like_count),
         comment_count = coalesce(excluded.comment_count, event_posts.comment_count), view_count = coalesce(excluded.view_count, event_posts.view_count),
@@ -66,4 +67,40 @@ export async function readSocialProfile(rawUrl: string, o: { budget?: BrightBudg
 export async function brightRequestsAllTime(): Promise<number | null> {
   const [r] = await sql()`select count(*)::int as n from brightdata_ledger`.catch(() => [null] as never[]);
   return r ? (r.n as number) : null;
+}
+
+export interface SocialLink { person_id: string; url: string; platform: string; tier: number }
+/**
+ * The next social profiles to read in the background (person_links only), never tried before: viewers first (people picked in a session),
+ * then people they know (a teammate tie), then HackAI Toronto attendees and hosts, then one hop out from those, then the rest.
+ * Throws when migration 0022 (brightdata_ledger) is not applied.
+ */
+export async function socialBacklog(limit = 30): Promise<SocialLink[]> {
+  const rows = await sql()<SocialLink[]>`
+    with viewers as (select distinct person_id as id from sessions where person_id is not null and created_at > now() - interval '30 days'),
+    known as (select case when e.src_id = v.id then e.dst_id else e.src_id end as id from edges e join viewers v on v.id in (e.src_id, e.dst_id)
+      where e.kind = 'teammate' and not e.hidden),
+    hack as (select e.src_id as id from edges e join events ev on ev.id = e.dst_id
+      where e.dst_kind = 'event' and not e.hidden and (ev.name ilike 'hackai toronto%' or ev.merged_into in (select id from events where name ilike 'hackai toronto%'))),
+    hop as (select case when e.src_id = h.id then e.dst_id else e.src_id end as id from edges e join hack h on h.id in (e.src_id, e.dst_id)
+      where e.kind = 'teammate' and not e.hidden)
+    select l.person_id, l.url, l.platform,
+      case when l.person_id in (select id from viewers) then 0 when l.person_id in (select id from known) then 1
+        when l.person_id in (select id from hack) then 2 when l.person_id in (select id from hop) then 3 else 4 end as tier
+    from person_links l join people p on p.id = l.person_id and not p.hidden
+    where l.platform in ('instagram', 'x', 'twitter', 'linkedin', 'tiktok')
+      and to_jsonb(p)->'social'->(case when l.platform = 'twitter' then 'x' else l.platform end) is null
+      and not exists (select 1 from brightdata_ledger b where b.url = l.url and b.at > now() - interval '14 days')
+    order by tier, l.created_at limit ${limit * 3}`;
+  return rows.filter((r) => brightPlatformOf(r.url)).slice(0, limit);
+}
+
+/** How many people have a linked handle per network, and how many of them were read (ok) or blocked. For the collector status. */
+export async function socialCoverage(): Promise<Record<string, { linked: number; ok: number; blocked: number }>> {
+  const rows = await sql()<{ net: string; linked: number; ok: number; blocked: number }[]>`
+    select case when l.platform = 'twitter' then 'x' else l.platform end as net, count(distinct l.person_id)::int as linked,
+      count(distinct l.person_id) filter (where to_jsonb(p)->'social'->(case when l.platform = 'twitter' then 'x' else l.platform end)->>'status' = 'ok')::int as ok,
+      count(distinct l.person_id) filter (where to_jsonb(p)->'social'->(case when l.platform = 'twitter' then 'x' else l.platform end)->>'status' = 'blocked')::int as blocked
+    from person_links l join people p on p.id = l.person_id where l.platform in ('instagram', 'x', 'twitter', 'linkedin', 'tiktok') group by 1`;
+  return Object.fromEntries(rows.map((r) => [r.net, { linked: r.linked, ok: r.ok, blocked: r.blocked }]));
 }

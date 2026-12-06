@@ -6,6 +6,7 @@ import { SpendGuard, LIVE_CAPS } from './toolagent';
 import type { Page } from './fetch';
 import { SOURCE_CAPS } from './personsources';
 import { BrightBudget } from './brightdata';
+import { brightRequestsAllTime } from './socialstore';
 import { RunMeter, type MeterSnapshot } from './meter';
 import { flushAgentWrites, pageTasks, personTasks, sourcesTask, runTask, answerOverPages, type SwarmFinding } from './agents';
 import type { StoredPage } from './agentroles';
@@ -378,7 +379,9 @@ let WORLD: { at: number; p: Promise<WorldCounts> } | null = null;
  * (attended, hosted, role at, works at, teammate), each with its source page. Hidden ones are not counted. */
 export interface WorldCounts { people: number; projects: number; events: number; ties: number; edges: number; sourcePages: number; agentRuns: number; tokensOnTelus: number;
   /** All time: GPU chat completions (older rows without a count give one per row with tokens: a lower bound), tool calls, and their sum. */
-  modelCalls: number; toolCalls: number; steps: number; at: string }
+  modelCalls: number; toolCalls: number; steps: number;
+  /** Bright Data requests made in all, from the ledger (null until migration 0022 is applied). */
+  brightDataRequests: number | null; at: string }
 /** Real global counts for the landing page, cached 60 s per process. People are the ones an API would show (not hidden, confidence >= 0.6). */
 export function worldCounts(): Promise<WorldCounts> {
   if (WORLD && Date.now() - WORLD.at < 60_000) return WORLD.p;
@@ -390,9 +393,9 @@ export function worldCounts(): Promise<WorldCounts> {
       (select count(*)::int from edges where kind = 'teammate' and not hidden) as ties,
       (select count(*)::int from edges where not hidden) as edges,
       (select count(*)::int from sources) as pages`;
-    const a = await agentTotals();
+    const [a, bd] = await Promise.all([agentTotals(), brightRequestsAllTime()]);
     return { people: r.people as number, projects: r.projects as number, events: r.events as number, ties: r.ties as number, edges: r.edges as number, sourcePages: r.pages as number,
-      agentRuns: a.agentRuns, tokensOnTelus: a.tokensOnTelus, modelCalls: a.modelCalls, toolCalls: a.toolCalls, steps: a.steps, at: new Date().toISOString() };
+      agentRuns: a.agentRuns, tokensOnTelus: a.tokensOnTelus, modelCalls: a.modelCalls, toolCalls: a.toolCalls, steps: a.steps, brightDataRequests: bd, at: new Date().toISOString() };
   })();
   WORLD = { at: Date.now(), p };
   p.catch(() => { WORLD = null; });

@@ -1,7 +1,8 @@
 import { gpu, gpuModel, gpuStats, GpuBusy, GpuDown, RAN_ON, retryAfterMs, type GpuLimiter, type Lane } from './gpu';
 import { createFetcher, searchWeb, type Page, type PageCache, type SearchHit } from './fetch';
 import { sql } from './sql';
-import { BrightBudget, brightPlatformOf, brightProfile } from './brightdata';
+import { BrightBudget, brightPlatformOf } from './brightdata';
+import { readSocialProfile } from './socialstore';
 import { classifyLink } from './profiles';
 import { storeProfilePage } from './profilestore';
 import { quoteInPage, namedIn, linksIn, scoutable, cleanQuote, TIE_TYPES, type TieType } from './agentroles';
@@ -233,10 +234,10 @@ export async function runToolAgent(goal: string, context: string, env: AgentEnv,
               cached = !!had;
               if (!pg) {
                 if (!env.bright?.can()) { out = 'Blocked: no Bright Data budget left for this session.'; ok = false; break; }
-                env.bright.take();
-                const r = await brightProfile(canon);
-                if (r.status !== 'ok') { out = `Blocked: ${r.reason}. Nothing stored.`; ok = false; note = out.slice(0, 80); break; }
-                await storeProfilePage(r.page, r.page.title);
+                // Stores the profile text, its summary (people.social) and the person's own recent posts.
+                const so = await readSocialProfile(canon, { budget: env.bright, process: 'worker' });
+                const r = so.result;
+                if (so.status !== 'ok' || r?.status !== 'ok') { out = `Blocked: ${so.status === 'ok' ? 'no data' : so.reason}. Nothing stored.`; ok = false; note = out.slice(0, 80); break; }
                 pg = { url: canon, title: r.page.title, markdown: r.page.markdown };
               }
               read.set(canon, pg); read.set(url, pg);
