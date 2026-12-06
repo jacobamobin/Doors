@@ -6,7 +6,7 @@ import { connectionsOf, eventTime, knows, nodeName, otherEnd, sharedEvents } fro
 import { world } from '@/world/instance';
 import { Avatar, SourceLink } from './Avatar';
 import { grabbable } from './drag';
-import { More } from '@/catalog/cards';
+import { More, capOf } from '@/catalog/cards';
 import { CoverHero, PersonPosts, PostsSection } from './Posts';
 import { AttendeesSection } from './Attendees';
 import { LinkIcons, metaLine } from './PersonMeta';
@@ -56,7 +56,7 @@ function FoundOn({ g, n, swarm }: { g: Graph; n: NodeRef; swarm: Swarm | null })
   if (!pages.length) return null;
   const hosts = [...new Set(pages.map(([u]) => hostOfUrl(u)))];
   const agentFor = (u: string) => swarm?.agents.find((a) => a.url === u) ?? null;
-  const shown = all ? pages : pages.slice(0, 4);
+  const shown = all ? pages : pages.slice(0, capOf(pages.length, 4));
   return (
     <div className="found-on">
       <div className="sect">Found on · {pages.length} page{pages.length === 1 ? '' : 's'}</div>
@@ -70,7 +70,7 @@ function FoundOn({ g, n, swarm }: { g: Graph; n: NodeRef; swarm: Swarm | null })
           </a>
         );
       })}
-      {pages.length > 4 && <More n={pages.length - 4} open={all} onClick={() => setAll(!all)} />}
+      {pages.length > capOf(pages.length, 4) && <More n={pages.length - 4} open={all} onClick={() => setAll(!all)} />}
     </div>
   );
 }
@@ -172,7 +172,7 @@ export function ConnectionCard() {
   })();
   const groupsView = (
     <>
-      {[...data.groups.entries()].map(([label, list], _i, all) => { const CAP = capFor(all.length); return (
+      {[...data.groups.entries()].map(([label, list], _i, all) => { const CAP = capOf(list.length, capFor(all.length)); return (
         <div key={label}>
           <div className="sect">{label} · {list.length}</div>
           {list.slice(0, open === label ? 40 : CAP).map(({ n: o, e }) => <Row key={o.kind + o.id + e.id} g={g} n={o} e={e} onPick={pick} />)}

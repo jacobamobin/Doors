@@ -2048,6 +2048,8 @@ html.landing.ld-focus .world { --ld-z: 1.1; }
   .ld-input { height: 62px; font-size: 18px; padding: 0 100px 0 22px; }
   .ld-go { width: 46px; height: 46px; top: 8px; right: 8px; }
   .ld-loc { right: 58px; top: 13px; }
+  /* the step dots would sit on the right-hand tiles at phone width */
+  .ld-steps { display: none; }
   .ld.entering .ld-box { width: 62px; }
   .ld-story { height: 300vh; }
   .ld-beat { left: 20px; right: 20px; width: auto; top: 76px; translate: none; height: 120px; }
@@ -2691,3 +2693,8 @@ html.presenter-hold .pr-hint.held i { animation-play-state: running !important; 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
+
+/* ---------- demo polish: no mid-word cuts in the door list ---------- */
+.door-tile .dt-title { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+.door-tile .dt-top { align-items: flex-start; }
+.dt-why.one { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }

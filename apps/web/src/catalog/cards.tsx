@@ -38,12 +38,16 @@ export function PersonCard({ personId, why }: { personId: string; why?: string }
   );
 }
 
-export function PeopleRow({ title, people, cap = 4 }: { title?: string; people: { personId: string; reason: string; sourceUrl?: string }[]; cap?: number }) {
+/** a capped list's cap: one left over is shown, never folded into a lone "+1 more" */
+export const capOf = (n: number, cap: number) => (n <= cap + 1 ? n : cap);
+
+export function PeopleRow({ title, people, cap: cap0 = 4 }: { title?: string; people: { personId: string; reason: string; sourceUrl?: string }[]; cap?: number }) {
   const g = useRooms((s) => s.graph);
   const select = useRooms((s) => s.select);
   const [all, setAll] = useState(false);
   if (!g) return null;
   const list = people.filter((r) => g.people[r.personId]);
+  const cap = capOf(list.length, cap0);
   const shown = all ? list : list.slice(0, cap);
   return (
     <div className="comp">
@@ -97,7 +101,7 @@ export function PathView({ from, to, given }: { from: string; to: string; given?
           <div key={id} style={{ display: 'contents' }}>
             {i > 0 && (
               <div className="edge">
-                <span>{steps[i - 1].evidence}</span>
+                <span title={steps[i - 1].evidence}>{steps[i - 1].evidence.replace(/\s+together\.?$/i, "")}</span>
               </div>
             )}
             <div className={`node ${id === g.meId ? 'you' : ''}`}>
@@ -128,7 +132,7 @@ export function EventCard({ eventId }: { eventId: string }) {
       <div className="title" style={{ fontSize: 'var(--t-md)' }}>{e.name}</div>
       <div className="ev-row">
         <div className="stack">{att.slice(0, 6).map((id) => <Avatar key={id} name={g.people[id].name} photoUrl={g.people[id].photoUrl} size={28} kind={known.has(id) ? 'known' : undefined} />)}</div>
-        <span className="cnt">{att.length} people · {k} you know</span>
+        <span className="cnt">{k === att.length ? `${k} you know` : `${att.length} people · ${k} you know`}</span>
         <SourceLink url={e.url} />
       </div>
     </div>

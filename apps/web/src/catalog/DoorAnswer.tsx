@@ -13,7 +13,7 @@ import { BrandMark } from '@/ui/brands';
 import { SiteLogo } from '@/ui/SiteLogo';
 import { metaLine } from '@/ui/PersonMeta';
 import { usePersonView } from '@/state/person';
-import { More } from './cards';
+import { More, capOf } from './cards';
 import { sameFact } from '@rooms/core/src/facts';
 import { EvidenceQuote, type Quoted } from '@/ui/Evidence';
 
@@ -44,7 +44,7 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
   }, [door, g]);
   // measured on the production build at 1440x900 after key 1 then key 2 (1 known + 3 one hop, the
   // team-up answer folded below): with one-line rows, two judges and "+N more" fit with no inner scroll
-  const CAP: Record<Tier, number> = { known: 3, oneHop: 4, outside: 2 };
+  const CAP: Record<Tier, number> = { known: capOf(rows.known.length, 3), oneHop: capOf(rows.oneHop.length, 4), outside: capOf(rows.outside.length, 2) };
   const shown = useMemo(() => ({
     known: rows.known.slice(0, more === 'known' ? 40 : CAP.known),
     oneHop: rows.oneHop.slice(0, more === 'oneHop' ? 40 : CAP.oneHop),

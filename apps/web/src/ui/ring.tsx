@@ -10,10 +10,13 @@ import { Avatar } from './Avatar';
 
 const TLD = /^(com|org|net|io|co|ca|ai|dev|app|xyz|me|so|gg|tech|info|us|uk|edu|gov|example|ma)$/i;
 /** a site's short name for a tile label: "stan-hq.example.com" -> "Stan HQ", "distillery-district.ca" -> "Distillery District"; names that are not domains pass through */
+/** well-known sites by their own spelling */
+const KNOWN: Record<string, string> = { github: 'GitHub', linkedin: 'LinkedIn', youtube: 'YouTube', tiktok: 'TikTok', devpost: 'Devpost', instagram: 'Instagram', luma: 'Luma', lu: 'Luma', x: 'X', twitter: 'X', medium: 'Medium', eventbrite: 'Eventbrite', meetup: 'Meetup' };
 export function siteName(site: string): string {
   if (!/^[\w-]+(\.[\w-]+)+$/.test(site)) return site;
   const labels = site.toLowerCase().replace(/^www\./, '').split('.').filter((l) => !TLD.test(l));
   const core = labels[labels.length - 1] ?? site.split('.')[0];
+  if (KNOWN[core]) return KNOWN[core];
   return core.split(/[-_]+/).filter(Boolean).map((w) => (w.length <= 2 ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1))).join(' ');
 }
 
