@@ -113,10 +113,12 @@ export function SwarmDock({ swarm }: { swarm: Swarm }) {
         <button type="button" className="sw-dock ring" onClick={() => setOpen(true)} aria-label={`${label}: ${working} of ${total} agents working${run?.modelCalls != null ? `, ${run.modelCalls} calls` : ''}. Open the live agents`}>
           <DockRing photo={you} slots={total} working={working} />
           <span className={`swd-live s-${state}`}>{label}</span>
-          {working > 0
-            ? <span className="swd-n"><b><Counter value={working} /></b> of {total} working</span>
-            : state !== 'start' && <span className="swd-n calm"><b>{total}</b> agents</span>}
-          {run?.modelCalls != null && <span className="swd-k calls"><b><Counter value={run.modelCalls} /></b> calls{run.callsPerSecond ? ` · ${fmtRate(run.callsPerSecond)}/s` : ''}</span>}
+          {run?.modelCalls != null && <span className="swd-n big"><b><Counter value={run.modelCalls} /></b> calls{run.callsPerSecond ? <small> · {fmtRate(run.callsPerSecond)}/s</small> : null}</span>}
+          {run?.inUse != null && run?.maxWidth != null
+            ? <span className={`swd-k ${run.inUse > 0 ? '' : 'calm'}`}><b>{run.inUse}</b> of {run.maxWidth} GPU slots</span>
+            : working > 0
+              ? <span className={`swd-${run?.modelCalls != null ? 'k' : 'n'}`}><b><Counter value={working} /></b> of {total} working</span>
+              : state !== 'start' && <span className={`swd-${run?.modelCalls != null ? 'k' : 'n'} calm`}><b>{total}</b> agents</span>}
           {endsAt != null && endsAt > now && <span className="swd-k"><b>{fmtLeft(endsAt - now)}</b> left</span>}
         </button>,
         document.body,
