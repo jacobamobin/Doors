@@ -2132,6 +2132,9 @@ html.landing.ld-focus .world { --ld-z: 1.1; }
 .pv-tl li .pv-role { padding: 1px 6px; border-radius: var(--r-pill); background: rgba(20,20,30,0.05); }
 .pv-tl li.r-won .pv-role { background: rgba(var(--acc),0.12); color: var(--accent-ink); }
 .pv-tl li em { font-style: normal; font-size: 11px; color: var(--faint); }
+.pv-where li { grid-template-columns: 14px minmax(0, 1fr) auto; row-gap: 2px; }
+.pv-where li > span { grid-column: 2; grid-row: 2; justify-self: start; max-width: 100%; }
+.pv-where li > .btn { grid-column: 3; grid-row: 1 / span 2; height: 22px; padding: 0 8px; font-size: 11px; white-space: nowrap; }
 .pv-projects p.one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pv-evt { margin-right: 6px; padding: 1px 6px; border-radius: var(--r-pill); background: rgba(var(--acc),0.1); color: var(--accent-ink); font-weight: 600; }
 .pv-shares { display: flex; flex-wrap: wrap; gap: 6px; }
