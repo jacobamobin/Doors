@@ -14,6 +14,7 @@ import * as THREE from 'three/webgpu';
 import { ShapeUtils, Vector2 } from 'three';
 import { attribute, cameraPosition, color, float, fract, max, mix, normalLocal, positionLocal, positionWorld, smoothstep, step, uniform, vec3 } from 'three/tsl';
 import { cityFade, rim, ripple } from './buildings';
+import { fetchRetry } from './fetchretry';
 import { facade, flatH, glass } from './light';
 import { toLocal, type LatLng } from './projection';
 
@@ -64,7 +65,7 @@ export class Skyline {
     if (this.data) { this.start(); return; }
     if (this.fetching) return;
     this.fetching = true;
-    void fetch('/geo/buildings.json').then((r) => (r.ok ? r.json() : null)).then((d: Data | null) => {
+    void fetchRetry('/geo/buildings.json', 10).then((r) => (r ? r.json() : null)).then((d: Data | null) => {
       if (!d) return;
       this.data = d;
       this.start();
