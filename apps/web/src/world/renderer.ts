@@ -457,6 +457,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     p.bx = camera.position.x + bearV.x * d; p.by = Math.max(60, camera.position.y + bearV.y * d); p.bz = camera.position.z + bearV.z * d;
   }
   const dotPool: DotIn[] = [];
+  /** answer people shown as an edge chip: their face and name stay off the map (chip only) */
+  const chipped = new Set<string>();
   const dotList: DotIn[] = [];
   const stackV = new THREE.Vector3(), camRight = new THREE.Vector3(), camUp = new THREE.Vector3();
   const stackCells = new Map<string, { x: number; y: number; head: PersonSprite; members: PersonSprite[] }[]>();
@@ -629,8 +631,10 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     }
     if (dotsOn() && hl) {
       const g = rooms().graph;
+      const named = new Set<string>();
       for (const node of hl.nodes) {
-        if (node.kind !== 'person' || n >= 10) continue;
+        if (node.kind !== 'person' || n >= 10 || named.has(node.id) || chipped.has(node.id)) continue;
+        named.add(node.id);
         const p = sprites.get(node.id);
         if (!p || !p.onScreen || p.so < 0.5 || p.da < 0.5) continue;
         const name = g?.people[node.id]?.name ?? '';
@@ -641,7 +645,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         let y = p.sy + dotPx(p) / 2 + 4;
         let r: [number, number, number, number] = [p.sx - w / 2, y, w, 15];
         if (hits(r)) { y = p.sy - dotPx(p) / 2 - 19; r = [p.sx - w / 2, y, w, 15]; }
-        if (hits(r)) continue;
+        if (hits(r) || y < 2 || y + 15 > H - 2) continue;
         taken.push(r);
         if (node.id === mine?.id) continue;
         const el = nameFor(n++);
@@ -666,7 +670,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         // it greys and shrinks instead; only a face leaving the map fades out
         const dim = p.tda > 0.05 ? Math.min(1, Math.max(0, (1 - p.da) / 0.7)) : 0;
         const a = (p.tda > 0.05 ? Math.min(1, p.da / p.tda) : p.da) * p.so * (1 - 0.12 * dim);
-        if (a < 0.003 || p.hidden) continue;
+        if (a < 0.003 || p.hidden || chipped.has(p.id)) continue;
         const d = dotPool[i] ?? (dotPool[i] = { x: 0, y: 0, z: 0, size: 0, tile: 0, a: 0, tier: 0, rank: 0, emph: 0, born: -1, bx: 0, by: 0, bz: 0 });
         i++;
         d.x = p.x + p.ox; d.y = Math.max(4, p.y + 6 + p.oy + p.lift * 6); d.z = p.z + p.oz; d.size = dotPx(p);
@@ -1815,6 +1819,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     let n = 0;
     const edgeTaken: [number, number][] = [];
     const g = s.graph, hl = s.highlight;
+    const was = new Set(chipped);
+    chipped.clear();
     if (g && hl && dotsOn() && !netOn) {
       const ins = insets(0);
       const x0 = ins.l + 8, x1 = W - ins.r - 8, y0 = ins.t + 8, y1 = H - ins.b - 8;
@@ -1823,10 +1829,14 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         if (node.kind !== 'person' || node.id === g.meId || n >= 6) continue;
         const p = sprites.get(node.id), P = g.people[node.id];
         if (!p || !P || p.so < 0.5) continue;
-        edgeV.set(p.x + p.ox, PERSON_Y, p.z + p.oz).project(camera);
+        // where the face is drawn: a face wholly in the free area needs no chip; one cut by an edge or
+        // under the panel counts as off the map (chip only, its face and name hidden)
+        edgeV.set(p.x + p.ox, Math.max(4, p.y + 6 + p.oy), p.z + p.oz).project(camera);
         const behind = edgeV.z > 1;
         let sx = (edgeV.x * 0.5 + 0.5) * W, sy = (-edgeV.y * 0.5 + 0.5) * H;
-        if (!behind && sx > x0 + 20 && sx < x1 - 20 && sy > y0 + 20 && sy < y1 - 20) continue;
+        const r = dotPx(p) / 2 + (was.has(node.id) ? 14 : 2);
+        if (!behind && sx - r > x0 && sx + r < x1 && sy - r > y0 && sy + r < y1) continue;
+        chipped.add(node.id);
         if (behind) { sx = 2 * cx - sx; sy = 2 * cy - sy; }
         // from the free area's centre toward them, stopped at its edge
         const dx = sx - cx, dy = sy - cy;
