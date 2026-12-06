@@ -2718,3 +2718,9 @@ html.presenter-hold .pr-hint.held i { animation-play-state: running !important; 
 .s-li .li-tx { margin-top: 2px; font-size: var(--t-md); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .s-li .li-inp { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 10px 10px; padding: 6px 6px 6px 12px; border-radius: 8px; background: #f4f2ee; color: rgba(0,0,0,0.6); font-size: var(--t-sm); }
 .s-li .li-send { padding: 4px 14px; border-radius: 16px; background: #0A66C2; color: #fff; font-weight: 600; }
+
+/* ---------- the one start-of-run ground wave (ui/CityRipple): a thin ring, flattened onto the ground, once ---------- */
+.city-wave { position: fixed; z-index: 3; width: 0; height: 0; pointer-events: none; }
+.city-wave i { position: absolute; left: -900px; top: -450px; width: 1800px; height: 900px; border-radius: 50%; border: 2px solid rgba(var(--acc), 0.55); scale: 0.03; opacity: 0; will-change: scale, opacity; animation: city-wave var(--wave-ms, 2600ms) cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+@keyframes city-wave { 0% { scale: 0.03; opacity: 0; } 8% { opacity: 1; } 100% { scale: 1; opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .city-wave { display: none; } }
