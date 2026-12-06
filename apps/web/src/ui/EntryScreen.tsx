@@ -15,6 +15,10 @@ export function Candidates() {
   const name = useRooms((s) => s.name);
   const pick = useRooms((s) => s.pick);
   const [picked, setPicked] = useState<string | null>(null);
+  // a slow lookup: after a few seconds say so, and offer to start from the name alone (picked the moment the
+  // server lets it, since it only accepts "None of these" once its lookup has answered)
+  const [slow, setSlow] = useState(false);
+  const [wantName, setWantName] = useState(false);
   const show = phase === 'candidates';
   // hold the last words through the cross-fade out, so nothing flashes empty
   const held = useRef({ name, cands });
@@ -26,6 +30,17 @@ export function Candidates() {
   const box = useRef<HTMLDivElement>(null);
   const arrived = show && !!cands;
   useEffect(() => { if (arrived) setTimeout(() => box.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true }), 60); }, [arrived]);
+  useEffect(() => {
+    setSlow(false);
+    if (!show || cands) return;
+    const t = setTimeout(() => setSlow(true), 8000);
+    return () => clearTimeout(t);
+  }, [show, cands]);
+  useEffect(() => {
+    if (!wantName || !cands || picked) return;
+    const e = cands.find((c) => c.empty);
+    if (e) { setPicked(e.id); void pick(e.id); }
+  }, [wantName, cands, picked, pick]);
   if (none && list) {
     const empty = list[0];
     return (
@@ -67,23 +82,30 @@ export function Candidates() {
                 <div className="skel" style={{ width: 90, height: 11, marginTop: 12 }} />
               </div>
             ))}
-          {list?.map((c, i) => (
-            <button key={c.id} className={`cand glass resolve ${c.empty ? 'empty' : ''} ${picked === c.id ? 'chosen' : ''}`} style={{ animationDelay: `${i * 70}ms`, opacity: picked && picked !== c.id ? 0.4 : 1 }} disabled={!!picked} onClick={() => { setPicked(c.id); pick(c.id); }}>
-              {c.empty ? (
-                <>
-                  <b style={{ marginTop: 0 }}>None of these</b>
-                  <span>Start from just my name. You can paste an event link after.</span>
-                </>
-              ) : (
-                <>
-                  <Avatar name={c.name} photoUrl={c.photoUrl} size={52} />
-                  <b>{c.name}</b>
-                  <span>{plain(c.headline)}</span>
-                  <em>{c.sources.map((s) => <span key={s} className="csrc">{hostOf(s)}{new URL(s).pathname}</span>)}</em>
-                </>
-              )}
+          {list?.filter((c) => !c.empty).map((c, i) => (
+            <button key={c.id} className={`cand glass resolve ${picked === c.id ? 'chosen' : ''}`} style={{ animationDelay: `${i * 70}ms`, opacity: picked && picked !== c.id ? 0.4 : 1 }} disabled={!!picked} onClick={() => { setPicked(c.id); pick(c.id); }}>
+              <Avatar name={c.name} photoUrl={c.photoUrl} size={52} />
+              <b>{c.name}</b>
+              <span>{plain(c.headline)}</span>
+              <em>{c.sources.map((s) => <span key={s} className="csrc">{hostOf(s)}{new URL(s).pathname}</span>)}</em>
             </button>
           ))}
+        </div>
+        {/* "None of these" sits outside the list, so it is always on screen however many profiles there are */}
+        <div className="cand-foot">
+          {!list && slow && <p className="cand-slow" role="status">Still looking on Devpost and GitHub. Some names take a minute or two.</p>}
+          {list ? (
+            list.filter((c) => c.empty).map((c) => (
+              <button key={c.id} className={`cand-none ${picked === c.id ? 'chosen' : ''}`} disabled={!!picked} onClick={() => { setPicked(c.id); pick(c.id); }}>
+                <b>None of these</b><span>Start from just my name. You can paste an event link after.</span>
+              </button>
+            ))
+          ) : (slow || wantName) && (
+            <button className="cand-none" disabled={wantName} onClick={() => setWantName(true)}>
+              <b>{wantName ? 'Starting from your name…' : 'Start with just my name'}</b>
+              <span>{wantName ? 'As soon as the lookup answers.' : 'Skip the profile lookup. You can paste an event link after.'}</span>
+            </button>
+          )}
         </div>
       </div>
     </div>
