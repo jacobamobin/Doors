@@ -694,27 +694,45 @@ export class Table {
       let s = made.get(m);
       if (!s) {
         const map = m.map ?? null;
-        s = new THREE.MeshStandardMaterial({ color: m.color?.clone() ?? new THREE.Color('#ffffff'), map, roughness: 0.85, metalness: 0, transparent: m.transparent, opacity: m.opacity, side: THREE.DoubleSide });
+        s = new THREE.MeshStandardMaterial({ color: m.color?.clone() ?? new THREE.Color('#ffffff'), map, roughness: 0.85, metalness: 0, transparent: m.transparent, opacity: m.opacity });
         // photos and labels keep their own colours whatever the room's light
         if (glow && map) { s.emissive = new THREE.Color('#ffffff'); s.emissiveMap = map; s.emissiveIntensity = 0.85; s.alphaTest = 0.05; }
         made.set(m, s);
       }
       return s;
     };
-    const skip = new Set<THREE.Object3D>([...this.buttons, ...(this.card ? [this.card] : [])]);
+    const tieMeshes = new Set<THREE.Object3D>(this.ties.map((t) => t.mesh));
+    const skip = new Set<THREE.Object3D>([...this.buttons, ...(this.card ? [this.card] : []), ...tieMeshes]);
+    const faceOf = new Map<THREE.Object3D, Face>([...this.faces.values()].map((f) => [f.sprite, f]));
     const card = new THREE.PlaneGeometry(1, 1);
     const ws = new THREE.Vector3(), wp = new THREE.Vector3();
+    // in Quick Look the model is seen from further off than at a table: faces and labels are drawn bigger
+    const FACE_K = 2.2, LABEL_K = 1.5;
+    /** where each face's centre ends up, in the model's space: the ties and distance labels hang off it */
+    const faceAt = new Map<string, { at: THREE.Vector3; size: number }>();
+    /** an upright card, seen from both sides (USDZ has no double-sided materials: a second card faces back) */
+    const upright = (mat: THREE.Material, w: number, h: number, at: THREE.Vector3) => {
+      for (const turn of [0, Math.PI]) {
+        const m = new THREE.Mesh(card, mat);
+        m.scale.set(w, h, 1);
+        m.position.copy(at);
+        m.rotation.y = turn;
+        out.add(m);
+      }
+    };
     const take = (o: THREE.Object3D) => {
       if (skip.has(o)) return;
       if ((o as THREE.Sprite).isSprite) {
         const sp = o as THREE.Sprite;
         sp.getWorldScale(ws);
         sp.getWorldPosition(wp).applyMatrix4(inv);
-        const w = ws.x / this.root.scale.x, h = ws.y / this.root.scale.y;
-        const m = new THREE.Mesh(card, std(sp.material as unknown as Src, true));
-        m.scale.set(w, h, 1);
-        m.position.set(wp.x + (0.5 - sp.center.x) * w, wp.y + (0.5 - sp.center.y) * h, wp.z);
-        out.add(m);
+        const f = faceOf.get(sp);
+        const k = f ? FACE_K : LABEL_K;
+        const w = (ws.x / this.root.scale.x) * k, h = (ws.y / this.root.scale.y) * k;
+        const at = new THREE.Vector3(wp.x + (0.5 - sp.center.x) * w, wp.y + (0.5 - sp.center.y) * h, wp.z);
+        // a bigger face stands higher, so it clears the buildings
+        if (f) { at.y += (k - 1) * h * 0.5; faceAt.set(f.p.id, { at, size: w }); }
+        upright(std(sp.material as unknown as Src, true), w, h, at);
         return;
       }
       if (!(o as THREE.Mesh).isMesh) return;
@@ -725,6 +743,33 @@ export class Table {
     };
     this.plate.traverseVisible(take);
     this.turn.traverseVisible(take);
+    // the ties, thick enough to see from across a room, from face to face (or to a door's pin)
+    const tone = { accent: ACCENT, soft: SOFT, grey: GREY } as const;
+    const tieMat = new Map<string, THREE.MeshStandardMaterial>();
+    const pinAt = (id: string) => { const p = this.pins.get(id); return p ? p.clone().applyMatrix4(this.turn.matrixWorld).applyMatrix4(inv) : null; };
+    const endAt = (id: string) => { const f = faceAt.get(id); return f ? f.at.clone().setY(f.at.y - f.size * 0.5) : pinAt(id); };
+    for (const t of this.snap.ties) {
+      const a = endAt(t.a), b = endAt(t.b);
+      if (!a || !b || a.distanceTo(b) < 0.004) continue;
+      const span = a.distanceTo(b);
+      const mid = a.clone().add(b).multiplyScalar(0.5);
+      mid.y = Math.max(a.y, b.y) + 0.03 + span * 0.28;
+      const key = t.tone;
+      let mat = tieMat.get(key);
+      if (!mat) { mat = new THREE.MeshStandardMaterial({ color: tone[t.tone], emissive: tone[t.tone], emissiveIntensity: 0.5, roughness: 0.6 }); tieMat.set(key, mat); }
+      const geo = new THREE.TubeGeometry(new THREE.QuadraticBezierCurve3(a, mid, b), Math.max(12, Math.round(span * 80)), t.main ? 0.0042 : 0.0028, 6, false);
+      out.add(new THREE.Mesh(geo, mat));
+    }
+    // someone further than the table reaches stands on its rim: say how far they really are
+    const lim = this.snap.radius * 0.95;
+    for (const p of this.snap.people) {
+      const d = Math.hypot(p.x, p.z), f = faceAt.get(p.id);
+      if (d <= lim || !f) continue;
+      const txt = d >= 10_000 ? `${Math.round(d / 1000)} km` : d >= 1000 ? `${(d / 1000).toFixed(1)} km` : `${Math.round(d)} m`;
+      const sp = this.textSprite([txt], { pill: true });
+      const w = sp.scale.x * LABEL_K, h = sp.scale.y * LABEL_K;
+      upright(std(sp.material as unknown as Src, true), w, h, new THREE.Vector3(f.at.x, f.at.y + f.size * 0.5 + h * 0.6, f.at.z));
+    }
     // the table top's underside sits 3.75 cm below its surface: lift it so it rests on what Quick Look puts it on
     out.position.y = 0.04;
     const wrap = new THREE.Group();
