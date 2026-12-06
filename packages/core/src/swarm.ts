@@ -5,6 +5,7 @@ import { sql } from './sql';
 import { sessionReadiness } from './sessions';
 import { gpuLabel, gpuConfigured } from './gpu';
 import { SWARM_SECONDS, SWARM_WIDTH } from './swarmrun';
+import { emptyMeter, type MeterSnapshot } from './meter';
 
 export type SwarmStatus = 'queued' | 'running' | 'done' | 'failed' | 'cached';
 export interface SwarmAgent {
@@ -29,13 +30,24 @@ export interface SwarmAgent {
    * linked), or a stored page about the person (id 'stored:<url>', kind 'stored page', finishedAt = when it was stored; not a job, so not
    * counted in totals.agents; dropped once any row reads the same url). totals.stored counts both. */
   stored?: boolean;
+  /** Additive, for source tiles: domain = host without www; site = devpost | github | linkedin | instagram | tiktok | x | youtube | luma | personal | web
+   * (personal = the picked person's own site); shortTitle = the page title without the site's suffix, at most 60 characters. */
+  domain?: string | null; site?: string | null; shortTitle?: string | null;
   /** GPU agents only (docs/swarm.md): role, lane 1..128, goal, tool calls so far, model, where it ran, tokens from the response usage. */
   gpu?: { role: string; slot: number | null; goal: string | null; steps: { tool: string; arg: string; ms: number; bytes: number; ok: boolean; note?: string }[];
     model: string | null; ranOn: string | null; promptTokens: number; completionTokens: number; found: Record<string, unknown> };
 }
 export interface Swarm {
   agents: SwarmAgent[];
-  totals: { agents: number; running: number; queued: number; done: number; cached: number; failed: number; people: number; events: number; projects: number; sources: number; pages: number; stored?: number };
+  totals: { agents: number; running: number; queued: number; done: number; cached: number; failed: number; people: number; events: number; projects: number; sources: number; pages: number; stored?: number;
+    /** Additive: rows per site (same keys as SwarmAgent.site), counting rows that have a page. */
+    bySite?: Record<string, number> };
+  /**
+   * Additive: the picked person's own profiles with their true status, viewer's first: devpost and github (their own profile pages),
+   * then what their sources agent found. status: read (read in this run), recalled (a stored copy), blocked (sign-in wall, private,
+   * timeout or budget: nothing stored), reading (their sources agent is running), not linked (no link to that network on their own pages).
+   */
+  profiles?: { platform: string; url: string | null; domain: string | null; status: 'read' | 'recalled' | 'blocked' | 'reading' | 'not linked' | 'not attached' | 'unread'; note: string | null }[];
   /** Same definitions as GET /status: ready = the person is picked and depth 0-1 jobs are done; settled = nothing left to run or deliver. */
   ready: boolean;
   settled: boolean;
@@ -52,7 +64,22 @@ export interface Swarm {
     /** model: id as the TELUS endpoint reports it; gpuLabel: SWARM_GPU_LABEL config; tokensThisRun: tokens of the run's finished agents. */
     model: string | null; gpuLabel: string; tokensThisRun: number | null;
     /** true before the worker has claimed the run (the first ~0.5-1 s after pick): maxWidth/seconds are the configured run size, width/inUse are null. */
-    planned?: boolean } | null;
+    planned?: boolean;
+    /** Why the GPU limiter last narrowed (reason, time, old -> new width), from the worker; null when it never did. */
+    lastTrouble?: string | null;
+    /** Hub refusals/timeouts seen by the worker (cumulative per process), the GPU ceiling, and calls the collector holds. */
+    gpuErrors?: Record<string, number> | null; ceiling?: number | null; externalInflight?: number | null;
+    /** This run's real, cumulative counters (zeros before the first agent call): GPU chat completions; tool calls by kind (verify = verifier
+     * model calls on a saved finding); steps = modelCalls + all tool calls; distinct pages read; findings saved; of those, verified;
+     * callsPerSecond = steps per second over the trailing 10 s (0 once the run is over). */
+    modelCalls: number; toolCalls: RunCounters['toolCalls']; steps: number; pagesRead: number; findings: number; verified: number; callsPerSecond: number } | null;
+}
+type RunCounters = MeterSnapshot;
+/** The run's counters, flattened onto run (zeros when the worker has not reported any). */
+function countersOf(c: Partial<MeterSnapshot> | null | undefined, active: boolean): Pick<NonNullable<Swarm['run']>, 'modelCalls' | 'toolCalls' | 'steps' | 'pagesRead' | 'findings' | 'verified' | 'callsPerSecond'> {
+  const z = emptyMeter();
+  const t = { ...z.toolCalls, ...(c?.toolCalls ?? {}) };
+  return { modelCalls: c?.modelCalls ?? 0, toolCalls: t, steps: c?.steps ?? 0, pagesRead: c?.pagesRead ?? 0, findings: c?.findings ?? 0, verified: c?.verified ?? 0, callsPerSecond: active ? (c?.callsPerSecond ?? 0) : 0 };
 }
 
 const KIND: Record<string, string> = {
@@ -60,6 +87,22 @@ const KIND: Record<string, string> = {
   github_profile: 'github profile', luma_event: 'luma registration', luma_profile: 'luma profile', web_page: 'web page', place_research: 'place research',
   linkedin_profile: 'linkedin', instagram_post: 'posts', event_posts: 'posts',
 };
+const SITES: [RegExp, string][] = [[/(^|\.)devpost\.com$/, 'devpost'], [/^github\.com$|^api\.github\.com$|^gist\.github\.com$/, 'github'], [/(^|\.)linkedin\.com$/, 'linkedin'],
+  [/(^|\.)instagram\.com$/, 'instagram'], [/(^|\.)tiktok\.com$/, 'tiktok'], [/^(x|twitter)\.com$/, 'x'], [/(^|\.)youtube\.com$|^youtu\.be$/, 'youtube'], [/^(lu\.ma|luma\.com)$/, 'luma']];
+/** The site a page belongs to, for source tiles. `own` = the picked person's own site hosts. Pure. */
+export function siteOf(url: string | null | undefined, own: Set<string> = new Set()): string | null {
+  const h = hostOf(url);
+  if (!h) return null;
+  if (own.has(h)) return 'personal';
+  return SITES.find(([re]) => re.test(h))?.[1] ?? 'web';
+}
+/** A page title without the site's own suffix ("Jane Doe | Devpost" -> "Jane Doe"), at most 60 characters. Pure. */
+export function shortTitle(title: string | null | undefined, url?: string | null): string | null {
+  let t = (title ?? '').replace(/\s+/g, ' ').trim();
+  t = t.replace(/\s*[|·–—-]\s*(Devpost|GitHub|LinkedIn|Instagram|TikTok|X|Twitter|YouTube|Luma)\b.*$/i, '').replace(/^GitHub\s*-\s*/i, '').trim();
+  if (!t && url) { try { const u = new URL(url); t = decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() ?? u.hostname).replace(/[-_]+/g, ' '); } catch { /* none */ } }
+  return t ? (t.length > 60 ? `${t.slice(0, 59)}…` : t) : null;
+}
 const hostOf = (u: string | null | undefined) => { try { return u ? new URL(u).hostname.replace(/^www\./, '') : null; } catch { return null; } };
 
 /** A short human label from the job's own payload: "Reading Devpost: jacobamobin". */
@@ -158,6 +201,13 @@ async function loadSwarm(sessionId: string): Promise<Swarm> {
   const runQ = sql()<{ status: string; payload: Record<string, unknown> | null; result: Record<string, unknown> | null; created_at: Date; locked_at: Date | null; finished_at: Date | null }[]>`
     select status, payload, result->'data' as result, created_at, locked_at, finished_at from jobs where dedupe_key = ${'swarm_run:' + sessionId}`;
   // Before the worker claims the run: a picked session's configured run size, so the first response already has its real maxWidth.
+  const profQ = sql()<{ devpost: string | null; github: string | null; site: string | null; status: string | null; profiles: unknown; links: unknown; social: unknown; dp: boolean; gh: boolean }[]>`
+    select p.devpost, p.github, p.site, j.status, to_jsonb(p)->'social' as social, j.result->'data'->'profiles' as profiles,
+      (select json_agg(json_build_object('platform', l.platform, 'url', l.url, 'stored', exists (select 1 from sources x where x.url = l.url and length(coalesce(x.markdown, '')) > 200))) from person_links l where l.person_id = p.id) as links,
+      exists (select 1 from sources x where x.url = 'https://devpost.com/' || p.devpost) as dp,
+      exists (select 1 from sources x where x.url in ('https://github.com/' || p.github, 'https://api.github.com/users/' || p.github)) as gh
+    from sessions s join people p on p.id = s.person_id left join jobs j on j.dedupe_key = 'agent_sources:person:' || p.id::text
+    where s.id = ${sessionId}`.catch(() => []);
   const pickedQ = sql()<{ picked: boolean }[]>`select person_id is not null and created_at > now() - interval '5 minutes' and status <> 'prewarm' as picked from sessions where id = ${sessionId}`;
   const rows = await sql()<{ id: string; kind: string; status: string; depth: number; delivering: boolean; dedupe_key: string; payload: Record<string, unknown>; locked_at: Date | null; finished_at: Date | null; created_at: Date; session_at: Date }[]>`
     select j.id, j.kind, j.status, sj.depth, sj.delivering, j.dedupe_key, j.payload, j.locked_at, j.finished_at, j.created_at, s.created_at as session_at
@@ -184,19 +234,56 @@ async function loadSwarm(sessionId: string): Promise<Swarm> {
   while (FOUND.size > 50_000) FOUND.delete(FOUND.keys().next().value!);
   for (const u of want) TITLES.set(u, gotTitles.find((g) => g.url === u)?.title?.slice(0, 160) ?? '');
   while (TITLES.size > 50_000) TITLES.delete(TITLES.keys().next().value!);
-  const [[runRow], [picked], st, storedRows] = await Promise.all([runQ, pickedQ, state, stored]);
+  const [[runRow], [picked], st, storedRows, [prof]] = await Promise.all([runQ, pickedQ, state, stored, profQ]);
   const sw = swarmOf(rows.map((r) => { const f = FOUND.get(r.id); return { ...r, url: f?.url ?? null, people: f?.people ?? null, events: f?.events ?? null, next: f?.next ?? null, data: f?.data ?? null }; }), st, new Map([...TITLES].filter(([, t]) => !!t)));
   if (storedIds.size) for (const a of sw.agents) if (storedIds.has(a.id)) Object.assign(a, { stored: true, recalled: true, ms: null });
   const withStored = withStoredPages(sw, storedRows, storedIds.size);
   const run = runOf(runRow ?? null) ?? (picked?.picked && gpuConfigured() && process.env.SWARM_OFF !== '1' ? plannedRun() : null);
-  return { ...withStored, run };
+  const profiles = prof ? profilesOf(prof) : undefined;
+  return withSites({ ...withStored, run, ...(profiles ? { profiles } : {}) });
+}
+
+/** The picked person's own profiles with their true status (see Swarm.profiles). Pure. */
+export function profilesOf(p: { devpost: string | null; github: string | null; site?: string | null; status: string | null; profiles: unknown; links?: unknown; social?: unknown; dp: boolean; gh: boolean }): NonNullable<Swarm['profiles']> {
+  type P = NonNullable<Swarm['profiles']>[number];
+  const out: P[] = [];
+  const mk = (platform: string, url: string | null, status: P['status'], note: string | null = null): P => ({ platform, url, domain: hostOf(url), status, note });
+  out.push(p.devpost ? mk('devpost', `https://devpost.com/${p.devpost}`, p.dp ? 'recalled' : 'unread') : mk('devpost', null, 'not linked'));
+  out.push(p.github ? mk('github', `https://github.com/${p.github}`, p.gh ? 'recalled' : 'unread') : mk('github', null, 'not linked'));
+  const found = (Array.isArray(p.profiles) ? p.profiles : []) as { platform: string; url: string; status: P['status']; note?: string | null }[];
+  const running = p.status === 'pending' || p.status === 'running';
+  for (const f of found) if (f.platform !== 'github' && f.platform !== 'devpost') out.push(mk(f.platform === 'site' ? 'personal' : f.platform, f.url, f.status, f.note ?? null));
+  // Links on their own pages that no sources run has annotated yet: recalled when a stored copy exists, else unread.
+  const links = (Array.isArray(p.links) ? p.links : []) as { platform: string; url: string; stored: boolean }[];
+  for (const l of links) {
+    const platform = l.platform === 'site' ? 'personal' : l.platform;
+    if (['github', 'devpost', 'other'].includes(platform) || out.some((x) => x.url === l.url)) continue;
+    // A Bright Data read outside this run (the collector's backlog): blocked with its reason, or read.
+    const so = ((p.social && typeof p.social === 'object' ? p.social : {}) as Record<string, { status?: string; reason?: string }>)[platform === 'twitter' ? 'x' : platform];
+    if (so?.status === 'blocked' && !l.stored) { out.push(mk(platform, l.url, 'blocked', so.reason ?? null)); continue; }
+    out.push(mk(platform, l.url, l.stored ? 'recalled' : 'unread'));
+  }
+  for (const pl of ['linkedin', 'instagram', 'tiktok']) if (!out.some((x) => x.platform === pl)) out.push(mk(pl, null, running ? 'reading' : p.status === 'done' ? 'not linked' : 'unread'));
+  return out;
+}
+
+/** Adds domain, site and shortTitle to every row, and totals.bySite (pure). */
+export function withSites(sw: Swarm): Swarm {
+  const own = new Set((sw.profiles ?? []).filter((p) => p.platform === 'personal' && p.domain).map((p) => p.domain!));
+  const bySite: Record<string, number> = {};
+  const agents = sw.agents.map((a) => {
+    const site = siteOf(a.url, own);
+    if (site) bySite[site] = (bySite[site] ?? 0) + 1;
+    return { ...a, domain: hostOf(a.url ?? null), site, shortTitle: shortTitle(a.title, a.url ?? null) };
+  });
+  return { ...sw, agents, totals: { ...sw.totals, bySite } };
 }
 
 /** The configured run before the worker claims it (nothing measured yet, so width/inUse/peak are null, not 0 and not invented). */
 export function plannedRun(): NonNullable<Swarm['run']> {
   return { planned: true, active: false, startedAt: null, finishedAt: null, seconds: SWARM_SECONDS, maxWidth: SWARM_WIDTH, width: null, inUse: null, peak: null, limiterWidth: null,
     clampedFor: null, replicas: gpuReplicas(), stats: null, slotsInUse: null, gpuCallsInFlight: null, endsAt: null, gpuBanks: gpuReplicas(), model: process.env.QWEN_MODEL ?? null,
-    gpuLabel: gpuLabel(), tokensThisRun: null };
+    gpuLabel: gpuLabel(), tokensThisRun: null, ...countersOf(null, false) };
 }
 
 /** Adds the picked person's stored pages as recalled rows (pure, for tests): only urls no job row in this session has read. */
@@ -238,7 +325,8 @@ export function runOf(r: { status: string; payload: Record<string, unknown> | nu
     slotsInUse: active ? num(w.inUse) : 0, gpuCallsInFlight: active ? num(w.inflightAll) : 0,
     endsAt: startedAt && seconds ? new Date(Date.parse(startedAt) + seconds * 1000).toISOString() : null, gpuBanks: banks, active, startedAt: r.created_at ? new Date(r.created_at).toISOString() : null, finishedAt: r.finished_at ? new Date(r.finished_at).toISOString() : null,
     seconds: num(p.seconds), maxWidth: num(p.maxWidth) ?? num(w.maxWidth), width: active ? num(w.width) : 0, inUse: active ? num(w.inUse) : 0, peak: num(w.peak) ?? num((r.result ?? {}).peak),
-    limiterWidth: num(w.limiterWidth), clampedFor: (w.clampedFor as string | null) ?? null, replicas: banks, stats: r.status === 'done' ? (r.result ?? null) : null };
+    limiterWidth: num(w.limiterWidth), clampedFor: (w.clampedFor as string | null) ?? null, lastTrouble: (w.lastTrouble as string | null) ?? null, gpuErrors: (w.errors as Record<string, number> | null) ?? null, ceiling: num(w.ceiling), externalInflight: num(w.external), replicas: banks, stats: r.status === 'done' ? (r.result ?? null) : null,
+    ...countersOf(((r.result as { data?: { counters?: MeterSnapshot } } | null)?.data?.counters) ?? (w.counters as MeterSnapshot | undefined), active) };
 }
 
 /** Builds the swarm from job rows (pure, for tests). */

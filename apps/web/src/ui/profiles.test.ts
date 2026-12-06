@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { laneLine, ownProfiles, shortName } from './profiles';
+import { laneLine, ownProfiles, profilesFromServer, shortName } from './profiles';
 
 test('lane lines read as sentences', () => {
   assert.equal(laneLine('Lane 13: search_web linkedin faris-abuain'), 'Searching LinkedIn for Faris A.');
@@ -19,4 +19,15 @@ test('own profiles: only a row says read; other people\'s pages do not count', (
   ];
   const p = ownProfiles(rows, { Devpost: 'https://devpost.com/jacobamobin', GitHub: 'jacobamobin' });
   assert.deepEqual(p.map((x) => x.state), ['recalled', 'read', 'none', 'blocked', 'none']);
+});
+
+test('own profiles from core: its statuses are the truth (LinkedIn recalled, not "not found")', () => {
+  const list = profilesFromServer([
+    { platform: 'devpost', url: 'https://devpost.com/jane', status: 'recalled' },
+    { platform: 'github', url: null, status: 'not linked' },
+    { platform: 'linkedin', url: 'https://linkedin.com/in/jane', status: 'unread' },
+    { platform: 'linkedin', url: 'https://linkedin.com/in/jane', status: 'recalled' },
+    { platform: 'instagram', url: 'https://instagram.com/jane', status: 'blocked' },
+  ]);
+  assert.deepEqual(list.map((p) => [p.site, p.state]), [['Devpost', 'recalled'], ['GitHub', 'notlinked'], ['LinkedIn', 'recalled'], ['Instagram', 'blocked'], ['TikTok', 'none']]);
 });

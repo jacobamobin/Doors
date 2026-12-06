@@ -110,13 +110,38 @@ export async function localPlaces(q: string): Promise<Place[]> {
   return rows.map(placeOf);
 }
 
-/** Best-effort location text -> Place. Online and virtual events have no place. */
+const GENERIC = new Set(['toronto', 'ontario', 'on', 'canada', 'ca', 'the', 'of', 'and', 'at', 'inc', 'ltd', 'gta', 'downtown', 'north', 'york', 'st', 'street', 'ave', 'avenue', 'rd', 'road', 'w', 'e', 'west', 'east']);
+const words = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N} ]+/gu, ' ').split(/\s+/).filter((w) => w.length > 1 && !GENERIC.has(w));
+/**
+ * Whether a Photon feature can stand for the location text (pure). A named feature must carry every distinctive word of the venue part
+ * (the text before the first ' - ' or ','), so "Stan HQ - Toronto" never lands on "Stan Cho" (an MPP's office in North York). When the
+ * text has a house number, the feature's number must match. Address-only features (no name) pass on the number check alone.
+ */
+export function featureMatches(text: string, f: unknown): boolean {
+  const p = (f as Raw)?.properties ?? {};
+  const num = /\b(\d{1,5})\s+[A-Za-z]/.exec(text)?.[1];
+  if (num && p.housenumber && String(p.housenumber) !== num) return false;
+  const name = String(p.name ?? '').trim();
+  if (!name) return true;
+  const venue = text.split(/\s+-\s+|,/)[0];
+  if (/^\d/.test(venue.trim())) return !num || String(p.housenumber ?? '') === num || words(name).length === 0; // the text is an address
+  const want = words(venue), have = new Set(words(name));
+  return want.length > 0 && want.every((w) => have.has(w));
+}
+
+/** Best-effort location text -> Place. Online and virtual events have no place. A place we already know by name or alias wins. */
 export async function geocodeText(text: string, near = { lat: 43.65, lng: -79.38 }): Promise<Place | null> {
   if (/^(online|virtual|remote)\b/i.test(text.trim())) return null;
+  const venue = text.split(/\s+-\s+|,/)[0].trim();
+  if (venue.length >= 3 && !/^\d/.test(venue)) {
+    const [known] = await sql()`select * from places where not hidden and merged_into is null
+      and (lower(name) = lower(${venue}) or lower(${venue}) in (select lower(a) from unnest(aliases) a)) order by (kind = 'company') desc limit 1`.catch(() => []);
+    if (known) return placeOf(known);
+  }
   const url = `https://photon.komoot.io/api?q=${encodeURIComponent(text)}&limit=3&lat=${near.lat.toFixed(3)}&lon=${near.lng.toFixed(3)}`;
   const j = JSON.parse((await fetchPage(url)).html) as { features?: unknown[] };
   for (const f of j.features ?? []) {
-    if (!isStreetLevel(f)) continue;
+    if (!isStreetLevel(f) || !featureMatches(text, f)) continue;
     try { return await upsertPlace(mapPlace(f)); } catch { /* try the next feature */ }
   }
   return null; // no street-level match: leave the event unplaced rather than guess

@@ -4,7 +4,7 @@
 // Stops at COLLECT_MAX_DB_GB (6) of database or a spend cap: COLLECT_EXA_USD 10, COLLECT_FIRECRAWL_CREDITS 20000 (key-wide balance), paced to last
 // until COLLECT_UNTIL (next 09:00 Toronto) at most COLLECT_MAX_PER_MIN (30) credits a minute. Run from rooms/: tsx --env-file=.env scripts/collect.mts
 import { randomUUID } from 'node:crypto';
-import { BATCH_WIDTH, CreditPacer, SpendGuard, agentTotals, gpu, gpuConfigured, gpuStats, runBatch, seedA, seedB, seedC, sql } from '../packages/core/src/index';
+import { publishInflight, brightStats, BRIGHT_MAX, BrightBudget, brightConfigured, readSocialProfile, socialBacklog, BATCH_WIDTH, CreditPacer, SpendGuard, agentTotals, gpu, gpuConfigured, gpuStats, runBatch, seedA, seedB, seedC, sql } from '../packages/core/src/index';
 
 const realFetch = globalThis.fetch;
 let openrouter = 0;
@@ -63,7 +63,7 @@ async function check(): Promise<string | null> {
 async function status() {
   try {
     const t = await agentTotals();
-    log(`status: ${t.agentRuns} agent runs (${Object.entries(t.byRole).map(([k, v]) => `${k} ${v}`).join(', ')}), ${t.pagesRead} pages, ${t.tiesAdded} verified ties, ${t.rolesAdded} roles, ${t.eventRolesAdded} event roles, ${t.sponsorsAdded} sponsors, verifier rejected ${t.verifierRejected}/${t.verifierChecked}, ${t.tokensOnTelus} tokens on TELUS | this process: ${gpuStats.calls} calls, ${gpuStats.busy} busy, searches ${night.searches} paid / ${night.cachedSearches} from cache / ${night.heldSearches} held, scrapes ${night.scrapes}, Firecrawl ${pacer.used} credits used key-wide (${(keyUsed / Math.max(1, (Date.now() - t0) / 60_000)).toFixed(1)}/min, pace now ${pacer.rate().toFixed(1)}/min to last until ${new Date(UNTIL).toISOString().slice(11, 16)}Z), Exa $${night.exaUsd.toFixed(2)} | slots ${gpu.inflight}/${Math.min(BATCH_WIDTH, gpu.width)} | DB ${gb(await dbBytes())} (started ${gb(startBytes)}) | OpenRouter ${openrouter}`);
+    log(`status: ${t.agentRuns} agent runs (${Object.entries(t.byRole).map(([k, v]) => `${k} ${v}`).join(', ')}), ${t.pagesRead} pages, ${t.tiesAdded} verified ties, ${t.rolesAdded} roles, ${t.eventRolesAdded} event roles, ${t.sponsorsAdded} sponsors, verifier rejected ${t.verifierRejected}/${t.verifierChecked}, ${t.tokensOnTelus} tokens on TELUS | this process: ${gpuStats.calls} calls, ${gpuStats.busy} busy, searches ${night.searches} paid / ${night.cachedSearches} from cache / ${night.heldSearches} held, scrapes ${night.scrapes}, Firecrawl ${pacer.used} credits used key-wide (${(keyUsed / Math.max(1, (Date.now() - t0) / 60_000)).toFixed(1)}/min, pace now ${pacer.rate().toFixed(1)}/min to last until ${new Date(UNTIL).toISOString().slice(11, 16)}Z), Exa $${night.exaUsd.toFixed(2)} | slots ${gpu.inflight}/${Math.min(BATCH_WIDTH, gpu.width)} | Bright Data ${brightStats.requests}/${BRIGHT_MAX} requests (${brightStats.ok} ok, ${brightStats.blocked + brightStats.failed + brightStats.timeouts} blocked; social ${social.read} read, ${social.blocked} blocked, ${social.posts} posts, ${social.thumbs} previews${social.note ? `, ${social.note}` : ''}) | DB ${gb(await dbBytes())} (started ${gb(startBytes)}) | OpenRouter ${openrouter}`);
   } catch (e) { log('status failed', String(e).slice(0, 120)); }
 }
 
@@ -79,11 +79,54 @@ setInterval(async () => {
     if (live !== liveSeen) { gpu.live(live ? 1 : -1); liveSeen = live; log(live ? 'live run: collector paused' : 'live run over: collector resumes'); }
   } catch { /* keep the last state */ }
 }, 500);
+// Our calls in flight, published every second: the worker counts them against the shared GPU ceiling.
+setInterval(() => { publishInflight('collector', gpu.inflight, db as never).catch(() => null); }, 1000);
 setInterval(() => { if (gpu.inflight) log(`gpu slots in use ${gpu.inflight}/${Math.min(BATCH_WIDTH, gpu.width)}${gpu.clampedFor ? ` (clamped: ${gpu.clampedFor})` : ''}`); }, 10_000);
 setInterval(status, 180_000);
 setInterval(async () => { stop ??= await check(); }, 30_000);
 
 if (!gpuConfigured()) throw new Error('QWEN_BASE_URL is not set');
+
+// Social profiles in the background (Bright Data, public data only): person_links handles never read, viewers first, then the people they
+// know, HackAI Toronto, one hop, the rest. brightProfile paces starts (BRIGHTDATA_PER_MINUTE) and stops at BRIGHT_MAX; one at a time here.
+const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const social = { read: 0, blocked: 0, posts: 0, thumbs: 0, note: '' };
+const collectorBright = new BrightBudget(BRIGHT_MAX);
+/** Copies Bright Data post previews (often short-lived CDN links) into post_thumbs: at most 480 px WebP under 60 KB, served by /api/posts/:id/thumb. */
+async function copyThumbs() {
+  const rows = await db<{ id: string; thumb_url: string }[]>`select p.id, p.thumb_url from event_posts p where p.source = 'brightdata' and not p.hidden and p.thumb_url like 'https://%'
+    and not exists (select 1 from post_thumbs t where t.post_id = p.id) and p.created_at > now() - interval '3 days' order by p.created_at desc limit 20`.catch(() => []);
+  const sharp = rows.length ? (await import('sharp')).default : null;
+  for (const r of rows) {
+    try {
+      const res = await fetch(r.thumb_url, { headers: { 'user-agent': UA }, signal: AbortSignal.timeout(15_000) });
+      if (!res.ok || !(res.headers.get('content-type') ?? '').startsWith('image/')) { await db`update event_posts set thumb_url = null where id = ${r.id}`.catch(() => null); continue; }
+      const raw = Buffer.from(await res.arrayBuffer());
+      if (raw.length > 8_000_000) continue;
+      let q = 62, out = await sharp!(raw).rotate().resize({ width: 480, withoutEnlargement: true }).webp({ quality: q }).toBuffer();
+      while (out.length > 60_000 && q > 25) { q -= 12; out = await sharp!(raw).rotate().resize({ width: 400, withoutEnlargement: true }).webp({ quality: q }).toBuffer(); }
+      if (out.length > 60_000) continue;
+      const meta = await sharp!(out).metadata();
+      await db`insert into post_thumbs (post_id, mime, bytes, width, source_url) values (${r.id}, 'image/webp', ${out}, ${meta.width ?? null}, ${r.thumb_url}) on conflict (post_id) do nothing`;
+      social.thumbs++;
+    } catch { /* next one */ }
+  }
+}
+void (async () => {
+  if (!brightConfigured() || process.env.COLLECT_SOCIAL === '0') { social.note = 'off'; return; }
+  while (!stop && collectorBright.can()) {
+    let batch: Awaited<ReturnType<typeof socialBacklog>> = [];
+    try { batch = await socialBacklog(20); } catch (e) { social.note = `backlog unavailable (${String(e).slice(0, 80)}): is migration 0022 applied?`; await sleep(300_000); continue; }
+    if (!batch.length) { social.note = 'backlog empty'; await copyThumbs(); await sleep(300_000); continue; }
+    for (const l of batch) {
+      if (stop || !collectorBright.can()) break;
+      const r = await readSocialProfile(l.url, { budget: collectorBright, process: 'collector' }).catch(() => null);
+      if (r?.status === 'ok') { social.read++; social.posts += r.posts; } else if (r?.status === 'blocked') social.blocked++;
+    }
+    await copyThumbs();
+  }
+  social.note ||= collectorBright.can() ? 'stopped' : `cap ${BRIGHT_MAX} reached`;
+})();
 const a = await seedA();
 const ab = new Set(a.map((s) => s.id));
 const b = await seedB(JACOB_SESSION, ab);

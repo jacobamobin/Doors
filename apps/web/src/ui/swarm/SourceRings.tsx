@@ -11,8 +11,8 @@ import { useMemo } from 'react';
 import { useRooms } from '@/state/store';
 import { portraitSrc, initials } from '@/world/atlas';
 import { useImg } from '../useImg';
-import { ownProfiles, PROFILE_WORDS, type ProfileState } from '../profiles';
-import type { SwarmAgent } from './data';
+import { ownProfiles, profilesFromServer, PROFILE_WORDS, type ProfileState } from '../profiles';
+import { siteLabel, type SwarmAgent, type SwarmProfile } from './data';
 import type { Track } from './Swarm';
 import { iconSrc } from './Cloud';
 
@@ -25,7 +25,7 @@ const DOT_STEP = 13;
 const DOT_MAX = 336;
 const FACE_R = 374;
 const OWN = ['Devpost', 'GitHub', 'LinkedIn', 'Instagram', 'TikTok'] as const;
-const HOSTS: Record<string, string> = { Devpost: 'devpost.com', GitHub: 'github.com', LinkedIn: 'linkedin.com', Instagram: 'instagram.com', TikTok: 'tiktok.com', Luma: 'lu.ma', Eventbrite: 'eventbrite.com' };
+const HOSTS: Record<string, string> = { Devpost: 'devpost.com', GitHub: 'github.com', LinkedIn: 'linkedin.com', Instagram: 'instagram.com', TikTok: 'tiktok.com', Luma: 'lu.ma', Eventbrite: 'eventbrite.com', X: 'x.com', YouTube: 'youtube.com' };
 
 
 interface Site { site: string; host: string; pages: SwarmAgent[]; own: ProfileState | null }
@@ -71,17 +71,18 @@ function Face({ url, name, x, y, i }: { url: string; name: string; x: number; y:
   );
 }
 
-export function SourceRings({ agents, tracks, now }: { agents: SwarmAgent[]; tracks: Map<string, Track>; now: number }) {
+export function SourceRings({ agents, tracks, now, profiles }: { agents: SwarmAgent[]; tracks: Map<string, Track>; now: number; profiles?: SwarmProfile[] | null }) {
   const graph = useRooms((s) => s.graph);
   const picked = useRooms((s) => s.picked);
   const name = useRooms((s) => s.name);
   const me = graph ? graph.people[graph.meId] : null;
   const you = useImg(portraitSrc(picked?.photoUrl ?? me?.photoUrl ?? null, 192));
-  const own = useMemo(() => ownProfiles(agents, { Devpost: picked?.devpost ?? me?.devpost, GitHub: picked?.github ?? me?.github, Instagram: me?.instagram }), [agents, picked, me]);
+  // core's own profile statuses when it sends them; else what the rows say
+  const own = useMemo(() => (profiles?.length ? profilesFromServer(profiles) : ownProfiles(agents, { Devpost: picked?.devpost ?? me?.devpost, GitHub: picked?.github ?? me?.github, Instagram: me?.instagram })), [profiles, agents, picked, me]);
   const pages = agents.filter((a) => a.url || a.title);
   const sites = useMemo<Site[]>(() => {
     const by = new Map<string, SwarmAgent[]>();
-    for (const a of pages) (by.get(a.source) ?? by.set(a.source, []).get(a.source)!).push(a);
+    for (const a of pages) { const k = siteLabel(a); (by.get(k) ?? by.set(k, []).get(k)!).push(a); }
     const list: Site[] = OWN.map((s) => ({ site: s, host: HOSTS[s], pages: by.get(s) ?? [], own: own.find((p) => p.site === s)?.state ?? null }));
     const rest = [...by].filter(([s]) => !(OWN as readonly string[]).includes(s)).sort((a, b) => b[1].length - a[1].length);
     // the biggest other sites get their own tile; the remainder share one "Web" tile
@@ -108,7 +109,7 @@ export function SourceRings({ agents, tracks, now }: { agents: SwarmAgent[]; tra
               const tr = tracks.get(a.id);
               if (tr && tr.launch > now) return null;
               const st = a.status === 'cached' ? 'mem' : a.status === 'running' || a.status === 'extracting' ? 'live' : a.status === 'failed' ? 'failed' : a.status === 'done' ? 'done' : 'wait';
-              return <circle key={a.id} cx={dots[j].x} cy={dots[j].y} r={4.2} className={`sr-dot d-${st}`} style={{ transformOrigin: `${dots[j].x}px ${dots[j].y}px` }}><title>{a.title ?? a.url ?? a.source}</title></circle>;
+              return <circle key={a.id} cx={dots[j].x} cy={dots[j].y} r={4.2} className={`sr-dot d-${st}`} style={{ transformOrigin: `${dots[j].x}px ${dots[j].y}px` }}><title>{a.shortTitle ?? a.title ?? a.url ?? a.source}</title></circle>;
             })}
             {s.pages.length > dots.length && <text x={C + Math.cos(mid) * (DOT_MAX + 12)} y={C + Math.sin(mid) * (DOT_MAX + 12) + 4} textAnchor="middle" className="sr-more tnum">+{s.pages.length - dots.length}</text>}
             <Tile s={s} x={C + Math.cos(mid) * TILE_R} y={C + Math.sin(mid) * TILE_R} live={live} />
@@ -122,7 +123,7 @@ export function SourceRings({ agents, tracks, now }: { agents: SwarmAgent[]; tra
       <clipPath id="sryou"><circle cx={C} cy={C} r={YOU_R} /></clipPath>
       <circle cx={C} cy={C} r={YOU_R + 8} className="sr-you-halo" />
       <circle cx={C} cy={C} r={YOU_R + 3} className="sr-you-rim" />
-      {you ? <image href={you} x={C - YOU_R} y={C - YOU_R} width={YOU_R * 2} height={YOU_R * 2} clipPath="url(#sryou)" preserveAspectRatio="xMidYMid slice" />
+      {you ? <image href={you} x={C - YOU_R} y={C - YOU_R} width={YOU_R * 2} height={YOU_R * 2} clipPath="url(#sryou)" preserveAspectRatio="xMidYMid slice" className="sr-you-img" />
         : <><circle cx={C} cy={C} r={YOU_R} className="sr-you-bg" /><text x={C} y={C + 12} textAnchor="middle" className="sr-you-t">{initials(name || 'You')}</text></>}
     </svg>
   );

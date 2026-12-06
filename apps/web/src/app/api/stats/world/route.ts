@@ -3,7 +3,7 @@ import { worldCounts } from '@rooms/core';
 export const dynamic = 'force-dynamic';
 
 /**
- * GET /api/stats/world -> { people, projects, events, ties, edges, sourcePages, agentRuns, tokensOnTelus, at }
+ * GET /api/stats/world -> { people, projects, events, ties, edges, sourcePages, agentRuns, tokensOnTelus, modelCalls, toolCalls, steps, brightDataRequests, at }
  * Real global counts for the landing page, cached 60 s. ties = person-to-person ties (teammate edges); edges = every evidence-backed link of any
  * kind (attended, hosted, role at, works at, teammate), each with a source page; hidden ones are left out. agentRuns and tokensOnTelus are the GPU swarm's.
  */

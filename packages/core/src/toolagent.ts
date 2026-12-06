@@ -1,6 +1,10 @@
-import { gpu, gpuModel, gpuStats, GpuBusy, GpuDown, RAN_ON, type GpuLimiter, type Lane } from './gpu';
+import { gpu, gpuModel, gpuStats, GpuBusy, GpuDown, RAN_ON, retryAfterMs, type GpuLimiter, type Lane } from './gpu';
 import { createFetcher, searchWeb, type Page, type PageCache, type SearchHit } from './fetch';
 import { sql } from './sql';
+import { BrightBudget, brightPlatformOf } from './brightdata';
+import { readSocialProfile } from './socialstore';
+import { classifyLink } from './profiles';
+import { storeProfilePage } from './profilestore';
 import { quoteInPage, namedIn, linksIn, scoutable, cleanQuote, TIE_TYPES, type TieType } from './agentroles';
 
 /**
@@ -93,6 +97,8 @@ export interface Finding {
 }
 export interface AgentEnv {
   lane: Lane; limiter?: GpuLimiter; spend: SpendGuard;
+  /** The run's Bright Data budget (LinkedIn, Instagram, TikTok profiles). */
+  bright?: BrightBudget;
   /** URLs another agent of this run is fetching or has fetched (a claimed URL is not fetched twice). */
   claims: Map<string, Promise<Page | null>>;
   step(s: ToolStep): void;
@@ -120,6 +126,9 @@ const SYSTEM = 'You are one of many small research agents. Work only from public
 
 type Msg = { role: 'system' | 'user' | 'assistant' | 'tool'; content: string | null; tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[]; tool_call_id?: string };
 
+/** Page text one tool result carries: tight prompts keep each call short (more calls inside the same GPU ceiling). */
+const PAGE_CHARS = Number(process.env.SWARM_PAGE_CHARS ?? 4000);
+
 async function chat(env: AgentEnv, messages: Msg[], maxTokens = 600): Promise<Msg & { usage?: { in: number; out: number } }> {
   const base = process.env.QWEN_BASE_URL;
   if (!base) throw new GpuDown('QWEN_BASE_URL is not set');
@@ -136,14 +145,14 @@ async function chat(env: AgentEnv, messages: Msg[], maxTokens = 600): Promise<Ms
   } catch (e) {
     release();
     const n = (e as Error)?.name;
-    if (n === 'TimeoutError' || n === 'AbortError') { lim.trouble(); throw new GpuBusy('timed out'); }
+    if (n === 'TimeoutError' || n === 'AbortError') { lim.trouble('agent call timed out'); throw new GpuBusy('timed out'); }
     throw new GpuDown(`unreachable: ${String((e as Error)?.cause ?? e).slice(0, 100)}`);
   }
   if (res.status === 409 || res.status === 429 || res.status >= 500) {
     const body = await res.text().catch(() => '');
     release();
     if (/model_in_use|model.*in use/i.test(body)) lim.clamp(16, 'model_in_use from the endpoint');
-    else lim.trouble();
+    else lim.trouble(`HTTP ${res.status}`, retryAfterMs(res.headers.get('retry-after')));
     gpuStats.busy++;
     throw new GpuBusy(`HTTP ${res.status}`);
   }
@@ -160,8 +169,8 @@ async function chat(env: AgentEnv, messages: Msg[], maxTokens = 600): Promise<Ms
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n…(${s.length - n} more characters)` : s);
 
 /** Runs one goal to completion. Returns the pages it read and its last line. Throws GpuDown when the endpoint is gone. */
-export async function runToolAgent(goal: string, context: string, env: AgentEnv, maxSteps = 6): Promise<{ summary: string; pages: number; steps: number; saved: number }> {
-  const read = new Map<string, { url: string; title: string; markdown: string }>();
+export async function runToolAgent(goal: string, context: string, env: AgentEnv, maxSteps = 6, preread: { url: string; title: string; markdown: string }[] = []): Promise<{ summary: string; pages: number; steps: number; saved: number }> {
+  const read = new Map<string, { url: string; title: string; markdown: string }>(preread.map((p) => [p.url, p]));
   const messages: Msg[] = [{ role: 'system', content: SYSTEM }, { role: 'user', content: `Goal: ${goal}\n\n${context}` }];
   let steps = 0, saved = 0, summary = '';
   const fetchOne = async (url: string): Promise<Page | null> => {
@@ -214,18 +223,39 @@ export async function runToolAgent(goal: string, context: string, env: AgentEnv,
           }
           case 'fetch_page': {
             const url = String(args.url ?? '');
+            const social = brightPlatformOf(url);
+            if (social) {
+              // A LinkedIn, Instagram or TikTok profile: only one a page tied to the person links to (person_links), read through Bright Data.
+              const canon = classifyLink(url)?.url ?? url;
+              const [tied] = await sql()`select 1 from person_links where url = ${canon} limit 1`;
+              if (!tied) { out = 'Not allowed: a social profile is read only when a page tied to the person links to it.'; ok = false; break; }
+              const [had] = await sql()`select title, markdown from sources where url = ${canon} and fetched_at > now() - interval '14 days' and length(coalesce(markdown, '')) > 200`;
+              let pg: { url: string; title: string; markdown: string } | null = had ? { url: canon, title: had.title ?? '', markdown: had.markdown ?? '' } : null;
+              cached = !!had;
+              if (!pg) {
+                if (!env.bright?.can()) { out = 'Blocked: no Bright Data budget left for this session.'; ok = false; break; }
+                // Stores the profile text, its summary (people.social) and the person's own recent posts.
+                const so = await readSocialProfile(canon, { budget: env.bright, process: 'worker' });
+                const r = so.result;
+                if (so.status !== 'ok' || r?.status !== 'ok') { out = `Blocked: ${so.status === 'ok' ? 'no data' : so.reason}. Nothing stored.`; ok = false; note = out.slice(0, 80); break; }
+                pg = { url: canon, title: r.page.title, markdown: r.page.markdown };
+              }
+              read.set(canon, pg); read.set(url, pg);
+              out = `${pg.title}\n${canon}\n\n${clip(pg.markdown, PAGE_CHARS)}`;
+              break;
+            }
             if (!/^https?:\/\//.test(url) || (!scoutable(url) && !/devpost\.com|github\.com|luma\.com|lu\.ma/.test(url))) { out = 'Not allowed: social networks, login walls and non-public pages are off limits.'; ok = false; break; }
             const p = await fetchOne(url);
             if (!p) { out = 'Could not read that page.'; ok = false; break; }
             read.set(p.url, { url: p.url, title: p.title, markdown: p.markdown }); read.set(url, read.get(p.url)!);
-            out = `${p.title}\n${p.url}\n\n${clip(p.markdown, 6000)}`;
+            out = `${p.title}\n${p.url}\n\n${clip(p.markdown, PAGE_CHARS)}`;
             break;
           }
           case 'read_stored': {
             const id = String(args.id ?? '');
             if (/^https?:\/\//.test(id)) {
               const [r] = await sql()`select title, markdown from sources where url = ${id}`;
-              if (r) { read.set(id, { url: id, title: r.title ?? '', markdown: r.markdown ?? '' }); out = `${r.title}\n${id}\n\n${clip(r.markdown ?? '', 6000)}`; } else { out = 'Not stored.'; ok = false; }
+              if (r) { read.set(id, { url: id, title: r.title ?? '', markdown: r.markdown ?? '' }); out = `${r.title}\n${id}\n\n${clip(r.markdown ?? '', PAGE_CHARS)}`; } else { out = 'Not stored.'; ok = false; }
             } else out = await env.readStored(id);
             break;
           }

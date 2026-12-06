@@ -7,12 +7,14 @@ import { addEdge, upsertPerson } from './db';
 import { normName } from './candidates';
 import { normCompany, NOT_A_COMPANY, roleFromTitle } from './companies';
 import { gpuCall, GpuDown, RAN_ON, gpuModel, type Lane } from './gpu';
+import type { RunMeter } from './meter';
 import {
   namedIn, cleanQuote, EVENT_DATA_SEP, scoutable, ANSWER_PROMPT, EXTRACTOR, READER_PROMPT, VERIFIER_PROMPT, answerSchema, handleOf, linksIn, pageText, quoteInPage, readerSchema, tieClaim, tieEvidence, TIE_IS_KNOWN, verifierSchema,
   type AgentRole, type StoredPage,
 } from './agentroles';
 import type { Task } from './frontier';
 import { discoverSources, SOURCE_CAPS } from './personsources';
+import { BrightBudget } from './brightdata';
 
 // ---------------------------------------------------------------- buffered writes (no DB connection is held during a model call)
 // Each agent call is a row in jobs (kind agent_<role>, dedupe key agent_<role>:<target>, so a target an agent finished is never read
@@ -22,6 +24,8 @@ export interface AgentData {
   role: AgentRole; slot: number | null; runId: string | null; model: string | null; ranOn: string | null;
   promptTokens: number; completionTokens: number; url: string | null; title: string | null; domain: string | null; recalled: boolean;
   found: Record<string, unknown>; facts: Record<string, unknown>[];
+  /** GPU chat completions this agent made. */
+  modelCalls?: number;
 }
 type RunRow = { id: string; kind: string; dedupe_key: string; payload: Record<string, unknown>; status: string; locked_at: string; finished_at: string | null; result: unknown; error: string | null; session_id: string | null };
 type EventRow = { session_id: string; agent: string; status: string; message: string; url: string | null };
@@ -73,6 +77,10 @@ export interface AgentCtx {
   spend?: SpendGuard; claims?: Map<string, Promise<Page | null>>; deadline?: number;
   /** The run's personal-sources budget (SOURCE_CAPS, a child of spend). */
   sourcesSpend?: SpendGuard;
+  /** The run's Bright Data budget (BRIGHTDATA_SESSION_REQUESTS). */
+  bright?: BrightBudget;
+  /** The run's live counters (model calls, tool calls, pages, findings). */
+  meter?: RunMeter;
 }
 export interface TaskOutcome { followUps: Task[]; found: Record<string, number>; tokens: number }
 
@@ -92,7 +100,7 @@ class Recorder {
     Object.assign(this.data, { url, title: title.slice(0, 200), domain: hostOf(url), recalled });
     this.row.payload = { ...this.row.payload, url, title: title.slice(0, 120) }; putRun(this.row);
   }
-  tokens(p: number, c: number) { this.data.promptTokens += p; this.data.completionTokens += c; this.data.model = gpuModel(); this.data.ranOn = RAN_ON; }
+  tokens(p: number, c: number) { this.ctx.meter?.model(); this.data.modelCalls = (this.data.modelCalls ?? 0) + 1; this.data.promptTokens += p; this.data.completionTokens += c; this.data.model = gpuModel(); this.data.ranOn = RAN_ON; }
   fact(f: Record<string, unknown>) { this.data.facts.push(f); }
   private base(): Record<string, unknown> {
     return { slot: this.ctx.slot, role: this.data.role, runId: this.ctx.runId, fromSlot: this.ctx.fromSlot ?? null, gpu: null };
@@ -109,6 +117,7 @@ class Recorder {
   }
   /** One tool call ended: kept on the row (last 8, compact) and streamed with its time, tokens and any finding. */
   step(st: ToolStep, goal: string, finding?: FindingEvent) {
+    this.ctx.meter?.tool(st.tool, st.ok, st.arg);
     const steps = [...((this.row.payload.steps as ToolStep[] | undefined) ?? []), st].slice(-8);
     this.row.payload = { ...this.row.payload, goal: goal.slice(0, 160), steps };
     putRun(this.row);
@@ -198,6 +207,7 @@ export async function resolveOnPage(name: string, profileUrl: string | null, pag
 
 async function verify(rec: Recorder, ctx: AgentCtx, claim: string, quote: string, context?: string | null): Promise<boolean> {
   const v = new Recorder(ctx, 'verifier', rec.target, true);
+  ctx.meter?.tool('verify');
   if (rec.data.url) v.page(rec.data.url, rec.data.title ?? '', true);
   v.fact({ claim, quote });
   try {
@@ -282,16 +292,18 @@ const ROLE: Record<'reader' | 'sources' | 'profile' | 'scout' | 'relationship' |
       rec.stepStart({ callId, tool: s.tool, arg: s.arg }, goal);
       rec.step({ ...s, callId }, goal);
       if (s.ok && s.tool === 'fetch_page') rec.page(s.arg, rec.data.title ?? '', false);
-    });
+    }, { bright: ctx.bright });
     if (!d) throw new Error('person not found');
     const read = d.profiles.filter((p) => p.stored);
-    const walled = d.profiles.filter((p) => /sign-in/.test(p.note ?? '')).length;
+    const walled = d.profiles.filter((p) => p.status === 'blocked').length;
     const found = { links: d.profiles.length, profilesRead: read.length, signInWalls: walled };
-    if (!read.length) { out.found = found; return `Sources agent: ${d.profiles.length} profile link${d.profiles.length === 1 ? '' : 's'} for ${d.name}, none readable${walled ? ` (${walled} behind sign-in, nothing stored)` : ''}`; }
+    // Each profile's true status (read / recalled / blocked / not attached) for the launch's source tiles.
+    Object.assign(rec.data, { profiles: d.profiles.map((p) => ({ platform: p.platform, url: p.url, status: p.status, note: p.note ?? null, via: p.via })) });
+    if (!read.length) { out.found = found; return `Sources agent: ${d.profiles.length} profile link${d.profiles.length === 1 ? '' : 's'} for ${d.name}, none readable${walled ? ` (${walled} blocked, nothing stored)` : ''}`; }
     rec.page(read[0].url, `${d.name}: ${read[0].platform}`, false);
     const msg = await toolRole({ ...t, urls: read.map((p) => p.url) }, ctx, rec, out);
     out.found = { ...out.found, ...found };
-    return `Sources agent read ${d.name}'s ${read.map((p) => p.platform).join(', ')}${walled ? ` (${walled} behind sign-in, nothing stored)` : ''}. ${msg ?? ''}`.trim();
+    return `Sources agent read ${d.name}'s ${read.map((p) => p.platform).join(', ')}${walled ? ` (${walled} blocked, nothing stored)` : ''}. ${msg ?? ''}`.trim();
   },
 
   // Every other role is a tool-using agent with a goal (search_web, fetch_page, read_stored, list_links, save_finding).
@@ -304,7 +316,7 @@ const ROLE: Record<'reader' | 'sources' | 'profile' | 'scout' | 'relationship' |
 
 // ---------------------------------------------------------------- tool-using agents
 
-type Goal = { goal: string; context: string; subject: string | null; subjectName?: string | null; eventId: string | null; eventName: string | null; ownUrls: Set<string>; hasLead: boolean };
+type Goal = { preread?: { url: string; title: string; markdown: string }[]; goal: string; context: string; subject: string | null; subjectName?: string | null; eventId: string | null; eventName: string | null; ownUrls: Set<string>; hasLead: boolean };
 async function goalFor(t: Task): Promise<Goal | null> {
   const db = sql();
   if (t.personId) {
@@ -326,9 +338,12 @@ async function goalFor(t: Task): Promise<Goal | null> {
     if (t.role === 'sources') {
       const urls = t.urls ?? [];
       for (const u of urls) ownUrls.add(u.replace(/\/$/, '').toLowerCase());
+      // The profiles' text goes in the goal itself (no tool call needed to read them; quotes are checked against these copies).
+      const rows = urls.length ? await db<{ url: string; title: string | null; markdown: string | null }[]>`select url, title, markdown from sources where url = any(${urls}::text[])` : [];
+      const texts = rows.map((r) => `=== ${r.url} (${(r.title ?? '').slice(0, 80)})\n${(r.markdown ?? '').slice(0, 3500)}`).join('\n\n');
       return { ownUrls, hasLead: true, subjectName: pp.name, subject: t.personId, eventId: null, eventName: null,
-        goal: `Read ${pp.name}'s own profile pages listed below (stored copies: read each with read_stored and its url) and save the roles, schools, projects, skills and events they state, each with a short quote.`,
-        context: `${ctxText}\nTheir own profiles, just found and stored (read_stored <url>):\n${urls.map((u) => `- ${u}`).join('\n')}` };
+        goal: `Save the roles, schools, projects and skills that ${pp.name}'s own profiles below state, one save_finding per fact, each with a short verbatim quote and the profile's url as source.`,
+        context: `Person id: person:${t.personId}\nTheir own profiles (already read; the text is below):\n\n${texts}`, preread: rows.map((r) => ({ url: r.url, title: r.title ?? '', markdown: r.markdown ?? '' })) };
     }
     if (t.role === 'company') return { ownUrls, hasLead, subjectName: pp.name, goal: `Find where ${pp.name} works or has worked and where they studied, as stated on public pages about them.`, context: ctxText, subject: t.personId, eventId: null, eventName: null };
     return { ownUrls, hasLead, subjectName: pp.name, goal: `Find what is public about ${pp.name}'s work (projects, skills) and who they built things with.`, context: ctxText, subject: t.personId, eventId: null, eventName: null };
@@ -449,8 +464,9 @@ async function toolRole(t: Task, ctx: AgentCtx, rec: Recorder, out: TaskOutcome)
   if (!g) { out.found = {}; return null; }
   // A page task names its page now; a person task shows the last page it read (set by each successful read below).
   if (t.url) rec.page(t.url, g.goal.slice(0, 120), true); else rec.data.title = g.goal.slice(0, 120);
+  // Social profiles (Bright Data) are read only with a run's budget: live runs, viewer first; batch work gets none.
   const env = {
-    lane: ctx.lane, spend: ctx.spend ?? new SpendGuard(LIVE_CAPS), claims: ctx.claims ?? new Map(), deadline: ctx.deadline ?? Date.now() + 60_000,
+    lane: ctx.lane, spend: ctx.spend ?? new SpendGuard(LIVE_CAPS), bright: ctx.bright ?? new BrightBudget(0), claims: ctx.claims ?? new Map(), deadline: ctx.deadline ?? Date.now() + 60_000,
     hasLead: g.hasLead,
     stepStart: (s: { callId: string; tool: string; arg: string }) => rec.stepStart(s, g.goal),
     step: (st: ToolStep) => {
@@ -466,11 +482,12 @@ async function toolRole(t: Task, ctx: AgentCtx, rec: Recorder, out: TaskOutcome)
       const kept = rec.data.facts[before] as { claim?: unknown; verified?: boolean | null } | undefined;
       lastFinding = { claim: findingClaim(f), quote: f.quote ? cleanQuote(f.quote) : null, source: page.url,
         verified: kept ? (kept.verified ?? null) : verdict.startsWith('Saved') ? true : verdict.startsWith('Rejected') ? false : null, newPerson: !!meta.created };
+      if (verdict.startsWith('Saved')) ctx.meter?.finding(lastFinding.verified);
       return verdict;
     },
     readStored,
   };
-  const r = await runToolAgent(g.goal, g.context, env);
+  const r = await runToolAgent(g.goal, g.context, env, 6, g.preread);
   out.found.pages = r.pages; out.found.saved = r.saved;
   rec.data.recalled = false;
   return `${t.role[0].toUpperCase()}${t.role.slice(1)} agent (lane ${ctx.slot ?? '-'}): ${r.steps} tool calls, ${r.pages} pages, ${r.saved} findings saved${r.summary ? `. ${r.summary.slice(0, 120)}` : ''}`;

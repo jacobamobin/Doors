@@ -7,8 +7,11 @@
 import { sql } from './sql';
 import { classifyLink, parseDevpostProfilePage, parseGithubProfile, type ProfileLink } from './profiles';
 import { linksIn } from './agentroles';
+import { storeProfilePage } from './profilestore';
 import { createFetcher, type Page } from './fetch';
 import { cachedSearch, paidSearch, SpendGuard } from './toolagent';
+import { BrightBudget, brightConfigured, brightPlatformOf } from './brightdata';
+import { readSocialProfile } from './socialstore';
 
 /** Per-session Firecrawl budget for personal sources (a search is 2 credits, a scrape 1): 3 x 2 + 9 = 15 credits. */
 export const SOURCE_CAPS = { searches: Number(process.env.SOURCES_SEARCHES ?? 3), scrapes: Number(process.env.SOURCES_SCRAPES ?? 9), exaUsd: 0 };
@@ -18,9 +21,12 @@ export const SOURCE_CREDITS = SOURCE_CAPS.searches * 2 + SOURCE_CAPS.scrapes;
 const noStore = createFetcher({ cache: { get: async () => null, put: async () => {} } });
 /** Platforms whose public profile needs a rendered read (one Firecrawl scrape). */
 const RENDER = new Set(['linkedin', 'instagram', 'x']);
-const KEEP = new Set(['linkedin', 'instagram', 'x', 'youtube', 'github', 'site']);
+const KEEP = new Set(['linkedin', 'instagram', 'tiktok', 'x', 'youtube', 'github', 'site']);
 
-export interface SourceProfile { platform: string; handle: string | null; url: string; via: string; stored: boolean; note?: string }
+/** status: read = read now; recalled = a stored copy from the last 14 days; blocked = sign-in wall, private, timeout or budget (nothing stored);
+ * not attached = a search hit with no link back to their profile. */
+export type SourceStatus = 'read' | 'recalled' | 'blocked' | 'not attached' | 'unread';
+export interface SourceProfile { platform: string; handle: string | null; url: string; via: string; stored: boolean; status: SourceStatus; note?: string }
 export type SourceStep = (s: { tool: string; arg: string; ms: number; bytes: number; ok: boolean; note?: string }) => void;
 
 const WALL = /authwall|sign in to (?:view|see|continue)|log ?in to (?:see|view|continue)|sign up to see|join (?:linkedin|now) to (?:see|view)|create an account to|you need to log ?in|this (?:page|account) (?:isn.t|is not) available|something went wrong\. try reloading/i;
@@ -47,18 +53,12 @@ export function linksBack(text: string, handles: string[]): boolean {
 
 const keyOf = (u: string) => u.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '').toLowerCase();
 
-async function store(p: Page, title: string) {
-  let host = ''; try { host = new URL(p.url).host; } catch { /* keep empty */ }
-  const md = p.markdown.replace(/\0/g, '').replace(/\S{1500,}/g, (w) => w.slice(0, 200)).slice(0, 20_000);
-  await sql()`insert into sources (url, host, title, html, markdown, fetched_at) values (${p.url}, ${host}, ${title.replace(/\0/g, '').slice(0, 300)}, '', ${md}, now())
-    on conflict (url) do update set markdown = excluded.markdown, title = excluded.title, fetched_at = now()`;
-}
 
 /**
  * Finds and reads the person's own profiles. Searches and scrapes go through `spend` (pass a SpendGuard with SOURCE_CAPS, child of the run's).
  * Returns every profile link found and which ones are now stored (readable by read_stored), with a note for the ones that are not.
  */
-export async function discoverSources(personId: string, spend: SpendGuard, step: SourceStep = () => {}, o: { maxReads?: number } = {}): Promise<{ name: string; profiles: SourceProfile[] } | null> {
+export async function discoverSources(personId: string, spend: SpendGuard, step: SourceStep = () => {}, o: { maxReads?: number; bright?: BrightBudget } = {}): Promise<{ name: string; profiles: SourceProfile[] } | null> {
   const db = sql();
   const [p] = await db`select name, devpost, github, site, linkedin from people where id = ${personId} and not hidden`;
   if (!p) return null;
@@ -69,11 +69,15 @@ export async function discoverSources(personId: string, spend: SpendGuard, step:
     // Their own GitHub is a root, not a find; another GitHub account is only kept when it is linked from their own pages.
     if (l.platform === 'github' && p.github && l.handle === String(p.github).toLowerCase()) return;
     const k = keyOf(l.url);
-    if (!found.has(k)) found.set(k, { platform: l.platform, handle: l.handle, url: l.url, via, stored: false, ...(backlink ? { backlink } : {}) });
+    if (!found.has(k)) found.set(k, { platform: l.platform, handle: l.handle, url: l.url, via, stored: false, status: 'unread', ...(backlink ? { backlink } : {}) });
   };
   const timed = async <T>(tool: string, arg: string, f: () => Promise<T>, size: (v: T) => number, note?: (v: T) => string | undefined): Promise<T | null> => {
     const t0 = Date.now();
-    try { const v = await f(); step({ tool, arg, ms: Date.now() - t0, bytes: size(v), ok: true, note: note?.(v) }); return v; }
+    // Fast fail: a direct read gets 6 s (a slow host must not hold a lane); searches and Bright Data have their own timeouts.
+    try {
+      const v = tool === 'fetch_page' ? await Promise.race([f(), new Promise<never>((_, rej) => setTimeout(() => rej(new Error('slow host: gave up after 6 s')), 6000))]) : await f();
+      step({ tool, arg, ms: Date.now() - t0, bytes: size(v), ok: true, note: note?.(v) }); return v;
+    }
     catch (e) { step({ tool, arg, ms: Date.now() - t0, bytes: 0, ok: false, note: String((e as Error)?.message ?? e).slice(0, 80) }); return null; }
   };
 
@@ -115,7 +119,7 @@ export async function discoverSources(personId: string, spend: SpendGuard, step:
           if (!pg || !linksBack(pg.html + pg.markdown, handles)) continue;
           add({ platform: 'site', handle: null, url: pg.url }, pg.url);
           const s = found.get(keyOf(pg.url));
-          if (s && !behindSignIn(pg.markdown, 'site')) { await store(pg, pg.title || h.title); s.stored = true; s.note = `links back to ${handles.join(' / ')}`; }
+          if (s && !behindSignIn(pg.markdown, 'site')) { await storeProfilePage(pg, pg.title || h.title); s.stored = true; s.status = 'read'; s.note = `links back to ${handles.join(' / ')}`; }
           for (const x of linksIn(pg.markdown)) { const c = classifyLink(x); if (c && c.platform !== 'site') add(c, pg.url); }
         } else if (l.platform !== 'github') add(l, h.url, true); // a social hit: needs a link back once read
       }
@@ -130,21 +134,37 @@ export async function discoverSources(personId: string, spend: SpendGuard, step:
     if (s.stored || reads >= (o.maxReads ?? 8)) continue;
     const [had] = await db`select markdown from sources where url = ${s.url} and fetched_at > now() - interval '14 days' and length(coalesce(markdown, '')) > 300`;
     if (had) {
-      s.stored = true; s.note = 'stored copy';
+      s.stored = true; s.status = 'recalled'; s.note = 'stored copy';
       step({ tool: 'read_stored', arg: s.url, ms: 0, bytes: (had.markdown as string).length, ok: true, note: 'stored copy' });
       if (s.platform === 'site') ownSiteLinks(had.markdown as string, s.url);
       continue;
     }
-    const render = RENDER.has(s.platform);
-    if (render && !spend.canScrape()) { s.note = 'scrape budget for this session used'; continue; }
+    // LinkedIn, Instagram and TikTok profiles: Bright Data's per-site scraper when configured (public data only).
+    if (brightConfigured() && brightPlatformOf(s.url) && !s.backlink) {
+      const b = o.bright ?? new BrightBudget();
+      if (!b.can()) { s.status = 'blocked'; s.note = 'Bright Data budget for this session used'; continue; }
+      reads++;
+      // Tied now (the page that links it is the source), so the read below may attach its summary and posts to them.
+      await db`insert into person_links (person_id, platform, handle, url, source) values (${personId}, ${s.platform}, ${s.handle}, ${s.url}, ${s.via}) on conflict do nothing`.catch(() => null);
+      const t0 = Date.now();
+      const so = await readSocialProfile(s.url, { budget: b, process: 'worker' });
+      const r = so.result;
+      const okRead = so.status === 'ok' && r?.status === 'ok';
+      step({ tool: 'fetch_page', arg: s.url, ms: Date.now() - t0, bytes: okRead && r?.status === 'ok' ? r.page.markdown.length : 0, ok: okRead, note: okRead ? `Bright Data${so.status === 'ok' ? `, ${so.posts} posts` : ''}` : `blocked: ${so.status === 'ok' ? 'no data' : so.reason}` });
+      if (!okRead) { s.status = 'blocked'; s.note = so.status === 'ok' ? 'no data' : so.reason; continue; }
+      s.stored = true; s.status = 'read'; s.note = 'Bright Data';
+      continue;
+    }
+    const render = RENDER.has(s.platform) || s.platform === 'tiktok';
+    if (render && !spend.canScrape()) { s.status = 'blocked'; s.note = 'scrape budget for this session used'; continue; }
     if (render) spend.scrape();
     reads++;
     const pg = await timed('fetch_page', s.url, () => noStore.fetchPage(s.url, render ? { render: true } : { direct: true }), (x) => x.markdown.length);
-    if (!pg) { s.note = 'could not read'; continue; }
-    if (behindSignIn(pg.markdown, s.platform)) { s.note = 'behind a sign-in wall: nothing stored'; continue; }
-    if (s.backlink && !linksBack(pg.html + pg.markdown, handles)) { s.note = 'no link back to their profile: not attached'; continue; }
-    await store({ ...pg, url: s.url }, pg.title || `${p.name} on ${s.platform}`);
-    s.stored = true;
+    if (!pg) { s.status = 'blocked'; s.note = 'could not read'; continue; }
+    if (behindSignIn(pg.markdown, s.platform)) { s.status = 'blocked'; s.note = 'behind a sign-in wall: nothing stored'; continue; }
+    if (s.backlink && !linksBack(pg.html + pg.markdown, handles)) { s.status = 'not attached'; s.note = 'no link back to their profile: not attached'; continue; }
+    await storeProfilePage({ ...pg, url: s.url }, pg.title || `${p.name} on ${s.platform}`);
+    s.stored = true; s.status = 'read';
     if (s.platform === 'site') ownSiteLinks(pg.markdown, s.url);
   }
 

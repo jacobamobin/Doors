@@ -50,3 +50,8 @@ export * from './toolagent';
 export * from './accounts';
 export * from './person';
 export * from './mentions';
+export * from './brightdata';
+export * from './personsources';
+export * from './profilestore';
+export * from './meter';
+export * from './socialstore';

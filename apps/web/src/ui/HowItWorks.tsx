@@ -133,10 +133,14 @@ export function HowItWorks() {
 
 /* ---------- 1. Private by design ---------- */
 
-const MAP = canada(430, 360, 6);
-const NODE = MAP.at(-84, 51.5);
-// pages arrive from around the map
-const PAGES: [number, number][] = [[-60, 40], [10, 250], [120, -40], [330, -30], [-40, 150]];
+// the map on its own centred stage: desktop puts the fact card to its right, phones put it below
+const WIDE = { w: 780, h: 470, map: { x: 16, y: 10, w: 450, h: 392 }, card: { x: 548, y: 0 } };
+const TALL = { w: 450, h: 640, map: { x: 24, y: 8, w: 402, h: 372 }, card: { x: 125, y: 466 } };
+const MAPS = { wide: canada(WIDE.map.w, WIDE.map.h, 4), tall: canada(TALL.map.w, TALL.map.h, 4) };
+/** Toronto: where the GPUs' work lands in this picture */
+const NODE_AT: [number, number] = [-79.4, 43.7];
+/** pages arrive from across the country */
+const FROM: [number, number][] = [[-123.1, 49.3], [-114.1, 51.0], [-97.1, 49.9], [-73.6, 45.5], [-63.6, 44.6], [-68.5, 63.7], [-114.4, 62.5]];
 
 /** a phone in portrait: the fact card goes under the map instead of beside it */
 function useNarrow() {
@@ -153,39 +157,44 @@ function useNarrow() {
 
 function PrivateFig() {
   const narrow = useNarrow();
-  const [nx, ny] = NODE;
-  // the node in the svg's own frame (the map is drawn 10 units in)
-  const ax = nx + 10, ay = ny + 10;
-  const card = narrow ? { x: 125, y: 412 } : { x: 430, y: 205 };
+  const L = narrow ? TALL : WIDE;
+  const M = narrow ? MAPS.tall : MAPS.wide;
+  const [mx, my] = M.at(...NODE_AT);
+  const nx = L.map.x + mx, ny = L.map.y + my;
+  const card = narrow ? L.card : { x: L.card.x, y: Math.max(20, Math.min(L.h - 142, ny - 120)) };
   const link = narrow
-    ? `M${ax} ${ay + 58} C ${ax} ${ay + 110}, ${card.x + 100} ${card.y - 50}, ${card.x + 100} ${card.y}`
-    : `M${ax + 24} ${ay + 6} C ${ax + 120} ${ay + 20}, ${card.x - 50} ${card.y + 45}, ${card.x} ${card.y + 45}`;
+    ? `M${nx} ${ny + 46} C ${nx} ${ny + 90}, ${card.x + 100} ${card.y - 50}, ${card.x + 100} ${card.y}`
+    : `M${nx + 22} ${ny} C ${nx + 90} ${ny}, ${card.x - 60} ${card.y + 61}, ${card.x} ${card.y + 61}`;
   return (
-    <svg className="hw-svg hw-priv" viewBox={narrow ? '0 0 450 550' : '0 0 640 380'} role="img" aria-label="Public pages flow into an open model on Canadian GPUs; each fact carries its source">
+    <svg className="hw-svg hw-priv" viewBox={`0 0 ${L.w} ${L.h}`} role="img" aria-label="Public pages flow into an open model on Canadian GPUs; each fact carries its source">
       <defs>
         <radialGradient id="hw-glow">
           <stop offset="0" stopColor="var(--accent)" stopOpacity="0.45" />
           <stop offset="1" stopColor="var(--accent)" stopOpacity="0" />
         </radialGradient>
       </defs>
-      <g transform="translate(10 10)">
-        <path className="hw-ca" d={MAP.d} />
-        {PAGES.map(([x, y], i) => (
-          <g key={i} className="hw-page" style={{ ['--dx' as string]: `${x - nx}px`, ['--dy' as string]: `${y - ny}px`, ['--d' as string]: `${i * 0.62}s` }} transform={`translate(${nx} ${ny})`}>
+      <path className="hw-ca" pathLength={1} d={M.d} transform={`translate(${L.map.x} ${L.map.y})`} />
+      {FROM.map(([lng, lat], i) => {
+        const [px, py] = M.at(lng, lat);
+        const x = L.map.x + px, y = L.map.y + py;
+        return (
+          <g key={i} className="hw-page" style={{ ['--dx' as string]: `${x - nx}px`, ['--dy' as string]: `${y - ny}px`, ['--d' as string]: `${i * 0.55}s` }} transform={`translate(${nx} ${ny})`}>
             <g className="hw-page-in">
-              <rect x="-13" y="-16" width="26" height="32" rx="4" />
-              <path d="M-7 -8h14M-7 -2h14M-7 4h9" />
+              <rect x="-10" y="-12.5" width="20" height="25" rx="3.5" />
+              <path d="M-5.5 -6h11M-5.5 -1h11M-5.5 4h7" />
             </g>
           </g>
-        ))}
-        <circle cx={nx} cy={ny} r="58" fill="url(#hw-glow)" className="hw-glow" />
-        <circle cx={nx} cy={ny} r="22" className="hw-node" />
-        {/* lock */}
-        <g transform={`translate(${nx} ${ny})`} className="hw-lock">
-          <path d="M-5.5 -2v-3.5a5.5 5.5 0 0 1 11 0V-2" />
-          <rect x="-8" y="-2" width="16" height="11" rx="2.5" />
-        </g>
-        <text x={nx} y={ny + 46} textAnchor="middle" className="hw-cap">Open model · Canadian GPUs</text>
+        );
+      })}
+      <circle cx={nx} cy={ny} r="46" fill="url(#hw-glow)" className="hw-glow" />
+      <circle cx={nx} cy={ny} r="18" className="hw-node" />
+      <g transform={`translate(${nx} ${ny})`} className="hw-lock">
+        <path d="M-4.5 -1.5v-3a4.5 4.5 0 0 1 9 0v3" />
+        <rect x="-6.5" y="-1.5" width="13" height="9" rx="2" />
+      </g>
+      <g className="hw-pill" transform={`translate(${nx} ${ny + 34})`}>
+        <rect x="-86" y="-1" width="172" height="26" rx="13" />
+        <text y="16.5" textAnchor="middle" className="hw-cap">Open model · Canadian GPUs</text>
       </g>
       <path className="hw-link" d={link} />
       {/* a fact, with its source */}
@@ -193,8 +202,8 @@ function PrivateFig() {
         <rect width="200" height="122" rx="16" className="hw-card" />
         <circle cx="30" cy="32" r="12" className="hw-av" />
         <rect x="52" y="24" width="112" height="8" rx="4" className="hw-sk" />
-        <rect x="52" y="38" width="76" height="6" rx="3" className="hw-sk lt" />
-        <rect x="18" y="60" width="160" height="6" rx="3" className="hw-sk lt" />
+        <rect x="52" y="38" width="76" height="6" rx="3" className="hw-sk hw-sk-lt" />
+        <rect x="18" y="60" width="160" height="6" rx="3" className="hw-sk hw-sk-lt" />
         <g transform="translate(18 82)">
           <rect width="84" height="26" rx="13" className="hw-chip" />
           <path d="M14 13h6m-3-3 3 3-3 3" className="hw-chip-ic" />
@@ -227,7 +236,7 @@ function GpuFig() {
               <span className="tnum">64 slots</span>
             </div>
             <ol className="hw-cells">
-              {CELL_DELAY.map((d, i) => <li key={i} style={{ ['--d' as string]: `${(d * 3.2 + g * 0.4).toFixed(2)}s`, ['--w' as string]: `${(i % 8) * 0.035 + Math.floor(i / 8) * 0.03}s` }} />)}
+              {CELL_DELAY.map((d, i) => <li key={i} style={{ ['--d' as string]: `${(d * 3.2 + g * 0.4).toFixed(2)}s`, ['--w' as string]: `${(0.5 + Math.floor(i / 8) * 0.22 + (i % 8) * 0.04 + g * 0.35).toFixed(2)}s` }} />)}
             </ol>
           </div>
         ))}
@@ -264,10 +273,10 @@ function SwarmFig() {
       <figure className="hw-panel">
         <svg className="hw-svg" viewBox="0 0 320 260" role="img" aria-label="One agent with four tools: search the web, fetch a page, read stored, save a finding">
           {TOOLS.map((tl, i) => (
-            <path key={`s${i}`} className="hw-spoke" style={{ ['--d' as string]: `${i * 0.7}s` }} d={`M160 130 L${tl.x} ${tl.y}`} />
+            <path key={`s${i}`} className="hw-spoke" style={{ ['--d' as string]: `${i * 0.7}s`, ['--i' as string]: i }} d={`M160 130 L${tl.x} ${tl.y}`} />
           ))}
           {TOOLS.map((tl, i) => (
-            <g key={tl.t} className="hw-tool" style={{ ['--d' as string]: `${i * 0.7}s` }} transform={`translate(${tl.x} ${tl.y})`}>
+            <g key={tl.t} className="hw-tool" style={{ ['--d' as string]: `${i * 0.7}s`, ['--i' as string]: i }} transform={`translate(${tl.x} ${tl.y})`}>
               <rect x="-68" y={tl.s ? -24 : -18} width="136" height={tl.s ? 48 : 36} rx="12" />
               <g transform={`translate(-50 ${tl.s ? -7 : 0})`} className="hw-tool-ic"><ToolIcon i={i} /></g>
               <text x="-38" y={tl.s ? -3 : 4.5} className="hw-tool-t">{tl.t}</text>
@@ -289,7 +298,7 @@ function SwarmFig() {
           {Array.from({ length: 12 }, (_, i) => {
             const cx = 26 + (i % 3) * 18, cy = 64 + Math.floor(i / 3) * 40;
             return (
-              <g key={i}>
+              <g key={i} className="hw-agent" style={{ ['--i' as string]: i }}>
                 <path className="hw-feed" style={{ ['--d' as string]: `${(i * 0.29) % 2.4}s` }} d={`M${cx + 6} ${cy} C 92 ${cy}, 100 130, 124 130`} />
                 <circle cx={cx} cy={cy} r="6" className="hw-ag" style={{ ['--d' as string]: `${(i * 0.29) % 2.4}s` }} />
               </g>
@@ -373,6 +382,7 @@ function SpeedFig({ active, sessionId }: { active: boolean; sessionId: string | 
     ['tokens / s', live?.tps],
   ];
   const shown = cells.filter(([, v]) => v != null && (v as number) >= 0);
+  const allTime = useAllTimeCalls(active);
   return (
     <div className="hw-speed">
       <div className="hw-chart" role="img" aria-label="Measured: 16 agents 12,151 tokens per second, 32 agents 19,403, 64 agents 29,142">
@@ -385,6 +395,7 @@ function SpeedFig({ active, sessionId }: { active: boolean; sessionId: string | 
         ))}
       </div>
       <p className="hw-note">Measured on this setup · tokens per second</p>
+      {allTime != null && <p className="hw-all"><b className="tnum">{fmt(allTime)}</b> model calls made by Doors agents so far</p>}
       {shown.length > 0 && (
         <div className="hw-live" aria-live="polite">
           <span className="hw-live-tag"><i />live</span>
@@ -393,4 +404,16 @@ function SpeedFig({ active, sessionId }: { active: boolean; sessionId: string | 
       )}
     </div>
   );
+}
+
+/** core's all-time count of model calls (GET /api/stats/world modelCalls), read once the slide opens; null when it is not sent. */
+function useAllTimeCalls(active: boolean): number | null {
+  const [v, setV] = useState<number | null>(null);
+  useEffect(() => {
+    if (!active || v != null) return;
+    let stop = false;
+    fetch('/api/stats/world').then((r) => (r.ok ? r.json() : null)).then((j) => { if (!stop && j && typeof j.modelCalls === 'number' && Number.isFinite(j.modelCalls)) setV(j.modelCalls); }).catch(() => {});
+    return () => { stop = true; };
+  }, [active, v]);
+  return v;
 }

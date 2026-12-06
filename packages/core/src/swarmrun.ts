@@ -5,30 +5,60 @@ import { Frontier, taskKey, type Task } from './frontier';
 import { SpendGuard, LIVE_CAPS } from './toolagent';
 import type { Page } from './fetch';
 import { SOURCE_CAPS } from './personsources';
+import { BrightBudget } from './brightdata';
+import { brightRequestsAllTime } from './socialstore';
+import { RunMeter, type MeterSnapshot } from './meter';
 import { flushAgentWrites, pageTasks, personTasks, sourcesTask, runTask, answerOverPages, type SwarmFinding } from './agents';
 import type { StoredPage } from './agentroles';
 
 /** Seconds a live run keeps going and how many lanes it may use (docs/swarm.md). */
 export const SWARM_SECONDS = Number(process.env.SWARM_SECONDS ?? 120);
 export const SWARM_WIDTH = Number(process.env.SWARM_WIDTH ?? 128);
-const MAX_HOP = 3;
+/** How far out a run may go (rings of people), and how many people one neighbourhood read covers. */
+const MAX_HOP = Number(process.env.SWARM_MAX_HOP ?? 6);
+const RING_CHUNK = 60;
+/** Lanes per GPU slot: a lane spends part of each task in tools (DB reads, fetches), so a few more lanes than GPU slots keep every slot busy.
+ * GPU calls in flight stay under the limiter's width and ceiling whatever this is (extra lanes queue for a slot). */
+const LANE_FACTOR = Math.max(1, Number(process.env.SWARM_LANE_FACTOR ?? 1.5));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Keys from `tasks` that an agent already finished in any earlier run. */
-async function doneKeys(tasks: Task[]): Promise<Set<string>> {
+/** Live runs redo work finished more than this long ago (a judge runs the same name again: the run must still work). Batch: never. */
+const REDO_MINUTES = Number(process.env.SWARM_REDO_MINUTES ?? 60);
+/** Keys from `tasks` that an agent already finished in an earlier run (for a live run: within the last REDO_MINUTES). */
+async function doneKeys(tasks: Task[], live = false): Promise<Set<string>> {
   if (!tasks.length) return new Set();
   const keys = [...new Set(tasks.map((t) => `agent_${t.role}:${t.target}`))];
   // Personal sources are read again after 14 days (profiles change); everything else once.
   const rows = await sql()`select dedupe_key from jobs where status = 'done' and dedupe_key = any(${keys}::text[])
-    and (dedupe_key not like 'agent\\_sources:%' or finished_at > now() - interval '14 days')`;
+    and (dedupe_key not like 'agent\\_sources:%' or finished_at > now() - interval '14 days')
+    and (${!live} or finished_at > now() - make_interval(mins => ${REDO_MINUTES}))`;
   return new Set(rows.map((r) => (r.dedupe_key as string).replace(/^agent_([a-z]+):/, '$1|')));
 }
-async function pushAll(f: Frontier, tasks: Task[]): Promise<number> {
+/** Page tasks whose page has a stored copy (a live lane never waits on a host's 1 request/s pacing: unstored pages are the batch's). */
+async function storedOnly(tasks: Task[]): Promise<Task[]> {
+  const urls = [...new Set(tasks.filter((t) => t.url && !t.personId).map((t) => t.url!))];
+  if (!urls.length) return tasks;
+  const rows = await sql()`select url from sources where url = any(${urls}::text[]) and length(coalesce(markdown, '')) > 200`;
+  const ok = new Set(rows.map((r) => r.url as string));
+  return tasks.filter((t) => !t.url || t.personId || ok.has(t.url));
+}
+async function pushAll(f: Frontier, tasks: Task[], live = false): Promise<number> {
+  if (live) tasks = await storedOnly(tasks.filter((t) => !f.has(t)));
   const fresh = tasks.filter((t) => !f.has(t));
-  f.markDone(await doneKeys(fresh));
+  f.markDone(await doneKeys(fresh, live));
   let n = 0;
   for (const t of fresh) if (f.push(t)) n++;
   return n;
+}
+
+/** The event's people (HackAI Toronto attendees and hosts; SWARM_EVENT_ID), most connected first, not yet seen. */
+const EVENT_ID = process.env.SWARM_EVENT_ID ?? '2ea644e0-23f8-49e1-876c-5641d199fbf1';
+async function eventPeople(seen: Set<string>): Promise<string[]> {
+  const rows = await sql()`select e.src_id as id, count(*)::int n from edges e join events ev on ev.id = e.dst_id join people p on p.id = e.src_id
+    where e.dst_kind = 'event' and not e.hidden and not p.hidden and (ev.id = ${EVENT_ID} or ev.merged_into = ${EVENT_ID}
+      or (ev.merged_into is null and (ev.url ilike '%hackai-to%.devpost.com%' or ev.url = 'https://luma.com/hackaistan')))
+    group by 1 order by 2 desc limit 400`.catch(() => []);
+  return rows.map((r) => r.id as string).filter((id) => !seen.has(id));
 }
 
 /** People and pages around a set of people: their own pages, their teammates (with tie counts), and their events. */
@@ -59,7 +89,9 @@ async function around(personIds: string[], hop: number, seen: Set<string>): Prom
   return { tasks, people };
 }
 
-export interface RunStats { tasks: number; failed: number; tokens: number; ties: number; roles: number; toolCalls?: number; pages?: number; searches?: number; scrapes?: number; endedBy: string }
+export interface RunStats { tasks: number; failed: number; tokens: number; ties: number; roles: number; toolCalls?: number; pages?: number; searches?: number; scrapes?: number; endedBy: string;
+  /** The run's live counters at its end (model calls, tool calls by kind, steps, pages read, findings). */
+  counters?: MeterSnapshot }
 
 /**
  * Runs a swarm: `width` lanes pull from the frontier until the deadline or until it is empty at the widest hop.
@@ -67,6 +99,12 @@ export interface RunStats { tasks: number; failed: number; tokens: number; ties:
  */
 /** What a live run reports about its width: real numbers from the limiter, never the nominal maximum. */
 export interface RunWidth { maxWidth: number; width: number; inUse: number; peak: number; limiterWidth: number; inflightAll: number; clampedFor: string | null; at: string;
+  /** Why the limiter last narrowed (e.g. 'p95 24.1 s over 20 s', 'HTTP 429', 'timed out'), with when. */
+  lastTrouble?: string | null;
+  /** Hub refusals and timeouts this process has seen, by kind (e.g. { '429': 2, '503': 1 }); the ceiling; calls another process holds. */
+  errors?: Record<string, number>; ceiling?: number; external?: number;
+  /** This run's counters so far (real, cumulative): model calls, tool calls by kind, steps, pages read, findings, calls/s over 10 s. */
+  counters?: MeterSnapshot;
   /** The model id exactly as the endpoint reports it in its responses; tokens of this run's finished agents. */
   model: string; gpuLabel: string; tokens: number }
 
@@ -75,46 +113,64 @@ export async function runSwarm(o: { runId: string; sessionId: string | null; per
   const spend = o.spend ?? new SpendGuard(LIVE_CAPS);
   // Personal sources: at most SOURCE_CREDITS Firecrawl credits per run (a child of the run's own guard).
   const sourcesSpend = new SpendGuard(SOURCE_CAPS, spend);
+  const bright = new BrightBudget();
+  const meter = new RunMeter();
   const claims = new Map<string, Promise<Page | null>>();
   const deadline = Date.now() + o.seconds * 1000;
   const seen = new Set<string>([o.personId]);
-  let ring = [o.personId];
+  // Rings: the person, then the people around them, then the people around those... Each ring is read in chunks of RING_CHUNK people
+  // (a big ring in one query stalls every lane), and the next chunk is loaded while lanes still have work (below LOW_WATER queued tasks).
+  let ring: string[] = [o.personId], nextRing: string[] = [];
   let hop = 0;
+  // A live run never runs dry while time is left: the session build keeps adding the person's links and ties (re-read every few seconds),
+  // and past the last ring it goes on to the event's people (HackAI Toronto attendees and hosts) and their rings.
+  let lastRefresh = 0, eventRing = false;
+  const more = () => ring.length > 0 || (nextRing.length > 0 && hop < MAX_HOP) || (live && Date.now() < deadline - 3000);
   // Lanes start on the person's own tasks at once; their neighbourhood (pages, teammates, events) is loaded behind them.
   const t0 = Date.now(), trace = (m: string) => { if (process.env.SWARM_TRACE) console.log(`[swarm +${Date.now() - t0}ms] ${m}`); };
-  await pushAll(f, [sourcesTask(o.personId, 0, 99), ...personTasks(o.personId, 0, 99)]);
+  const live = o.lane !== 'batch';
+  await pushAll(f, [sourcesTask(o.personId, 0, 99), ...personTasks(o.personId, 0, 99)], live);
   trace(`hop 0 queued: ${f.size}`);
   const stats: RunStats = { tasks: 0, failed: 0, tokens: 0, ties: 0, roles: 0, endedBy: 'deadline' };
   let down = false, busy = 0, widening: Promise<void> | null = null;
+  const lowWater = Math.max(16, o.width);
   const widen = () => widening ??= (async () => {
-    // The frontier ran dry: step one hop further out (people around the last ring).
-    while (!f.size && hop < MAX_HOP && Date.now() < deadline) {
-      const next = await around(ring, hop, seen);
-      for (const p of next.people) seen.add(p);
-      ring = next.people.length ? next.people : ring;
-      hop++;
-      await pushAll(f, next.tasks);
-      if (!next.people.length && !next.tasks.length) { hop = MAX_HOP; break; }
-    }
-  })().finally(() => { widening = null; });
-  // Hop 0's pages and hop 1's people are queued right away (not only when the frontier runs dry).
-  // Hop by hop until there is new work: a person whose world earlier runs already covered starts on the next ring out, not on nothing.
-  widening = (async () => {
-    hop = 0;
-    while (!f.size && hop < MAX_HOP && Date.now() < deadline) {
-      const next = await around(ring, hop, seen);
-      for (const p of next.people) seen.add(p);
-      ring = next.people.length ? next.people : ring;
-      hop++;
-      await pushAll(f, next.tasks);
-      trace(`ring ${hop - 1}: ${next.tasks.length} tasks, ${next.people.length} people, ${f.size} new`);
-      if (!next.people.length && !next.tasks.length) break;
+    while (f.size < lowWater && Date.now() < deadline) {
+      if (!ring.length) {
+        if (!nextRing.length || hop >= MAX_HOP) {
+          if (!live) break;
+          if (!eventRing) {
+            eventRing = true;
+            const evPeople = await eventPeople(seen);
+            trace(`rings done: ${evPeople.length} event people next`);
+            if (evPeople.length) { nextRing = evPeople; hop = 0; continue; }
+          }
+          // The person's own neighbourhood again (new links and ties from the session build), at most every 5 s.
+          if (Date.now() - lastRefresh < 5000) break;
+          lastRefresh = Date.now();
+          const again = await around([o.personId], 0, seen);
+          await pushAll(f, [sourcesTask(o.personId, 0, 99), ...personTasks(o.personId, 0, 99), ...again.tasks], true);
+          for (const p of again.people) { seen.add(p); nextRing.push(p); }
+          if (again.people.length) hop = 0;
+          trace(`refresh: ${again.tasks.length} tasks, ${again.people.length} new people, ${f.size} queued`);
+          break;
+        }
+        ring = nextRing; nextRing = []; hop++;
+      }
+      const chunk = ring.splice(0, RING_CHUNK);
+      const next = await around(chunk, hop, seen);
+      for (const p of next.people) { seen.add(p); nextRing.push(p); }
+      await pushAll(f, next.tasks, o.lane !== 'batch');
+      trace(`ring ${hop} chunk of ${chunk.length}: ${next.tasks.length} tasks, ${next.people.length} people, ${f.size} queued`);
     }
   })().catch(() => undefined).finally(() => { widening = null; });
+  // Started now, not when the frontier runs dry: a person whose world earlier runs already covered starts on the next ring out.
+  void widen();
   if (o.lane !== 'batch') gpu.live(1);
   let peak = 0;
-  const report = () => o.onWidth?.({ maxWidth: o.width, width: Math.min(o.width, o.lane === 'batch' ? gpu.width : gpu.runWidth(o.width)), inUse: busy, peak, limiterWidth: gpu.width,
-    inflightAll: gpu.inflight, clampedFor: gpu.clampedFor, at: new Date().toISOString(), model: gpuStats.model ?? gpuModel(), gpuLabel: gpuLabel(), tokens: stats.tokens });
+  const lanesNow = () => Math.min(o.width, Math.round(LANE_FACTOR * (o.lane === 'batch' ? gpu.width : gpu.runWidth(o.width))));
+  const report = () => o.onWidth?.({ maxWidth: o.width, width: lanesNow(), inUse: busy, peak, limiterWidth: gpu.width,
+    inflightAll: gpu.inflight, clampedFor: gpu.clampedFor, lastTrouble: gpu.lastTroubleReason, errors: { ...gpu.errors }, ceiling: gpu.ceiling, external: gpu.external, counters: meter.snapshot(), at: new Date().toISOString(), model: gpuStats.model ?? gpuModel(), gpuLabel: gpuLabel(), tokens: stats.tokens });
   const ticker = setInterval(report, 2000);
   report();
   try {
@@ -122,23 +178,25 @@ export async function runSwarm(o: { runId: string; sessionId: string | null; per
       const slot = i + 1;
       while (!down && Date.now() < deadline) {
         // Fair share and the fallback ladder: lanes above the current width wait.
-        if (slot > (o.lane === 'batch' ? gpu.width : gpu.runWidth(o.width))) { await sleep(250); continue; }
+        if (slot > lanesNow()) { await sleep(250); continue; }
         const t = f.pop();
+        // Keep a backlog: load the next chunk of the ring while lanes still have work.
+        if (f.size < lowWater && more() && !widening) void widen();
         if (!t) {
-          // Empty: step a hop further out; at the widest hop, wait only while other lanes may still hand on follow-ups.
-          if (hop < MAX_HOP) { await widen(); if (!f.size) await sleep(150); continue; }
+          if (more() || widening) { await (widening ?? widen()); if (!f.size) await sleep(150); continue; }
+          // Nothing left anywhere: wait only while other lanes may still hand on follow-ups.
           if (busy === 0) break;
           await sleep(150); continue;
         }
         busy++; if (busy > peak) peak = busy;
         if (busy === 1 || busy === 8 || busy === 32) trace(`${busy} lanes busy (${t.role} ${t.target.slice(0, 40)})`);
         try {
-          const r = await runTask(t, { runId: o.runId, sessionId: o.sessionId, slot, lane: o.lane, spend, sourcesSpend, claims, deadline });
+          const r = await runTask(t, { runId: o.runId, sessionId: o.sessionId, slot, lane: o.lane, spend, sourcesSpend, bright, claims, deadline, meter });
           stats.tasks++; stats.tokens += r.tokens;
           stats.ties += Number(r.found.ties ?? 0); stats.roles += Number(r.found.roles ?? 0);
           stats.toolCalls = (stats.toolCalls ?? 0) + Number(r.found.toolCalls ?? 0); stats.pages = (stats.pages ?? 0) + Number(r.found.pages ?? 0);
           const ups = r.followUps.filter((u) => u.hop <= MAX_HOP);
-          if (ups.length) await pushAll(f, ups);
+          if (ups.length) await pushAll(f, ups, o.lane !== 'batch');
         } catch (e) {
           stats.failed++;
           if (e instanceof GpuDown) { down = true; stats.endedBy = 'endpoint unreachable'; }
@@ -151,7 +209,8 @@ export async function runSwarm(o: { runId: string; sessionId: string | null; per
     await flushAgentWrites();
   }
   if (!down && Date.now() < deadline) stats.endedBy = 'frontier empty';
-  stats.searches = spend.searches; stats.scrapes = spend.scrapes;
+  stats.searches = spend.searches; stats.scrapes = spend.scrapes; stats.counters = meter.snapshot();
+  report();
   return { ...stats, peak };
 }
 
@@ -322,7 +381,13 @@ async function loadTotals(sessionId?: string) {
       count(distinct j.result->'data'->>'url') filter (where j.status = 'done' and j.kind <> 'agent_verifier')::int as pages,
       coalesce(sum(coalesce((j.result->'data'->>'promptTokens')::bigint, 0) + coalesce((j.result->'data'->>'completionTokens')::bigint, 0)), 0)::bigint as tokens,
       count(*) filter (where j.kind = 'agent_verifier' and j.status = 'done')::int as checked,
-      count(*) filter (where j.kind = 'agent_verifier' and j.result->'data'->'found'->>'supported' = '0')::int as rejected
+      count(*) filter (where j.kind = 'agent_verifier' and j.result->'data'->'found'->>'supported' = '0')::int as rejected,
+      -- Model calls: counted on each row since they were recorded; an older row with tokens counts as one call (a lower bound).
+      coalesce(sum(coalesce((j.result->'data'->>'modelCalls')::bigint,
+        case when coalesce((j.result->'data'->>'promptTokens')::bigint, 0) > 0 then 1 else 0 end)), 0)::bigint as model_calls,
+      -- Tool calls: each tool agent's own count, plus one verify per verifier run.
+      (coalesce(sum((j.result->'data'->'found'->>'toolCalls')::bigint) filter (where j.result->'data'->'found'->>'toolCalls' ~ '^[0-9]+$'), 0)
+        + count(*) filter (where j.kind = 'agent_verifier'))::bigint as tool_calls
     from jobs j where j.kind like 'agent\\_%' and (${sid}::uuid is null or j.id in (select job_id from session_jobs where session_id = ${sid}::uuid))`,
   db`select substr(j.kind, 7) as role, count(*)::int n from jobs j where j.kind like 'agent\\_%' and j.status = 'done' and (${sid}::uuid is null or j.id in (select job_id from session_jobs where session_id = ${sid}::uuid)) group by 1`,
   db`select f->>'kind' as kind, count(*) filter (where (f->>'written')::boolean)::int as written
@@ -332,6 +397,7 @@ async function loadTotals(sessionId?: string) {
   const w = (k: string) => (facts.find((x) => x.kind === k)?.written as number) ?? 0;
   return {
     agentRuns: r.runs as number, running: r.running as number, failed: r.failed as number, pagesRead: r.pages as number, tokensOnTelus: Number(r.tokens),
+    modelCalls: Number(r.model_calls), toolCalls: Number(r.tool_calls), steps: Number(r.model_calls) + Number(r.tool_calls),
     byRole: Object.fromEntries(byRole.map((x) => [x.role as string, x.n as number])) as Record<string, number>,
     tiesAdded: w('tie'), rolesAdded: w('role'), eventRolesAdded: w('event_person'), sponsorsAdded: w('sponsor'),
     verifierChecked: r.checked as number, verifierRejected: r.rejected as number,
@@ -345,7 +411,11 @@ export { taskKey };
 let WORLD: { at: number; p: Promise<WorldCounts> } | null = null;
 /** ties: person-to-person ties (teammate edges: built together, same team, co-founders, colleagues...); edges: every evidence-backed link of any kind
  * (attended, hosted, role at, works at, teammate), each with its source page. Hidden ones are not counted. */
-export interface WorldCounts { people: number; projects: number; events: number; ties: number; edges: number; sourcePages: number; agentRuns: number; tokensOnTelus: number; at: string }
+export interface WorldCounts { people: number; projects: number; events: number; ties: number; edges: number; sourcePages: number; agentRuns: number; tokensOnTelus: number;
+  /** All time: GPU chat completions (older rows without a count give one per row with tokens: a lower bound), tool calls, and their sum. */
+  modelCalls: number; toolCalls: number; steps: number;
+  /** Bright Data requests made in all, from the ledger (null until migration 0022 is applied). */
+  brightDataRequests: number | null; at: string }
 /** Real global counts for the landing page, cached 60 s per process. People are the ones an API would show (not hidden, confidence >= 0.6). */
 export function worldCounts(): Promise<WorldCounts> {
   if (WORLD && Date.now() - WORLD.at < 60_000) return WORLD.p;
@@ -357,9 +427,9 @@ export function worldCounts(): Promise<WorldCounts> {
       (select count(*)::int from edges where kind = 'teammate' and not hidden) as ties,
       (select count(*)::int from edges where not hidden) as edges,
       (select count(*)::int from sources) as pages`;
-    const a = await agentTotals();
+    const [a, bd] = await Promise.all([agentTotals(), brightRequestsAllTime()]);
     return { people: r.people as number, projects: r.projects as number, events: r.events as number, ties: r.ties as number, edges: r.edges as number, sourcePages: r.pages as number,
-      agentRuns: a.agentRuns, tokensOnTelus: a.tokensOnTelus, at: new Date().toISOString() };
+      agentRuns: a.agentRuns, tokensOnTelus: a.tokensOnTelus, modelCalls: a.modelCalls, toolCalls: a.toolCalls, steps: a.steps, brightDataRequests: bd, at: new Date().toISOString() };
   })();
   WORLD = { at: Date.now(), p };
   p.catch(() => { WORLD = null; });
