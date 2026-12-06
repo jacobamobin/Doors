@@ -5,6 +5,7 @@ import { sql } from './sql';
 import { sessionReadiness } from './sessions';
 import { gpuLabel, gpuConfigured } from './gpu';
 import { SWARM_SECONDS, SWARM_WIDTH } from './swarmrun';
+import { emptyMeter, type MeterSnapshot } from './meter';
 
 export type SwarmStatus = 'queued' | 'running' | 'done' | 'failed' | 'cached';
 export interface SwarmAgent {
@@ -65,7 +66,20 @@ export interface Swarm {
     /** true before the worker has claimed the run (the first ~0.5-1 s after pick): maxWidth/seconds are the configured run size, width/inUse are null. */
     planned?: boolean;
     /** Why the GPU limiter last narrowed (reason, time, old -> new width), from the worker; null when it never did. */
-    lastTrouble?: string | null } | null;
+    lastTrouble?: string | null;
+    /** Hub refusals/timeouts seen by the worker (cumulative per process), the GPU ceiling, and calls the collector holds. */
+    gpuErrors?: Record<string, number> | null; ceiling?: number | null; externalInflight?: number | null;
+    /** This run's real, cumulative counters (zeros before the first agent call): GPU chat completions; tool calls by kind (verify = verifier
+     * model calls on a saved finding); steps = modelCalls + all tool calls; distinct pages read; findings saved; of those, verified;
+     * callsPerSecond = steps per second over the trailing 10 s (0 once the run is over). */
+    modelCalls: number; toolCalls: RunCounters['toolCalls']; steps: number; pagesRead: number; findings: number; verified: number; callsPerSecond: number } | null;
+}
+type RunCounters = MeterSnapshot;
+/** The run's counters, flattened onto run (zeros when the worker has not reported any). */
+function countersOf(c: Partial<MeterSnapshot> | null | undefined, active: boolean): Pick<NonNullable<Swarm['run']>, 'modelCalls' | 'toolCalls' | 'steps' | 'pagesRead' | 'findings' | 'verified' | 'callsPerSecond'> {
+  const z = emptyMeter();
+  const t = { ...z.toolCalls, ...(c?.toolCalls ?? {}) };
+  return { modelCalls: c?.modelCalls ?? 0, toolCalls: t, steps: c?.steps ?? 0, pagesRead: c?.pagesRead ?? 0, findings: c?.findings ?? 0, verified: c?.verified ?? 0, callsPerSecond: active ? (c?.callsPerSecond ?? 0) : 0 };
 }
 
 const KIND: Record<string, string> = {
@@ -266,7 +280,7 @@ export function withSites(sw: Swarm): Swarm {
 export function plannedRun(): NonNullable<Swarm['run']> {
   return { planned: true, active: false, startedAt: null, finishedAt: null, seconds: SWARM_SECONDS, maxWidth: SWARM_WIDTH, width: null, inUse: null, peak: null, limiterWidth: null,
     clampedFor: null, replicas: gpuReplicas(), stats: null, slotsInUse: null, gpuCallsInFlight: null, endsAt: null, gpuBanks: gpuReplicas(), model: process.env.QWEN_MODEL ?? null,
-    gpuLabel: gpuLabel(), tokensThisRun: null };
+    gpuLabel: gpuLabel(), tokensThisRun: null, ...countersOf(null, false) };
 }
 
 /** Adds the picked person's stored pages as recalled rows (pure, for tests): only urls no job row in this session has read. */
@@ -308,7 +322,8 @@ export function runOf(r: { status: string; payload: Record<string, unknown> | nu
     slotsInUse: active ? num(w.inUse) : 0, gpuCallsInFlight: active ? num(w.inflightAll) : 0,
     endsAt: startedAt && seconds ? new Date(Date.parse(startedAt) + seconds * 1000).toISOString() : null, gpuBanks: banks, active, startedAt: r.created_at ? new Date(r.created_at).toISOString() : null, finishedAt: r.finished_at ? new Date(r.finished_at).toISOString() : null,
     seconds: num(p.seconds), maxWidth: num(p.maxWidth) ?? num(w.maxWidth), width: active ? num(w.width) : 0, inUse: active ? num(w.inUse) : 0, peak: num(w.peak) ?? num((r.result ?? {}).peak),
-    limiterWidth: num(w.limiterWidth), clampedFor: (w.clampedFor as string | null) ?? null, lastTrouble: (w.lastTrouble as string | null) ?? null, replicas: banks, stats: r.status === 'done' ? (r.result ?? null) : null };
+    limiterWidth: num(w.limiterWidth), clampedFor: (w.clampedFor as string | null) ?? null, lastTrouble: (w.lastTrouble as string | null) ?? null, gpuErrors: (w.errors as Record<string, number> | null) ?? null, ceiling: num(w.ceiling), externalInflight: num(w.external), replicas: banks, stats: r.status === 'done' ? (r.result ?? null) : null,
+    ...countersOf(((r.result as { data?: { counters?: MeterSnapshot } } | null)?.data?.counters) ?? (w.counters as MeterSnapshot | undefined), active) };
 }
 
 /** Builds the swarm from job rows (pure, for tests). */

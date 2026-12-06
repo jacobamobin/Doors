@@ -4,7 +4,7 @@
 // Stops at COLLECT_MAX_DB_GB (6) of database or a spend cap: COLLECT_EXA_USD 10, COLLECT_FIRECRAWL_CREDITS 20000 (key-wide balance), paced to last
 // until COLLECT_UNTIL (next 09:00 Toronto) at most COLLECT_MAX_PER_MIN (30) credits a minute. Run from rooms/: tsx --env-file=.env scripts/collect.mts
 import { randomUUID } from 'node:crypto';
-import { brightStats, BRIGHT_MAX, BATCH_WIDTH, CreditPacer, SpendGuard, agentTotals, gpu, gpuConfigured, gpuStats, runBatch, seedA, seedB, seedC, sql } from '../packages/core/src/index';
+import { publishInflight, brightStats, BRIGHT_MAX, BATCH_WIDTH, CreditPacer, SpendGuard, agentTotals, gpu, gpuConfigured, gpuStats, runBatch, seedA, seedB, seedC, sql } from '../packages/core/src/index';
 
 const realFetch = globalThis.fetch;
 let openrouter = 0;
@@ -79,6 +79,8 @@ setInterval(async () => {
     if (live !== liveSeen) { gpu.live(live ? 1 : -1); liveSeen = live; log(live ? 'live run: collector paused' : 'live run over: collector resumes'); }
   } catch { /* keep the last state */ }
 }, 500);
+// Our calls in flight, published every second: the worker counts them against the shared GPU ceiling.
+setInterval(() => { publishInflight('collector', gpu.inflight, db as never).catch(() => null); }, 1000);
 setInterval(() => { if (gpu.inflight) log(`gpu slots in use ${gpu.inflight}/${Math.min(BATCH_WIDTH, gpu.width)}${gpu.clampedFor ? ` (clamped: ${gpu.clampedFor})` : ''}`); }, 10_000);
 setInterval(status, 180_000);
 setInterval(async () => { stop ??= await check(); }, 30_000);

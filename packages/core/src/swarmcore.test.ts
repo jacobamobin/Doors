@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Frontier } from './frontier';
-import { GpuLimiter } from './gpu';
+import { GpuLimiter, retryAfterMs } from './gpu';
 import { quoteInPage, namedIn } from './agentroles';
 import { CreditPacer, alreadyParsed } from './toolagent';
 
@@ -43,6 +43,34 @@ describe('GPU limiter: fair share and fallback ladder', () => {
     t += 5_000; l.ok(1000); expect(l.width).toBe(16);
     t += 5_000; l.ok(1000); expect(l.width).toBe(16);
     t += 10_000; l.ok(1000); expect(l.width).toBe(24);
+  });
+  it('never probes above the ceiling', () => {
+    let t = 0;
+    const l = new GpuLimiter({ cap: 128, ceiling: 64, now: () => t });
+    expect(l.width).toBe(64);
+    for (let i = 0; i < 20; i++) { t += 20_000; l.ok(1000); }
+    expect(l.width).toBe(64);
+    l.live(1); expect(l.runWidth()).toBe(64);
+  });
+  it('a 429/503 pauses new calls with jitter (Retry-After when given) and recovers fast; a timeout recovers slowly', () => {
+    let t = 0;
+    const l = new GpuLimiter({ cap: 128, ceiling: 64, now: () => t, random: () => 0.5 });
+    l.trouble('HTTP 429', 2000);
+    expect(l.width).toBe(32);
+    expect(l.pausedUntil).toBe(2000); // 2 s x (0.5 + 0.5)
+    expect(l.tryAcquire('live')).toBeNull();
+    t = 2001; expect(l.tryAcquire('live')).not.toBeNull();
+    t += 3000; l.ok(500); expect(l.width).toBe(40);
+    t += 3000; l.ok(500); expect(l.width).toBe(48);
+    expect(l.errors['429']).toBe(1);
+    t += 3000; l.trouble('call timed out'); expect(l.width).toBe(24);
+    t += 3000; l.ok(500); expect(l.width).toBe(24);
+    t += 7000; l.ok(500); expect(l.width).toBe(32);
+  });
+  it('reads Retry-After in seconds or as a date', () => {
+    expect(retryAfterMs('3')).toBe(3000);
+    expect(retryAfterMs(new Date(10_000).toUTCString(), 4_000)).toBe(6000);
+    expect(retryAfterMs(null)).toBeNull();
   });
   it('treats a slow p95 as trouble', () => {
     let t = 10_000;

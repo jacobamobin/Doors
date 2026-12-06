@@ -13,20 +13,32 @@ export const RAN_ON = 'TELUS GPU';
 export class GpuDown extends Error { override name = 'GpuDown'; }
 export class GpuBusy extends Error { override name = 'GpuBusy'; }
 
-export interface LimiterOpts { cap: number; start?: number; floor?: number; recoverMs?: number; p95Ms?: number; now?: () => number }
+export interface LimiterOpts { cap: number; start?: number; floor?: number; recoverMs?: number; p95Ms?: number; now?: () => number;
+  /** Never probe above this many calls in flight (the hub's measured knee is ~64 in all). */
+  ceiling?: number;
+  /** Recovery step interval after a halving caused only by the hub refusing (409/429/503): fast, additive. */
+  quickRecoverMs?: number;
+  random?: () => number }
 
 export class GpuLimiter {
-  readonly cap: number; readonly floor: number;
+  readonly cap: number; readonly floor: number; readonly ceiling: number;
   width: number;
   inflight = 0;
   liveRuns = 0;
-  private recoverMs: number; private p95Ms: number; private now: () => number;
+  private recoverMs: number; private quickRecoverMs: number; private p95Ms: number; private now: () => number; private random: () => number;
+  /** No new call starts before this time (a refusal's back-off, with jitter; Retry-After when the hub sends one). */
+  pausedUntil = 0;
+  private quick = false;
+  private wake: ReturnType<typeof setTimeout> | null = null;
+  /** Refusals and timeouts seen, by kind (for the run's width row and the bench). */
+  errors: Record<string, number> = {};
   private lastTrouble = -Infinity; private lastChange = -Infinity;
   private lat: number[] = [];
   private waiting: { lane: Lane; go: () => void }[] = [];
   constructor(o: LimiterOpts) {
-    this.cap = Math.max(1, o.cap); this.floor = Math.min(this.cap, o.floor ?? 8); this.width = Math.min(this.cap, o.start ?? this.cap);
-    this.recoverMs = o.recoverMs ?? 10_000; this.p95Ms = o.p95Ms ?? 20_000; this.now = o.now ?? Date.now;
+    this.cap = Math.max(1, o.cap); this.ceiling = Math.max(1, Math.min(this.cap, o.ceiling ?? this.cap)); this.floor = Math.min(this.ceiling, o.floor ?? 8);
+    this.width = Math.min(this.ceiling, o.start ?? this.ceiling);
+    this.recoverMs = o.recoverMs ?? 10_000; this.quickRecoverMs = o.quickRecoverMs ?? 3000; this.p95Ms = o.p95Ms ?? 20_000; this.now = o.now ?? Date.now; this.random = o.random ?? Math.random;
   }
   /** Width one live run may use: everything for one user, an even split with a floor of 8 for several. Never above maxWidth. */
   runWidth(maxWidth = 128): number {
@@ -35,7 +47,8 @@ export class GpuLimiter {
   }
   /** Batch work takes a slot only when no live run is going and nobody live is waiting. */
   private canStart(lane: Lane) {
-    if (this.inflight >= Math.min(this.width, this.cap - this.external)) return false;
+    if (this.now() < this.pausedUntil) return false;
+    if (this.inflight >= Math.min(this.width, this.ceiling - this.external, this.cap - this.external)) return false;
     if (lane === 'batch') return this.liveRuns === 0 && !this.waiting.some((w) => w.lane !== 'batch');
     return true;
   }
@@ -66,20 +79,39 @@ export class GpuLimiter {
   }
   /** Why the width last halved or was clamped, and when (for the run's width row). */
   lastTroubleReason: string | null = null;
-  trouble(reason = 'busy') {
+  /**
+   * The hub refused or was slow. A refusal (409/429/503) also pauses new calls briefly: Retry-After when sent, else ~1 s, with 50-150% jitter
+   * so lanes do not return in lockstep. One burst halves the width once (at most every 3 s); after a refusal-only halving the width climbs
+   * back fast (8 slots every quickRecoverMs), after a timeout or slow p95 slowly (every recoverMs).
+   */
+  trouble(reason = 'busy', retryAfterMs?: number | null) {
     const t = this.now();
     this.lastTrouble = t;
-    // One burst of busy answers is one signal: halve at most once every 3 s.
+    const kind = /^HTTP (\d+)/.exec(reason)?.[1] ?? (/timed out/.test(reason) ? 'timeout' : /p95/.test(reason) ? 'p95' : 'other');
+    this.errors[kind] = (this.errors[kind] ?? 0) + 1;
+    const refusal = kind === '409' || kind === '429' || kind === '503';
+    if (refusal) {
+      const base = retryAfterMs != null && retryAfterMs > 0 ? Math.min(retryAfterMs, 30_000) : 1000;
+      const until = t + base * (0.5 + this.random());
+      if (until > this.pausedUntil) {
+        this.pausedUntil = until;
+        if (this.wake) clearTimeout(this.wake);
+        this.wake = setTimeout(() => { this.wake = null; this.pump(); }, Math.max(0, until - t) + 5);
+        (this.wake as { unref?: () => void }).unref?.();
+      }
+    }
     if (t - this.lastChange < 3000) return;
-    const next = Math.max(this.floor, Math.floor(this.width / 2));
-    if (next !== this.width) { this.width = next; this.lastChange = t; this.lastTroubleReason = `${reason} at ${new Date().toISOString().slice(11, 19)}Z: width ${next * 2} -> ${next}`; }
+    const before = this.width, next = Math.max(this.floor, Math.floor(this.width / 2));
+    this.quick = refusal;
+    if (next !== this.width) { this.width = next; this.lastChange = t; this.lastTroubleReason = `${reason} at ${new Date().toISOString().slice(11, 19)}Z: width ${before} -> ${next}`; }
   }
   ok(ms: number) {
     this.lat.push(ms); if (this.lat.length > 50) this.lat.shift();
     if (this.lat.length >= 10 && this.p95() > this.p95Ms) { const p = this.p95(); this.lat = []; this.trouble(`p95 ${(p / 1000).toFixed(1)} s over ${this.p95Ms / 1000} s`); return; }
     const t = this.now();
-    if (this.width < this.cap && t - this.lastTrouble >= this.recoverMs && t - this.lastChange >= this.recoverMs) {
-      this.width = Math.min(this.cap, this.width + 8); this.lastChange = t; this.pump();
+    const step = this.quick ? this.quickRecoverMs : this.recoverMs;
+    if (this.width < this.ceiling && t - this.lastTrouble >= step && t - this.lastChange >= step) {
+      this.width = Math.min(this.ceiling, this.width + 8); this.lastChange = t; this.pump();
     }
   }
   /** Hard drop (e.g. the endpoint said model_in_use: other people need the GPU). Recovers through the normal ladder. */
@@ -98,8 +130,30 @@ export class GpuLimiter {
 export const GPU_CAP = Number(process.env.GPU_CAP ?? 128);
 /** The overnight batch's polite share (it also yields fully to any live run). */
 export const BATCH_WIDTH = Number(process.env.BATCH_WIDTH ?? 48);
-/** Starts at 64 (clean in the bench) and climbs 8 slots per 10 s clean towards the cap. */
-export const gpu = new GpuLimiter({ cap: GPU_CAP, start: Number(process.env.GPU_START ?? 64) });
+/** Calls in flight we never probe above (GPU_CEILING; the hub's measured knee is ~64 in all). */
+export const GPU_CEILING = Number(process.env.GPU_CEILING ?? 64);
+/** Starts at the ceiling (64, clean in the bench); after trouble it climbs back 8 slots at a time, never above the ceiling. */
+export const gpu = new GpuLimiter({ cap: GPU_CAP, ceiling: GPU_CEILING, start: Number(process.env.GPU_START ?? GPU_CEILING) });
+/**
+ * Calls another process has in flight on the same hub (the collector publishes its count every second), so both together stay under the
+ * ceiling. Rows: jobs.dedupe_key 'gpu_inflight:<name>', status 'done', payload { inflight }, locked_at = when written (stale after 5 s).
+ */
+export async function publishInflight(name: string, n: number, db: (s: TemplateStringsArray, ...v: unknown[]) => Promise<unknown>) {
+  await db`insert into jobs (kind, dedupe_key, payload, status, locked_at, finished_at) values ('gpu_inflight', ${'gpu_inflight:' + name}, ${JSON.stringify({ inflight: n })}::jsonb, 'done', now(), now())
+    on conflict (dedupe_key) do update set payload = excluded.payload, locked_at = now()`;
+}
+export async function readExternalInflight(db: (s: TemplateStringsArray, ...v: unknown[]) => Promise<unknown>): Promise<number> {
+  const rows = (await db`select coalesce(sum((payload->>'inflight')::int), 0)::int n from jobs where kind = 'gpu_inflight' and locked_at > now() - interval '5 seconds'`) as { n: number }[];
+  return rows[0]?.n ?? 0;
+}
+/** Retry-After in ms from a response (seconds or an HTTP date), or null. Pure. */
+export function retryAfterMs(h: string | null | undefined, now = Date.now()): number | null {
+  if (!h) return null;
+  const n = Number(h);
+  if (Number.isFinite(n)) return Math.max(0, n * 1000);
+  const d = Date.parse(h);
+  return Number.isFinite(d) ? Math.max(0, d - now) : null;
+}
 
 export interface GpuResult<T> { value: T; promptTokens: number; completionTokens: number; model: string; ms: number }
 const model = () => process.env.QWEN_MODEL ?? 'qwen';
@@ -145,7 +199,7 @@ export async function gpuCall<T>(schema: z.ZodType<T>, instruction: string, text
     throw new GpuDown(`unreachable: ${String((e as Error)?.cause ?? e).slice(0, 120)}`);
   }
   const ms = Date.now() - t0;
-  if (res.status === 409 || res.status === 429 || res.status >= 500) { release(); lim.trouble(`HTTP ${res.status}`); gpuStats.busy++; throw new GpuBusy(`HTTP ${res.status}`); }
+  if (res.status === 409 || res.status === 429 || res.status >= 500) { release(); lim.trouble(`HTTP ${res.status}`, retryAfterMs(res.headers.get('retry-after'))); gpuStats.busy++; throw new GpuBusy(`HTTP ${res.status}`); }
   if (!res.ok) { release(); gpuStats.failed++; throw new Error(`HTTP ${res.status}`); }
   const j = (await res.json().catch(() => null)) as { model?: string; usage?: { prompt_tokens?: number; completion_tokens?: number }; choices?: { message?: { content?: string } }[] } | null;
   release();
