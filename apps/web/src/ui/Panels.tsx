@@ -6,6 +6,15 @@ import { isDemo } from '@/state/api';
 import { hostOf } from './Avatar';
 import { loadImage } from './images';
 import { cleanMsg, plural } from './format';
+import { laneLine } from './profiles';
+
+/** a page's line in words: a lane's raw tool line ("Lane 5: read_stored https://…") as a sentence, a bare url as its site */
+const pageLine = (raw: string, url: string) => {
+  const t = cleanMsg(raw).trim();
+  const lane = laneLine(t);
+  if (lane) return lane;
+  return !t || /^(https?:\/\/|www\.)\S+$/i.test(t) || /^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(t) ? `A page on ${hostOf(url)}` : t;
+};
 
 /** A number that counts towards its value on a spring instead of jumping. */
 export function Counter({ value }: { value: number }) {
@@ -228,12 +237,12 @@ export function SourcesPanel() {
       const k = keyOf(s);
       if (done.has(k)) continue;
       const list = groups.get(k)!;
-      if (list.length < 3) { for (const x of list) out.push({ ...x, title: cleanMsg(x.title), result: x.result && cleanMsg(x.result), count: 1 }); done.add(k); continue; }
+      if (list.length < 3) { for (const x of list) out.push({ ...x, title: pageLine(x.title, x.url), result: x.result && (laneLine(cleanMsg(x.result)) ? null : cleanMsg(x.result)), count: 1 }); done.add(k); continue; }
       done.add(k);
       const people = new Set<string>(), events = new Set<string>();
       for (const x of list) { x.people.forEach((p) => people.add(p)); x.events.forEach((e) => events.add(e)); }
       const ev = k.startsWith('e:') && graph ? graph.events[k.slice(2)]?.name : null;
-      out.push({ url: list[0].url, title: ev ?? `${hostOf(list[0].url)}/${k.split('/')[1] ?? ''}`, status: list.some((x) => x.status === 'running') ? 'running' : 'done', result: null, people, events, count: list.length });
+      out.push({ url: list[0].url, title: ev ?? `${k.split('/')[1] ? `${k.split('/')[1].replace(/[-_]+/g, ' ')} pages` : 'Pages'} on ${hostOf(list[0].url)}`, status: list.some((x) => x.status === 'running') ? 'running' : 'done', result: null, people, events, count: list.length });
     }
     return out;
   }, [evs, graph]);
