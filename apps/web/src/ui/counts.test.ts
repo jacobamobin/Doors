@@ -37,7 +37,8 @@ test('counts: one set of numbers, with agents as the run width', () => {
 test('words: a page and a tool call read as plain words, never a raw lane line or url', () => {
   assert.equal(pageWords('https://devpost.com/kaitlyn-chit'), "Kaitlyn Chit's Devpost");
   assert.equal(pageWords('https://x.com/lucashjin'), 'lucashjin on X');
-  assert.equal(pageWords('https://devpost.com/software/ferry-times'), 'Ferry Times on Devpost');
+  assert.equal(pageWords('https://devpost.com/software/gg-6zqrfd'), 'a project on Devpost');
+  assert.equal(pageWords('https://devpost.com/caleb-chin04'), 'a profile on Devpost');
   assert.equal(pageWords('https://stephenni.ca/about'), 'a page on stephenni.ca');
   assert.equal(rowTitle({ label: 'Lane 43: fetch_page https://devpost.com/kaitlyn-chit' }), "Kaitlyn Chit's Devpost");
   assert.equal(rowTitle({ title: 'Ada Lovelace', url: 'https://devpost.com/ada' }), 'Ada Lovelace');

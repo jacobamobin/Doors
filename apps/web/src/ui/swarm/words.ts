@@ -26,7 +26,7 @@ const possessive = (n: string) => (/s$/i.test(n) ? `${n}'` : `${n}'s`);
 const title = (slug: string) => decodeURIComponent(slug).split(/[-_]+/).filter(Boolean).map(cap).join(' ');
 
 /**
- * A page in a few words, from its address alone: "Kaitlyn Chit's Devpost", "lucashjin on X", "Ferry Times on
+ * A page in a few words, from its address alone: "Kaitlyn Chit's Devpost", "lucashjin on X", "a project on
  * Devpost", "octo/repo on GitHub", "an event on Luma", "a page on stephenni.ca".
  */
 export function pageWords(url: string | null | undefined): string | null {
@@ -46,7 +46,13 @@ export function pageWords(url: string | null | undefined): string | null {
   if (path.some((p) => /[:%]/.test(p))) return `a page on ${site}`;
   const person = (handle: string) => { const n = nameOf(handle.replace(/^@/, '')); return n ? `${possessive(n)} ${site}` : `${handle.replace(/^@/, '')} on ${site}`; };
   if (site === 'LinkedIn') return path[0] === 'in' && path[1] ? person(path[1]) : path[0] === 'company' && path[1] ? `${title(path[1])} on LinkedIn` : 'a page on LinkedIn';
-  if (site === 'Devpost') return path[0] === 'software' && path[1] ? `${title(path[1])} on Devpost` : path.length === 1 ? person(path[0]) : 'a page on Devpost';
+  // a Devpost slug is not a name ("gg-6zqrfd", "caleb-chin04"): a profile says whose it is only when the slug reads as a name
+  if (site === 'Devpost') {
+    if (path[0] === 'software') return 'a project on Devpost';
+    if (path.length !== 1) return 'a page on Devpost';
+    const n = /\d/.test(path[0]) ? null : nameOf(path[0]);
+    return n ? `${possessive(n)} Devpost` : 'a profile on Devpost';
+  }
   if (site === 'GitHub') return path.length === 1 ? person(path[0]) : `${path[0]}/${path[1]} on GitHub`;
   if (site === 'Luma') return path[0] === 'user' && path[1] ? person(path[1]) : 'an event on Luma';
   if (site === 'X' || site === 'Instagram' || site === 'TikTok') return path.length === 1 ? person(path[0]) : `a post on ${site}`;

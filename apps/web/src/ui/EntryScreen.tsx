@@ -16,13 +16,14 @@ const SITES = [
 /** A candidate's connected profiles as one chip per site, in a steady order: the networks first, then their own site. */
 const CHIP_ORDER = ['LinkedIn', 'Instagram', 'X', 'GitHub', 'Devpost', 'TikTok', 'YouTube', 'Luma'];
 export function profileChips(urls: readonly string[]): { site: string; host: string }[] {
+  // host is what the logo is looked up by: a personal site (github.io, a custom domain) gets the neutral globe, never a network's mark
   const out = new Map<string, { site: string; host: string }>();
   for (const u of urls) {
     let host = '';
     try { host = new URL(u).hostname.toLowerCase().replace(/^www\./, ''); } catch { continue; }
     // a site that is not a known network is their own: it keeps its address ("jacobmobin.com")
     const site = siteOfHost(host) ?? host;
-    if (!out.has(site)) out.set(site, { site, host });
+    if (!out.has(site)) out.set(site, { site, host: siteOfHost(host) ? host : 'web' });
   }
   const rank = (s: string) => { const i = CHIP_ORDER.indexOf(s); return i < 0 ? CHIP_ORDER.length : i; };
   return [...out.values()].sort((a, b) => rank(a.site) - rank(b.site));

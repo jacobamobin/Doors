@@ -287,6 +287,8 @@ function Sequence({ t0, out, onNext, onSkip }: { t0: number; out: boolean; onNex
   const siteRows = [...sites].sort((a, b) => order.current.indexOf(a.site) - order.current.indexOf(b.site));
   const pagesN = sites.reduce((n, s) => n + s.read, 0);
   const sitesN = sites.filter((s) => s.n > 0).length;
+  // the list's total is the stat above it: the rows shown plus "and N more" add up to the sites count
+  const moreSites = sitesN - siteRows.slice(0, SITE_ROWS).filter((s) => s.n > 0).length;
 
   // the newest pages, turned over at a pace that can be read
   const latest = useRef<Row[]>([]);
@@ -331,7 +333,7 @@ function Sequence({ t0, out, onNext, onSkip }: { t0: number; out: boolean; onNex
           <section className="lx-col" aria-label="Sites being read">
             <h2>Sources</h2>
             <ul>{siteRows.slice(0, SITE_ROWS).map((s) => <SiteRow key={s.site} s={s} />)}</ul>
-            {siteRows.length > SITE_ROWS && <p className="lx-more tnum">and {siteRows.length - SITE_ROWS} more {siteRows.length - SITE_ROWS === 1 ? 'site' : 'sites'}</p>}
+            {moreSites > 0 && <p className="lx-more tnum">and {moreSites} more {moreSites === 1 ? 'site' : 'sites'}</p>}
             {siteRows.length === 0 && <p className="lx-quiet">Looking for your profiles</p>}
           </section>
           <section className="lx-col" aria-label="Pages read most recently">
