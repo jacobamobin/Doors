@@ -57,13 +57,20 @@ const SMALL_EVENT = 60;
 
 const iso = (d: unknown) => new Date(d as string).toISOString();
 
-async function ownerOf(sessionId: string): Promise<{ personId: string | null; test: boolean } | null> {
+/**
+ * StreetPass belongs to the visitor, never to the public person they picked (many visitors can pick the same profile):
+ * 'a:<account id>' when the session is signed in to an account, else 's:<session id>'. The person is who that visitor appears as.
+ */
+export interface Owner { personId: string | null; test: boolean; visitor: string }
+export async function ownerOf(sessionId: string): Promise<Owner | null> {
   const s = await getSession(sessionId);
-  return s ? { personId: (s.person_id as string | null) ?? null, test: !!s.test } : null;
+  if (!s) return null;
+  const [a] = await sql()`select account_id from account_sessions where session_id = ${sessionId} order by created_at desc limit 1`.catch(() => []);
+  return { personId: (s.person_id as string | null) ?? null, test: !!s.test, visitor: a?.account_id ? `a:${a.account_id}` : `s:${sessionId}` };
 }
 
-export async function streetPassEnabled(personId: string): Promise<boolean> {
-  const [r] = await sql()`select enabled from streetpass_optin where person_id = ${personId}`;
+export async function streetPassEnabled(visitor: string): Promise<boolean> {
+  const [r] = await sql()`select enabled from streetpass_optin where visitor = ${visitor}`;
   return !!r?.enabled;
 }
 
@@ -77,33 +84,37 @@ export async function setStreetPass(sessionId: string, enabled: boolean): Promis
     const [s] = await db`select lat, lng from sessions where id = ${sessionId}`;
     if (s?.lat == null || s?.lng == null) return { error: 'Turn location on first' };
   }
-  await db`insert into streetpass_optin (person_id, session_id, enabled, since, demo) values (${o.personId}, ${sessionId}, ${enabled}, now(), false)
-    on conflict (person_id) do update set enabled = excluded.enabled, session_id = excluded.session_id,
+  await db`insert into streetpass_optin (visitor, person_id, session_id, enabled, since, demo) values (${o.visitor}, ${o.personId}, ${sessionId}, ${enabled}, now(), false)
+    on conflict (visitor) do update set enabled = excluded.enabled, session_id = excluded.session_id, person_id = excluded.person_id,
       since = case when streetpass_optin.enabled = excluded.enabled then streetpass_optin.since else now() end, demo = false`;
-  if (!enabled) await db`delete from streetpass_pings where person_id = ${o.personId}`;
+  if (!enabled) await db`delete from streetpass_pings where visitor = ${o.visitor}`;
   forgetGraphs();
   return { ok: true, enabled };
 }
 
-/** "Forget my passes": deletes every encounter and ping of the session's person (and turns recording off). */
+/** "Forget my passes": deletes every real encounter and ping of this visitor (and turns recording off). Sample passes are shared and stay. */
 export async function forgetStreetPass(sessionId: string, deps: { owner?: typeof ownerOf; db?: ReturnType<typeof sql> } = {}): Promise<{ ok: true; deleted: number } | { error: string }> {
   const o = await (deps.owner ?? ownerOf)(sessionId);
   if (!o) return { error: 'unknown session' };
-  if (!o.personId) return { ok: true, deleted: 0 };
   const db = deps.db ?? sql();
-  const gone = await db`delete from streetpass_encounters where a_person = ${o.personId} or b_person = ${o.personId} returning id`;
-  await db`delete from streetpass_pings where person_id = ${o.personId}`;
-  await db`update streetpass_optin set enabled = false, since = now() where person_id = ${o.personId}`;
+  const gone = await db`delete from streetpass_encounters where a_visitor = ${o.visitor} or b_visitor = ${o.visitor} returning id`;
+  await db`delete from streetpass_pings where visitor = ${o.visitor}`;
+  await db`update streetpass_optin set enabled = false, since = now() where visitor = ${o.visitor}`;
   if (!deps.db) forgetGraphs();
   return { ok: true, deleted: gone.length };
 }
 
-/** Every encounter of a person, newest first, with the other person's name, photo and role. `demo: false` leaves sample rows out. */
-export async function listPasses(personId: string, opts: { demo: boolean; limit?: number }): Promise<PassOut[]> {
+/**
+ * Every encounter of a visitor, newest first, with the other person's name, photo and role. Real passes are the visitor's own;
+ * sample passes (demo, only with `demo: true`) belong to the person the visitor picked.
+ */
+export async function listPasses(owner: { visitor: string; personId: string | null }, opts: { demo: boolean; limit?: number }): Promise<PassOut[]> {
+  const v = owner.visitor, pid = owner.personId ?? '00000000-0000-0000-0000-000000000000';
   const rows = await sql()`select x.*, p.name, p.photo_url, p.public_role, p.job_title, p.company, p.headline,
       ev.name as event_name, coalesce(x.place_id, ev.place_id) as pid, pl.name as place_name
-    from (select case when a_person = ${personId} then b_person else a_person end as other, * from streetpass_encounters
-          where (a_person = ${personId} or b_person = ${personId}) and (${opts.demo} or not demo)) x
+    from (select case when a_visitor = ${v} then b_person when b_visitor = ${v} then a_person when a_person = ${pid}::uuid then b_person else a_person end as other, *
+          from streetpass_encounters
+          where (a_visitor = ${v} or b_visitor = ${v}) or (${opts.demo} and demo and (a_person = ${pid}::uuid or b_person = ${pid}::uuid))) x
     join people p on p.id = x.other and not p.hidden
     left join events ev on ev.id = x.event_id
     left join places pl on pl.id = coalesce(x.place_id, ev.place_id)
@@ -122,18 +133,24 @@ export async function listPasses(personId: string, opts: { demo: boolean; limit?
 }
 
 /** Real passes first; sample (demo) passes only in demo mode (?demo=1) and only when the person has no real ones. */
-export async function passesFor(personId: string, demo = false): Promise<PassOut[]> {
-  const all = await listPasses(personId, { demo });
+export async function passesFor(owner: { visitor: string; personId: string | null }, demo = false): Promise<PassOut[]> {
+  const all = await listPasses(owner, { demo });
   const real = all.filter((p) => !p.demo);
   return real.length || !demo ? real : all;
+}
+
+/** The passes of a session's visitor (see passesFor). */
+export async function passesForSession(sessionId: string, demo = false): Promise<PassOut[]> {
+  const o = await ownerOf(sessionId);
+  return o?.personId ? passesFor(o, demo) : [];
 }
 
 export async function streetPassState(sessionId: string, demo = false): Promise<StreetPassState | null> {
   const o = await ownerOf(sessionId);
   if (!o) return null;
   if (!o.personId) return { enabled: false, since: null, encounters: [] };
-  const [opt] = await sql()`select enabled, since from streetpass_optin where person_id = ${o.personId}`;
-  return { enabled: !!opt?.enabled, since: opt?.since ? iso(opt.since) : null, encounters: await passesFor(o.personId, demo) };
+  const [opt] = await sql()`select enabled, since from streetpass_optin where visitor = ${o.visitor}`;
+  return { enabled: !!opt?.enabled, since: opt?.since ? iso(opt.since) : null, encounters: await passesFor(o, demo) };
 }
 
 export const toGraphPass = (p: PassOut): GraphPass => ({
@@ -144,9 +161,9 @@ export const toGraphPass = (p: PassOut): GraphPass => ({
  * The graph as StreetPass answers see it: every pass of the owner, sample ones included, and the people in them. Only used inside
  * StreetPass answers, so sample passes never change door tiers, routes or answers anywhere else.
  */
-export async function withAllPasses(g: Graph, demo = false): Promise<{ g: Graph; passes: PassOut[] }> {
+export async function withAllPasses(g: Graph, sessionId: string, demo = false): Promise<{ g: Graph; passes: PassOut[] }> {
   if (!g.meId) return { g, passes: [] };
-  const passes = await passesFor(g.meId, demo);
+  const passes = await passesForSession(sessionId, demo);
   const people = { ...g.people };
   if (passes.some((p) => !people[p.personId])) {
     const { personOf } = await import('./db');
@@ -162,12 +179,14 @@ export async function withAllPasses(g: Graph, demo = false): Promise<{ g: Graph;
  * the day: pings minutes apart add the time between them; a gap over 10 minutes is a new meeting (count + 1).
  * Returns the people newly met by this ping. Test sessions record nothing.
  */
-export async function recordPing(sessionId: string, latIn: number, lngIn: number, opts: { testToken?: boolean } = {}): Promise<{ personId: string; fresh: boolean }[]> {
-  const o = await ownerOf(sessionId);
+export async function recordPing(sessionId: string, latIn: number, lngIn: number, opts: { testToken?: boolean; owner?: typeof ownerOf; db?: ReturnType<typeof sql> } = {}): Promise<{ personId: string; fresh: boolean }[]> {
+  const o = await (opts.owner ?? ownerOf)(sessionId);
+  const db = opts.db ?? sql();
   // Test sessions record nothing, unless the caller proved the dev test token (two test browsers at a fake position).
-  if (!o?.personId || (o.test && !opts.testToken) || !(await streetPassEnabled(o.personId))) return [];
+  if (!o?.personId || (o.test && !opts.testToken)) return [];
+  const [opt] = await db`select enabled from streetpass_optin where visitor = ${o.visitor}`;
+  if (!opt?.enabled) return [];
   const lat = coarse(latIn), lng = coarse(lngIn);
-  const db = sql();
   const dLat = PASS_METRES / 111_000, dLng = PASS_METRES / (111_000 * Math.cos((lat * Math.PI) / 180));
   const rows = await db`with here as (
       select id as event_id, place_id from events
@@ -176,30 +195,35 @@ export async function recordPing(sessionId: string, latIn: number, lngIn: number
         and 6371000 * 2 * asin(sqrt(power(sin(radians(lat - ${lat}) / 2), 2) + cos(radians(${lat})) * cos(radians(lat)) * power(sin(radians(lng - ${lng}) / 2), 2))) <= 300
       order by starts_at desc limit 1),
     me as (
-      insert into streetpass_pings (person_id, lat, lng, event_id) values (${o.personId}, ${lat}, ${lng}, (select event_id from here))
-      returning person_id, lat, lng, event_id, at),
+      insert into streetpass_pings (visitor, person_id, lat, lng, event_id) values (${o.visitor}, ${o.personId}, ${lat}, ${lng}, (select event_id from here))
+      returning visitor, person_id, lat, lng, event_id, at),
     small as (
       select ev.id from events ev join me on me.event_id = ev.id where coalesce(ev.attendee_count, 0) <= ${SMALL_EVENT} and ev.url not like '%devpost.com%'),
     hits as (
-      select distinct p.person_id as other from streetpass_pings p cross join me
-      join streetpass_optin o on o.person_id = p.person_id and o.enabled
-      where p.person_id <> me.person_id
+      -- The other visitor's latest person in the window (one row per visitor). Two visitors who picked the same profile never pass each other.
+      select distinct on (p.visitor) p.visitor as other_v, p.person_id as other from streetpass_pings p cross join me
+      join streetpass_optin o on o.visitor = p.visitor and o.enabled
+      where p.visitor <> me.visitor and p.person_id <> me.person_id
         and p.at between me.at - make_interval(mins => ${PASS_MINUTES}) and me.at + make_interval(mins => ${PASS_MINUTES})
         and ((p.lat between me.lat - ${dLat} and me.lat + ${dLat} and p.lng between me.lng - ${dLng} and me.lng + ${dLng}
               and 6371000 * 2 * asin(sqrt(power(sin(radians(p.lat - me.lat) / 2), 2) + cos(radians(me.lat)) * cos(radians(p.lat)) * power(sin(radians(p.lng - me.lng) / 2), 2))) <= ${PASS_METRES})
-          or (me.event_id is not null and p.event_id = me.event_id and exists (select 1 from small))))
-    insert into streetpass_encounters (a_person, b_person, event_id, place_id, lat, lng, first_at, last_at, seconds, count, demo, day)
-    select least(me.person_id, hits.other), greatest(me.person_id, hits.other), me.event_id, (select place_id from here), me.lat, me.lng, me.at, me.at, 30, 1, false,
-      (me.at at time zone 'America/Toronto')::date
+          or (me.event_id is not null and p.event_id = me.event_id and exists (select 1 from small)))
+      order by p.visitor, p.at desc)
+    insert into streetpass_encounters (a_visitor, b_visitor, a_person, b_person, event_id, place_id, lat, lng, first_at, last_at, seconds, count, demo, day)
+    select least(me.visitor, hits.other_v), greatest(me.visitor, hits.other_v),
+      case when me.visitor < hits.other_v then me.person_id else hits.other end, case when me.visitor < hits.other_v then hits.other else me.person_id end,
+      me.event_id, (select place_id from here), me.lat, me.lng, me.at, me.at, 30, 1, false, (me.at at time zone 'America/Toronto')::date
     from hits cross join me
-    on conflict (a_person, b_person, (coalesce(event_id, '00000000-0000-0000-0000-000000000000'::uuid)), day) do update set
+    on conflict (a_visitor, b_visitor, (coalesce(event_id, '00000000-0000-0000-0000-000000000000'::uuid)), day) do update set
       seconds = streetpass_encounters.seconds + case when excluded.last_at - streetpass_encounters.last_at <= interval '10 minutes'
         then greatest(0, least(300, extract(epoch from excluded.last_at - streetpass_encounters.last_at)))::int else 30 end,
       count = streetpass_encounters.count + case when excluded.last_at - streetpass_encounters.last_at > interval '10 minutes' then 1 else 0 end,
-      last_at = greatest(streetpass_encounters.last_at, excluded.last_at)
-    returning case when a_person = ${o.personId} then b_person else a_person end as other, (xmax = 0) as fresh`;
+      last_at = greatest(streetpass_encounters.last_at, excluded.last_at),
+      -- Each side shows as the person its visitor has picked now.
+      a_person = excluded.a_person, b_person = excluded.b_person
+    returning case when a_visitor = ${o.visitor} then b_person else a_person end as other, (xmax = 0) as fresh`;
   // Retention: pings live 48 hours.
   await db`delete from streetpass_pings where at < now() - make_interval(hours => ${PING_RETENTION_HOURS})`.catch(() => {});
-  if (rows.length) forgetGraphs();
+  if (rows.length && !opts.db) forgetGraphs();
   return rows.map((r) => ({ personId: r.other as string, fresh: !!r.fresh }));
 }

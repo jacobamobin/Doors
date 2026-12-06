@@ -5,7 +5,7 @@ import { sessionSwarm, swarmLine, type Swarm } from './swarm';
 import { sessionReadiness } from './sessions';
 import { loadGraph, HERE_NOW } from './db';
 import { computeDoor, knows } from './graph';
-import { passesFor, type PassOut } from './streetpass';
+import { passesForSession, type PassOut } from './streetpass';
 import { listCityEvents, type CityEvent } from './citydb';
 import { torontoDate, torontoDateTime } from './cityq';
 import type { Block } from './blocks';
@@ -274,7 +274,8 @@ export interface BriefingDeps {
   swarm(sessionId: string): Promise<Swarm>;
   graph(sessionId: string, fresh: boolean): Promise<Graph>;
   /** Real passes; sample ones only when demo is true and there are no real ones. */
-  passes(personId: string, demo?: boolean): Promise<PassOut[]>;
+  /** The session's visitor's passes (StreetPass belongs to the visitor, not to the person picked). */
+  passes(sessionId: string, demo?: boolean): Promise<PassOut[]>;
   companies(personIds: string[]): Promise<CompanyRow[]>;
   now(): number;
   /** The event on now (for a viewer with no doors of their own); tests leave it out. */
@@ -285,19 +286,19 @@ const DEFAULT_DEPS: BriefingDeps = {
   ready: (id) => sessionReadiness(id).then((r) => r.ready),
   swarm: (id) => sessionSwarm(id),
   graph: (id, fresh) => loadGraph(id, { fresh }),
-  passes: (pid, demo) => passesFor(pid, !!demo),
+  passes: (sessionId, demo) => (sessionId ? passesForSession(sessionId, !!demo) : Promise.resolve([])),
   companies: companyRowsOf,
   now: () => Date.now(),
   atEvent: atEventCached,
   city: cityNext,
 };
 
-export async function computeBriefing(g: Graph, now = Date.now(), stats: string | null = null, deps: Pick<BriefingDeps, 'passes' | 'companies' | 'atEvent' | 'city'> = DEFAULT_DEPS, settled = false, demo = false): Promise<Briefing> {
+export async function computeBriefing(g: Graph, now = Date.now(), stats: string | null = null, deps: Pick<BriefingDeps, 'passes' | 'companies' | 'atEvent' | 'city'> = DEFAULT_DEPS, settled = false, demo = false, sessionId = ''): Promise<Briefing> {
   const nd = nowDoor(g, now);
   const skip = nd ? nd.ref.id : null;
   const venue = skip ? g.places[g.events[skip]?.placeId ?? '']?.name : undefined;
   const [passes, co] = await Promise.all([
-    g.meId ? deps.passes(g.meId, demo).catch(() => [] as PassOut[]) : Promise.resolve([] as PassOut[]),
+    g.meId ? deps.passes(sessionId, demo).catch(() => [] as PassOut[]) : Promise.resolve([] as PassOut[]),
     companyDoor(g, venue ? [venue] : [], deps.companies).catch(() => null),
   ]);
   let doors = rankDoors([nd, introDoor(g), hackathonDoor(g, now, skip), passDoor(g, passes, now), co, upcomingDoor(g, now, skip)].filter((d): d is Door => !!d));
@@ -329,7 +330,7 @@ export async function briefingFor(sessionId: string, deps: BriefingDeps = DEFAUL
   const entry: { key: string; p: Promise<Briefing>; v?: Briefing } = {
     key,
     // A new swarm state means the graph grew: read it fresh, never from the few-second graph cache, which may predate ready.
-    p: deps.graph(sessionId, true).then((g) => computeBriefing(g, deps.now(), swarmLine(sw.totals), deps, sw.settled, demo)),
+    p: deps.graph(sessionId, true).then((g) => computeBriefing(g, deps.now(), swarmLine(sw.totals), deps, sw.settled, demo, sessionId)),
   };
   entry.p.then((v) => { entry.v = v; }, () => { if (cache.get(ck) === entry) cache.delete(ck); });
   cache.set(ck, entry);

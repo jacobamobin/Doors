@@ -120,14 +120,14 @@ describe('StreetPass rule, expiry and forget (real passes)', () => {
     expect(pingExpired(new Date(t - 23 * 3600_000), t)).toBe(false);
     expect(pingExpired(new Date(t - 25 * 3600_000), t)).toBe(true);
   });
-  test('"Forget my passes" deletes encounters and pings and turns recording off', async () => {
+  test('"Forget my passes" deletes the visitor\'s encounters and pings and turns recording off', async () => {
     const { forgetStreetPass } = await import('./streetpass');
     const ran: string[] = [];
     const db = ((parts: TemplateStringsArray) => { const q = parts.join('?').replace(/\s+/g, ' ').trim(); ran.push(q); return Promise.resolve(q.startsWith('delete from streetpass_encounters') ? [{ id: 1 }, { id: 2 }] : []); }) as never;
-    const r = await forgetStreetPass('s', { owner: async () => ({ personId: 'p', test: false }), db });
+    const r = await forgetStreetPass('s', { owner: async () => ({ personId: 'p', test: false, visitor: 's:s' }), db });
     expect(r).toEqual({ ok: true, deleted: 2 });
-    expect(ran.some((q) => q.startsWith('delete from streetpass_encounters where a_person = ? or b_person = ?'))).toBe(true);
-    expect(ran.some((q) => q.startsWith('delete from streetpass_pings where person_id = ?'))).toBe(true);
+    expect(ran.some((q) => q.startsWith('delete from streetpass_encounters where a_visitor = ? or b_visitor = ?'))).toBe(true);
+    expect(ran.some((q) => q.startsWith('delete from streetpass_pings where visitor = ?'))).toBe(true);
     expect(ran.some((q) => q.startsWith('update streetpass_optin set enabled = false'))).toBe(true);
   });
 });
