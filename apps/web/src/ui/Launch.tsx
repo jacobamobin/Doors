@@ -23,6 +23,7 @@ import { useLatestSwarm, type SwarmAgent } from './swarm/data';
 import { useFleet } from './swarm/Fleet';
 import { pageTitle } from './swarm/Stage';
 import type { Fleet, FleetState } from './swarm/fleet-data';
+import { paced } from './launchPace';
 
 /** launch sequence minimum duration */
 export const LAUNCH_MIN_MS = 6000;
@@ -43,23 +44,6 @@ const plural = (v: number, one: string, many = one + 's') => `${v.toLocaleString
 
 type Stage = 'seq' | 'hold' | 'reveal';
 
-/**
- * When each page appears: pages seen together are spread evenly up to the end of the stream (or, for a burst that
- * arrives late, over the next 1.2 s), after the ones already scheduled. litAt is when the last one is in.
- */
-const pacing = { t0: 0, at: new Map<string, number>(), last: 0 };
-function paced(t0: number, ids: string[], now: number): { at: Map<string, number>; litAt: number } {
-  if (pacing.t0 !== t0) { pacing.t0 = t0; pacing.at = new Map(); pacing.last = t0 + 250; }
-  const fresh = ids.filter((id) => !pacing.at.has(id));
-  if (fresh.length) {
-    const from = Math.max(now, pacing.last);
-    const end = Math.max(t0 + STREAM_MS, from + 1200);
-    const gap = (end - from) / fresh.length;
-    fresh.forEach((id, i) => pacing.at.set(id, from + (i + 1) * gap));
-    pacing.last = end;
-  }
-  return { at: pacing.at, litAt: Math.max(t0 + STREAM_MS, pacing.last) };
-}
 /** set by the sequence each frame: when its fully lit state began */
 let litSince: number | null = null;
 
@@ -186,7 +170,9 @@ function Banks({ fleet, total, width, inUse, boot }: { fleet: Fleet | null; tota
   const lanes = fleet?.agents ?? [];
   const bySlot = new Map(lanes.map((a) => [a.slot, a]));
   const base = lanes.length && !lanes.some((a) => a.slot === 0) ? 1 : 0;
-  const per = fleet?.perGpu || 64;
+  // the grid is the run's full capacity split over its GPU banks (two H200s), not the current width's
+  // per-GPU share, which would cut 128 cells into many tiny banks
+  const per = Math.max(1, Math.ceil(total / Math.max(2, fleet?.gpus ?? 2)));
   // without per-lane events, the run's own count of slots in use lights that many (which slot is not reported)
   const countOnly = !lanes.length && inUse != null;
   // slots inside the run's width are lit (open) as soon as the width is known, before any is in use
@@ -199,7 +185,7 @@ function Banks({ fleet, total, width, inUse, boot }: { fleet: Fleet | null; tota
         const busy = countOnly ? Math.max(0, Math.min(slots.length, (inUse ?? 0) - g * per)) : slots.filter((s) => { const a = bySlot.get(s); return !!a && LIVE.includes(a.state); }).length;
         return (
           <div key={g} className="ln-bank">
-            <div className="ln-bank-hd"><b>Slots {slots[0]}–{slots[slots.length - 1]}</b><span className="tnum">{busy} working{width != null && busy === 0 && open(g) > 0 ? ` · ${open(g)} ready` : ''}</span></div>
+            <div className="ln-bank-hd"><b>Slots {g * per + 1}–{g * per + slots.length}</b><span className="tnum">{busy} working{width != null && busy === 0 && open(g) > 0 ? ` · ${open(g)} ready` : ''}</span></div>
             <div className="ln-bar" aria-hidden><i style={{ width: `${(100 * busy) / Math.max(1, slots.length)}%` }} /></div>
             <ol className="ln-cells">
               {slots.map((s, i) => {
@@ -259,7 +245,7 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
   const el = now - t0;
   const all = useMemo(() => (swarm?.agents ?? []).filter((a) => a.url || a.title), [swarm?.agents]);
   // the session's pages stream in across the minimum (the swarm reveal animation), stored ones marked memory
-  const { at, litAt } = paced(t0, all.map((a) => a.id), now);
+  const { at, litAt } = paced(t0, all.map((a) => a.id), now, STREAM_MS);
   const shown = still ? all : all.filter((a) => (at.get(a.id) ?? Infinity) <= now);
   const lit = still || now >= litAt;
   if (lit && litSince == null) litSince = now;
@@ -307,7 +293,7 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
             <div key={k}><b className="tnum"><Counter value={v as number} /></b><span>{k}</span>{k === 'pages read' && stored > 0 && <small className="ln-rec"><em className="sw-mem">memory</em> <span className="tnum">{stored}</span> recalled</small>}</div>
           ))}
         </div>
-        <Sites agents={shown} />
+        <Sites agents={shown.length || !all.length ? shown : all.slice(0, 3)} />
         {(
           <footer className="ln-where">
             <div className="ln-run">
