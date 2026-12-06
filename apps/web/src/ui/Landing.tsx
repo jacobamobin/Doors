@@ -60,36 +60,28 @@ function useCanvasLoop(ref: React.RefObject<HTMLCanvasElement | null>, draw: (t:
   }, [ref]);
 }
 
-/** Illustrated people (not real photos: nobody has agreed to anything yet): skin, hair and shirt per face. */
-const SKIN = ['#f1c7a5', '#d9a27c', '#b8794f', '#8d5a3a', '#f5d6bd', '#c68b63', '#6e4630', '#e8b48f'];
-const HAIR = ['#2b2321', '#5a3a26', '#1d1b1f', '#a8693a', '#3a2a22', '#d8b06a', '#2e2b33', '#7a4a2a'];
-const SHIRT = ['#e7e5ea', '#d4552a', '#c9d3df', '#efe2d3', '#d9dfd2', '#f0d4c8', '#dcd6e8', '#cfd8d6'];
-function avatar(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, i: number, a = 1, ring: 'me' | 'lit' | null = null) {
+/** One anonymous person glyph for every face on the landing (nobody has agreed to anything yet, so no
+ * photos and no likenesses): a grey head-and-shoulders silhouette on white, an orange ring when lit. */
+const GLYPH = '#b9b7bf';
+function avatar(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, _i: number, a = 1, ring: 'me' | 'lit' | null = null) {
   ctx.save();
   ctx.globalAlpha = a;
-  ctx.shadowColor = 'rgba(20,20,30,0.14)'; ctx.shadowBlur = r * 0.6; ctx.shadowOffsetY = r * 0.18;
+  ctx.shadowColor = 'rgba(20,20,30,0.12)'; ctx.shadowBlur = r * 0.5; ctx.shadowOffsetY = r * 0.14;
   ctx.fillStyle = '#fff';
   ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
   ctx.shadowColor = 'transparent';
   ctx.save();
   ctx.beginPath(); ctx.arc(x, y, r - Math.max(1.5, r * 0.08), 0, Math.PI * 2); ctx.clip();
-  ctx.fillStyle = '#f6f2ec'; ctx.fillRect(x - r, y - r, r * 2, r * 2);
-  const hairUp = i % 3 !== 1;
-  ctx.fillStyle = SHIRT[i % SHIRT.length];
-  ctx.beginPath(); ctx.ellipse(x, y + r * 0.86, r * 0.7, r * 0.5, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = SKIN[(i * 3) % SKIN.length];
-  ctx.fillRect(x - r * 0.13, y + r * 0.08, r * 0.26, r * 0.3);
-  if (!hairUp) { ctx.fillStyle = HAIR[(i * 5) % HAIR.length]; ctx.beginPath(); ctx.ellipse(x, y - r * 0.02, r * 0.42, r * 0.5, 0, 0, Math.PI * 2); ctx.fill(); }
-  ctx.fillStyle = SKIN[(i * 3) % SKIN.length];
-  ctx.beginPath(); ctx.ellipse(x, y - r * 0.12, r * 0.3, r * 0.36, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = HAIR[(i * 5) % HAIR.length];
-  ctx.beginPath(); ctx.ellipse(x, y - r * 0.36, r * 0.33, r * 0.18, 0, Math.PI, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#f3f2f5'; ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  ctx.fillStyle = GLYPH;
+  // head
+  ctx.beginPath(); ctx.arc(x, y - r * 0.18, r * 0.32, 0, Math.PI * 2); ctx.fill();
+  // shoulders
+  ctx.beginPath(); ctx.ellipse(x, y + r * 0.78, r * 0.62, r * 0.5, 0, Math.PI, Math.PI * 2); ctx.fill();
   ctx.restore();
-  if (ring) {
-    ctx.lineWidth = Math.max(2, r * 0.1);
-    ctx.strokeStyle = `rgba(${ORANGE},${ring === 'me' ? 1 : 0.85})`;
-    ctx.beginPath(); ctx.arc(x, y, r + ctx.lineWidth / 2, 0, Math.PI * 2); ctx.stroke();
-  }
+  ctx.lineWidth = ring ? Math.max(2, r * 0.1) : Math.max(1, r * 0.05);
+  ctx.strokeStyle = ring ? `rgba(${ORANGE},${ring === 'me' ? 1 : 0.85})` : 'rgba(20,20,30,0.10)';
+  ctx.beginPath(); ctx.arc(x, y, r - (ring ? -ctx.lineWidth / 2 : ctx.lineWidth / 2), 0, Math.PI * 2); ctx.stroke();
   ctx.restore();
 }
 
@@ -149,7 +141,7 @@ const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const pointer = { x: 0, y: 0, tx: 0, ty: 0 };
 
 /**
- * The hero's people: illustrated faces at three depths around the name box (parallax on the pointer), and on a
+ * The hero's people: anonymous person glyphs at three depths around the name box (parallax on the pointer), and on a
  * loop an orange route that draws itself from you (the start button) to a face, through a second face, to a
  * door beacon. Fog to white at the edges keeps the type crisp.
  */
