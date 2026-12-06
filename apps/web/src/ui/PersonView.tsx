@@ -19,6 +19,8 @@ import { useRooms } from '@/state/store';
 import { usePersonView } from '@/state/person';
 import { connectionsOf, knows, otherEnd, sharedEvents, type Index } from '@/state/graph';
 import { isFixture } from '@/state/api';
+import { appearancesOf } from '@/state/appearances';
+import { world } from '@/world/instance';
 import { useLatestSwarm } from './swarm/data';
 import { Avatar } from './Avatar';
 
@@ -194,6 +196,8 @@ export function PersonView() {
             </ul>
           </Sect>
 
+          <Where id={id} />
+
           <Sect title="People they work with" show={d.people.length > 0}>
             <div className="pv-faces">{d.people.slice(0, 12).map((p) => <Face key={p.id} id={p.id} name={p.name} photo={p.photo} sub={p.projects ? `${p.projects} project${p.projects === 1 ? '' : 's'}` : undefined} />)}</div>
           </Sect>
@@ -222,6 +226,32 @@ export function PersonView() {
         </>
       )}
     </div>
+  );
+}
+
+const WHEN = new Intl.DateTimeFormat('en-CA', { month: 'short', year: 'numeric' });
+const WHAT: Record<string, string> = { attended: 'Attended', hosted: 'Hosted', works_at: 'Works at', role_at: 'Role at' };
+
+/** Everywhere the graph puts this person (real attended, hosted, works-at edges that have a position),
+ *  newest first, each with a "Show on map" that flies the camera there. */
+function Where({ id }: { id: string }) {
+  const graph = useRooms((s) => s.graph);
+  const list = useMemo(() => (graph ? appearancesOf(graph, id) : []), [graph, id]);
+  if (list.length === 0) return null;
+  return (
+    <Sect title={list.length > 1 ? `Where they have been (${list.length})` : 'Where they have been'}>
+      <ul className="pv-tl pv-where">
+        {list.slice(0, 12).map((a) => (
+          <li key={a.ref.kind + a.ref.id} className="k-ev">
+            <i aria-hidden />
+            <b className="one" title={a.name}>{a.name}</b>
+            <span className="pv-role">{WHAT[a.kind] ?? 'Linked'}{a.date ? `, ${WHEN.format(new Date(a.date))}` : ''}</span>
+            <button type="button" className="btn xs" onClick={() => world()?.flyTo(a.ref)} title={`Show ${a.name} on the map`}>Show on map</button>
+          </li>
+        ))}
+      </ul>
+      {list.length > 12 && <p className="pv-more">+{list.length - 12} more</p>}
+    </Sect>
   );
 }
 
