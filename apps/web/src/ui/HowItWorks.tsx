@@ -165,7 +165,7 @@ function PrivateFig() {
       </g>
       {/* a fact, with its source */}
       <g className="hw-fact" transform="translate(430 205)">
-        <rect width="196" height="122" rx="16" className="hw-card" />
+        <rect width="200" height="122" rx="16" className="hw-card" />
         <circle cx="30" cy="32" r="12" className="hw-av" />
         <rect x="52" y="24" width="112" height="8" rx="4" className="hw-sk" />
         <rect x="52" y="38" width="76" height="6" rx="3" className="hw-sk lt" />
@@ -175,13 +175,12 @@ function PrivateFig() {
           <path d="M14 13h6m-3-3 3 3-3 3" className="hw-chip-ic" />
           <text x="27" y="17.5" className="hw-chip-t">source</text>
         </g>
-        <g transform="translate(110 82)">
-          <rect width="70" height="26" rx="13" className="hw-chip ghost" />
+        <g transform="translate(108 82)">
+          <rect width="76" height="26" rx="13" className="hw-chip ghost" />
           <path d="M12 9l8 8M20 9l-8 8" className="hw-chip-x" />
           <text x="25" y="17.5" className="hw-chip-g">remove</text>
         </g>
       </g>
-      <text x="40" y="372" className="hw-cap lt">Public pages</text>
     </svg>
   );
 }
@@ -210,7 +209,7 @@ function GpuFig() {
       </div>
       <div className="hw-chips">
         <span><b className="tnum">128</b> agent slots</span>
-        <span><b className="tnum">260k</b>-token context per request</span>
+        <span><b className="tnum">260k-token</b> context per request</span>
         <span><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden><path d="M6 1 7 3.6 9 3l-.6 2.2L10.5 6 8 7.8l.4 1.7L6.6 9 6 11 5.4 9l-1.8.5.4-1.7L1.5 6l2.1-.8L3 3l2 .6z" fill="var(--accent)" /></svg>TELUS · Canada</span>
       </div>
     </div>
@@ -220,10 +219,10 @@ function GpuFig() {
 /* ---------- 3. A swarm, not a chatbot ---------- */
 
 const TOOLS = [
-  { x: 64, y: 54, t: 'Search the web', s: null },
-  { x: 256, y: 54, t: 'Fetch a page', s: 'direct, then Firecrawl' },
-  { x: 64, y: 206, t: 'Read stored', s: null },
-  { x: 256, y: 206, t: 'Save a finding', s: null },
+  { x: 66, y: 54, t: 'Search the web', s: null },
+  { x: 254, y: 54, t: 'Fetch a page', s: 'direct, then Firecrawl' },
+  { x: 66, y: 206, t: 'Read stored', s: null },
+  { x: 254, y: 206, t: 'Save a finding', s: null },
 ] as const;
 
 function ToolIcon({ i }: { i: number }) {
@@ -244,10 +243,10 @@ function SwarmFig() {
           ))}
           {TOOLS.map((tl, i) => (
             <g key={tl.t} className="hw-tool" style={{ ['--d' as string]: `${i * 0.7}s` }} transform={`translate(${tl.x} ${tl.y})`}>
-              <rect x="-60" y={tl.s ? -24 : -18} width="120" height={tl.s ? 48 : 36} rx="12" />
-              <g transform={`translate(-42 ${tl.s ? -7 : 0})`} className="hw-tool-ic"><ToolIcon i={i} /></g>
-              <text x="-30" y={tl.s ? -3 : 4.5} className="hw-tool-t">{tl.t}</text>
-              {tl.s && <text x="-30" y="13" className="hw-tool-s">{tl.s}</text>}
+              <rect x="-64" y={tl.s ? -24 : -18} width="128" height={tl.s ? 48 : 36} rx="12" />
+              <g transform={`translate(-46 ${tl.s ? -7 : 0})`} className="hw-tool-ic"><ToolIcon i={i} /></g>
+              <text x="-34" y={tl.s ? -3 : 4.5} className="hw-tool-t">{tl.t}</text>
+              {tl.s && <text x="-34" y="13" className="hw-tool-s">{tl.s}</text>}
             </g>
           ))}
           <circle cx="160" cy="130" r="40" className="hw-hub-ring" />

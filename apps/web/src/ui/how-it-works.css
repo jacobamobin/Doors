@@ -79,7 +79,7 @@
 /* 2. two H200s */
 .hw-gpus { display: flex; flex-direction: column; align-items: center; gap: 22px; width: 100%; }
 .hw-gpu-row { display: flex; gap: clamp(14px, 3vw, 36px); justify-content: center; width: 100%; }
-.hw-gpu { flex: 0 1 300px; min-width: 0; padding: 16px 16px 18px; border-radius: 20px; background: #fff; box-shadow: 0 0 0 1px rgba(20, 20, 30, 0.08), 0 18px 40px rgba(20, 20, 30, 0.08); }
+.hw-gpu { flex: 0 1 340px; min-width: 0; padding: 16px 16px 18px; border-radius: 20px; background: #fff; box-shadow: 0 0 0 1px rgba(20, 20, 30, 0.08), 0 18px 40px rgba(20, 20, 30, 0.08); }
 .hw-gpu-hd { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; font-size: 14px; }
 .hw-gpu-hd b { font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; }
 .hw-gpu-hd span { margin-left: auto; color: var(--faint); font-size: 12.5px; white-space: nowrap; }
@@ -93,8 +93,8 @@
 .hw-chips b { color: var(--accent-ink); font-weight: 650; }
 
 /* 3. a swarm */
-.hw-swarm { display: flex; gap: clamp(14px, 3vw, 40px); justify-content: center; align-items: stretch; width: 100%; height: 100%; max-height: 380px; }
-.hw-panel { flex: 0 1 400px; min-width: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.hw-swarm { display: flex; gap: clamp(14px, 3vw, 40px); justify-content: center; align-items: stretch; width: 100%; height: 100%; max-height: 440px; }
+.hw-panel { flex: 0 1 440px; min-width: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
 .hw-panel .hw-svg { flex: 1; min-height: 0; }
 .hw-panel figcaption { text-align: center; font-size: 13px; color: var(--muted); }
 .hw-panel code { font: 600 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--accent-ink); background: rgba(var(--acc), 0.08); padding: 2px 6px; border-radius: 6px; }
