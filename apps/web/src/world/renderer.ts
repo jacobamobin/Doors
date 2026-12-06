@@ -354,8 +354,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide });
       const y = positionLocal.y;
       m.colorNode = mix(upcoming ? color('#ffffff') : color(ACCENT), color(ACCENT), solid);
-      // a beacon is a solid column of the accent, lightening a little toward its top
-      m.opacityNode = mix(float(1).sub(y).pow(1.35).mul(upcoming ? 0.95 : 0.72), mix(float(0.92), float(0.6), y), solid).mul(opacity);
+      // a beacon is a slim column of the accent, soft and fading toward its top (never a slab)
+      m.opacityNode = mix(float(1).sub(y).pow(1.35).mul(upcoming ? 0.95 : 0.72), mix(float(0.8), float(0.12), y.pow(0.8)), solid).mul(opacity);
       // the door's light blooms (see `glow`): strongest at its foot, fading up the beam
       if (fx === 'high') m.mrtNode = mrt({ emissive: vec4((upcoming ? color('#ffffff') : color(ACCENT)).mul(float(1).sub(y).pow(2).mul(opacity).mul(0.55)), 1) });
       const beam = new THREE.Mesh(pillarGeo, m);
@@ -1846,10 +1846,20 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       if (m.kind === 'event') {
         const beam = m.group.children[0], cap = m.group.children[1];
         beam.scale.y = Math.max(0.01, m.height * m.rise);
-        const bw = m.beacon ? Math.max(18, rig.current().distance * 0.0026) : 7;
+        // widths are held in screen pixels, measured where the column comes nearest the camera: a
+        // close camera must never see a pillar or beacon as a slab (or its cap as a blob)
+        const gp = m.group.position, cp = camera.position, top = m.height * m.rise * pinScale;
+        const ny = Math.min(Math.max(cp.y, 0), top);
+        const near = Math.max(1, Math.hypot(cp.x - gp.x, cp.y - ny, cp.z - gp.z));
+        const mPerPx = (2 * near * Math.tan((camera.fov * Math.PI) / 360)) / Math.max(1, H) / pinScale;
+        // a beacon is a slim soft column (about 5 px wide); a plain pillar 7 m, at most 7 px
+        const bw = m.beacon ? 2.6 * mPerPx : Math.min(7, 3.5 * mPerPx);
         beam.scale.x += (bw - beam.scale.x) * Math.min(1, dt * 4); beam.scale.z = beam.scale.x;
         cap.position.y = m.height * m.rise;
-        cap.scale.setScalar((m.beacon ? Math.max(16, rig.current().distance * 0.0042) : 9) * Math.max(0.01, m.rise));
+        // the cap stands at the top: its own distance sets its size (a 7 px dot for a beacon, at most 9 px)
+        const capD = Math.max(1, Math.hypot(cp.x - gp.x, cp.y - top, cp.z - gp.z));
+        const capMpp = (2 * capD * Math.tan((camera.fov * Math.PI) / 360)) / Math.max(1, H) / pinScale;
+        cap.scale.setScalar((m.beacon ? 3.5 * capMpp : Math.min(9, 4.5 * capMpp)) * Math.max(0.01, m.rise));
         m.solid.value = (m.solid.value as number) + ((m.beacon ? 1 : 0) - (m.solid.value as number)) * Math.min(1, dt * 4);
       } else {
         const d = m.group.getObjectByName('diamond')!;

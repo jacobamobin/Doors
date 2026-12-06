@@ -22,13 +22,16 @@ const RING_CHUNK = 60;
 const LANE_FACTOR = Math.max(1, Number(process.env.SWARM_LANE_FACTOR ?? 1.5));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Keys from `tasks` that an agent already finished in any earlier run. */
-async function doneKeys(tasks: Task[]): Promise<Set<string>> {
+/** Live runs redo work finished more than this long ago (a judge runs the same name again: the run must still work). Batch: never. */
+const REDO_MINUTES = Number(process.env.SWARM_REDO_MINUTES ?? 60);
+/** Keys from `tasks` that an agent already finished in an earlier run (for a live run: within the last REDO_MINUTES). */
+async function doneKeys(tasks: Task[], live = false): Promise<Set<string>> {
   if (!tasks.length) return new Set();
   const keys = [...new Set(tasks.map((t) => `agent_${t.role}:${t.target}`))];
   // Personal sources are read again after 14 days (profiles change); everything else once.
   const rows = await sql()`select dedupe_key from jobs where status = 'done' and dedupe_key = any(${keys}::text[])
-    and (dedupe_key not like 'agent\\_sources:%' or finished_at > now() - interval '14 days')`;
+    and (dedupe_key not like 'agent\\_sources:%' or finished_at > now() - interval '14 days')
+    and (${!live} or finished_at > now() - make_interval(mins => ${REDO_MINUTES}))`;
   return new Set(rows.map((r) => (r.dedupe_key as string).replace(/^agent_([a-z]+):/, '$1|')));
 }
 /** Page tasks whose page has a stored copy (a live lane never waits on a host's 1 request/s pacing: unstored pages are the batch's). */
@@ -42,10 +45,20 @@ async function storedOnly(tasks: Task[]): Promise<Task[]> {
 async function pushAll(f: Frontier, tasks: Task[], live = false): Promise<number> {
   if (live) tasks = await storedOnly(tasks.filter((t) => !f.has(t)));
   const fresh = tasks.filter((t) => !f.has(t));
-  f.markDone(await doneKeys(fresh));
+  f.markDone(await doneKeys(fresh, live));
   let n = 0;
   for (const t of fresh) if (f.push(t)) n++;
   return n;
+}
+
+/** The event's people (HackAI Toronto attendees and hosts; SWARM_EVENT_ID), most connected first, not yet seen. */
+const EVENT_ID = process.env.SWARM_EVENT_ID ?? '2ea644e0-23f8-49e1-876c-5641d199fbf1';
+async function eventPeople(seen: Set<string>): Promise<string[]> {
+  const rows = await sql()`select e.src_id as id, count(*)::int n from edges e join events ev on ev.id = e.dst_id join people p on p.id = e.src_id
+    where e.dst_kind = 'event' and not e.hidden and not p.hidden and (ev.id = ${EVENT_ID} or ev.merged_into = ${EVENT_ID}
+      or (ev.merged_into is null and (ev.url ilike '%hackai-to%.devpost.com%' or ev.url = 'https://luma.com/hackaistan')))
+    group by 1 order by 2 desc limit 400`.catch(() => []);
+  return rows.map((r) => r.id as string).filter((id) => !seen.has(id));
 }
 
 /** People and pages around a set of people: their own pages, their teammates (with tie counts), and their events. */
@@ -109,10 +122,14 @@ export async function runSwarm(o: { runId: string; sessionId: string | null; per
   // (a big ring in one query stalls every lane), and the next chunk is loaded while lanes still have work (below LOW_WATER queued tasks).
   let ring: string[] = [o.personId], nextRing: string[] = [];
   let hop = 0;
-  const more = () => ring.length > 0 || (nextRing.length > 0 && hop < MAX_HOP);
+  // A live run never runs dry while time is left: the session build keeps adding the person's links and ties (re-read every few seconds),
+  // and past the last ring it goes on to the event's people (HackAI Toronto attendees and hosts) and their rings.
+  let lastRefresh = 0, eventRing = false;
+  const more = () => ring.length > 0 || (nextRing.length > 0 && hop < MAX_HOP) || (live && Date.now() < deadline - 3000);
   // Lanes start on the person's own tasks at once; their neighbourhood (pages, teammates, events) is loaded behind them.
   const t0 = Date.now(), trace = (m: string) => { if (process.env.SWARM_TRACE) console.log(`[swarm +${Date.now() - t0}ms] ${m}`); };
-  await pushAll(f, [sourcesTask(o.personId, 0, 99), ...personTasks(o.personId, 0, 99)]);
+  const live = o.lane !== 'batch';
+  await pushAll(f, [sourcesTask(o.personId, 0, 99), ...personTasks(o.personId, 0, 99)], live);
   trace(`hop 0 queued: ${f.size}`);
   const stats: RunStats = { tasks: 0, failed: 0, tokens: 0, ties: 0, roles: 0, endedBy: 'deadline' };
   let down = false, busy = 0, widening: Promise<void> | null = null;
@@ -120,7 +137,24 @@ export async function runSwarm(o: { runId: string; sessionId: string | null; per
   const widen = () => widening ??= (async () => {
     while (f.size < lowWater && Date.now() < deadline) {
       if (!ring.length) {
-        if (!nextRing.length || hop >= MAX_HOP) break;
+        if (!nextRing.length || hop >= MAX_HOP) {
+          if (!live) break;
+          if (!eventRing) {
+            eventRing = true;
+            const evPeople = await eventPeople(seen);
+            trace(`rings done: ${evPeople.length} event people next`);
+            if (evPeople.length) { nextRing = evPeople; hop = 0; continue; }
+          }
+          // The person's own neighbourhood again (new links and ties from the session build), at most every 5 s.
+          if (Date.now() - lastRefresh < 5000) break;
+          lastRefresh = Date.now();
+          const again = await around([o.personId], 0, seen);
+          await pushAll(f, [sourcesTask(o.personId, 0, 99), ...personTasks(o.personId, 0, 99), ...again.tasks], true);
+          for (const p of again.people) { seen.add(p); nextRing.push(p); }
+          if (again.people.length) hop = 0;
+          trace(`refresh: ${again.tasks.length} tasks, ${again.people.length} new people, ${f.size} queued`);
+          break;
+        }
         ring = nextRing; nextRing = []; hop++;
       }
       const chunk = ring.splice(0, RING_CHUNK);
