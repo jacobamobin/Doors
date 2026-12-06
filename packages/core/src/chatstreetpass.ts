@@ -86,7 +86,7 @@ export async function streetPassAnswer(g0: Graph, text: string, step: (s: Step) 
   const shown = passes.filter(scope.keep);
   if (!shown.length) {
     const lead = !on && !passes.length
-      ? 'StreetPass is off, so there are no passes yet. Turn it on in the StreetPass panel to remember who you cross paths with at events (only people who also turned it on).'
+      ? 'StreetPass is off, so there are no passes yet. It needs an account and the Doors phone app; it remembers who you cross paths with at events (only people who also have it on).'
       : `No StreetPass passes ${scope.label || 'yet'}.`;
     return { blocks: [{ type: 'text', text: lead }], followUps: scope.label ? ['Who did I cross paths with?'] : ["What's coming up?"] };
   }
