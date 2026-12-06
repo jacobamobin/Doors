@@ -383,7 +383,8 @@ function SpeedFig({ active, sessionId }: { active: boolean; sessionId: string | 
     ['tokens this run', live?.tokens],
     ['tokens / s', live?.tps],
   ];
-  const shown = cells.filter(([, v]) => v != null && (v as number) >= 0);
+  // a zero "working now" or "tokens" is the moment before the run's first call, not a reading worth showing
+  const shown = cells.filter(([k, v]) => v != null && ((v as number) > 0 || (k === 'agents' && (v as number) >= 0)));
   const allTime = useAllTimeCalls(active);
   return (
     <div className="hw-speed">
