@@ -25,6 +25,8 @@ import { turnLocationOn } from './location';
 import { briefingSig, buildBriefing, fetchBriefing, type BriefDoor, type Briefing } from './briefing';
 import { computeDoor } from '@rooms/core/src/graph';
 import { Avatar } from './Avatar';
+import { SiteLogo } from './SiteLogo';
+import { hostname as hostOfUrl } from './url';
 import type { Swarm } from './swarm/data';
 
 const TIER_LABEL: Record<BriefDoor['tier'], string> = { known: 'You know', oneHop: 'One hop', outside: 'Outside' };
@@ -157,13 +159,24 @@ function DoorFaces({ d }: { d: BriefDoor }) {
   );
 }
 
+/** the door's lead in the ring's style: the person's face, an event's site logo, else the door mark */
+function DoorLead({ d }: { d: BriefDoor }) {
+  const g = useRooms((s) => s.graph);
+  const p = g && d.ref?.kind === 'person' ? g.people[d.ref.id] : null;
+  if (p) return <span className="dt-lead face" aria-hidden><Avatar name={p.name} photoUrl={p.photoUrl} size={34} /></span>;
+  const ev = g && d.ref?.kind === 'event' ? g.events[d.ref.id] : null;
+  const h = ev?.url ? hostOfUrl(ev.url) : null;
+  if (h) return <span className="dt-lead tile" aria-hidden><SiteLogo site={h} host={h} size={18} className="rt-ic" /></span>;
+  return <span className="dt-door" aria-hidden><i /></span>;
+}
+
 function DoorTile({ d, n, active, arrived = false, onOpen }: { d: BriefDoor; n: number; active: boolean; arrived?: boolean; onOpen: (d: BriefDoor) => void }) {
   return (
     <button type="button" className={`door-tile t-${d.tier} ${d.kind === 'pass' ? 'k-pass' : ''} ${active ? 'on' : ''} ${arrived ? 'arrived' : ''}`} style={{ animationDelay: `${120 + n * 70}ms` }} onClick={() => onOpen(d)}
       aria-label={`Door ${n + 1}: ${d.title}. ${d.kind === 'pass' ? 'StreetPass' : TIER_LABEL[d.tier]}. ${d.why}${d.action ? `. ${d.action}` : ''}`}>
       {d.kind === 'pass'
         ? <span className="dt-door dt-pass" aria-hidden><svg viewBox="0 0 18 18" fill="none"><circle cx="6" cy="9" r="3.6" stroke="currentColor" strokeWidth="1.5" /><circle cx="12" cy="9" r="3.6" stroke="currentColor" strokeWidth="1.5" /></svg></span>
-        : <span className="dt-door" aria-hidden><i /></span>}
+        : <DoorLead d={d} />}
       <span className="dt-bd" aria-hidden>
         <span className="dt-top"><b className="dt-title">{d.title}</b>{d.when && <span className="dt-when">{d.when}</span>}{d.sample && <span className="sp-tag">sample</span>}</span>
         {d.why && <span className="dt-why one" title={d.why}>{d.why}</span>}

@@ -8,7 +8,7 @@
 import { useMemo } from 'react';
 import { useRooms } from '@/state/store';
 import { Counter } from '../Panels';
-import { SiteLogo } from '../SiteLogo';
+import { LogoTile, Faces, TileRow } from '../ring';
 import { laneLine, ownProfiles, panelProfiles, PROFILE_WORDS, type Profile, type ProfileState } from '../profiles';
 import { cleanMsg } from '../format';
 import { siteLabel, type Swarm, type SwarmAgent } from './data';
@@ -22,11 +22,8 @@ const hostOf = (a: SwarmAgent) => { const n = siteLabel(a); return HOSTS[n] ?? a
 /** a raw handle: a word mixing letters and digits ("Jeff15321", "maya-singh6011"), or an @name */
 const HANDLE = /@\w|\b(?=[\w-]*[a-z])(?=[\w-]*\d)[\w-]{4,}\b/i;
 const looksLikeUrl = (s: string) => /^(https?:\/\/|www\.)|^[\w-]+(\.[\w-]+)+(\/\S*)?$/i.test(s.trim());
+const ABSENT: ProfileState[] = ['notlinked', 'unconfirmed', 'none', 'unread'];
 const TONE: Record<ProfileState, 'ok' | 'mem' | 'live' | 'no' | 'off'> = { read: 'ok', recalled: 'mem', reading: 'live', blocked: 'no', failed: 'no', unread: 'off', unconfirmed: 'off', notlinked: 'off', none: 'off' };
-
-function SiteIcon({ host, name }: { host: string | null; name: string }) {
-  return <SiteLogo site={name} host={host} size={16} className="bp-ic" />;
-}
 
 const Ico = ({ d }: { d: string }) => <svg width="14" height="14" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" aria-hidden><path d={d} /></svg>;
 
@@ -103,6 +100,24 @@ export function BuildPanel({ swarm, onSkip, leaving = false, title = 'Building y
     return null;
   }, [own]);
 
+  // one row of tiles in the ring's style: your profiles first (their page count when they have pages, else
+  // their status in one word), then the other sites read for you, with their counts
+  const tiles = useMemo(() => {
+    const out: { site: string; host: string | null; n: number | null; word: string | null; dim: boolean; live: boolean }[] = [];
+    const bySite = new Map(sites.map((x) => [x.name, x]));
+    for (const p of profiles) {
+      const absent = ABSENT.includes(p.state);
+      // a profile core says is not yours keeps none of the site's pages (they are other people's)
+      const s = absent && swarm?.profiles?.length ? null : bySite.get(p.site);
+      bySite.delete(p.site);
+      out.push({ site: p.site, host: p.host, n: s?.n ?? null, word: PROFILE_WORDS[p.state], dim: !s?.n && TONE[p.state] !== 'ok' && TONE[p.state] !== 'mem' && TONE[p.state] !== 'live', live: !!s?.live || p.state === 'reading' });
+    }
+    for (const s of bySite.values()) if (s.n > 0) out.push({ site: s.name, host: s.host, n: s.n, word: null, dim: false, live: s.live });
+    return out.slice(0, 10);
+  }, [profiles, sites, swarm?.profiles]);
+  // the people found so far, as their faces
+  const found = useMemo(() => (graph ? Object.values(graph.people).filter((q) => q.id !== graph.meId && q.photoUrl) : []), [graph]);
+
   let i = 0;
   const st = () => ({ ['--i' as string]: i++ });
   return (
@@ -116,33 +131,10 @@ export function BuildPanel({ swarm, onSkip, leaving = false, title = 'Building y
       )}
       <p className="bp-now" style={st()} role="status">{line ? <><i className="dot live" />{line}</> : <span className="bp-quiet">{run?.inUse ? `${run.inUse} agents reading` : 'Waiting for the next page'}</span>}</p>
 
-      <section className="bp-sec" style={st()}>
-        <h3>Your profiles</h3>
-        <ul className="bp-grid">
-          {profiles.map((p) => (
-            <li key={p.site} className={`bp-tile t-${TONE[p.state]}`} title={`${p.site}: ${PROFILE_WORDS[p.state]}`}>
-              <SiteIcon host={p.host} name={p.site} />
-              <span className="bp-nm">{p.site}</span>
-              <span className="bp-st">{PROFILE_WORDS[p.state]}</span>
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      {sites.length > 0 && (
-        <section className="bp-sec" style={st()}>
-          <h3>Sites read</h3>
-          <ul className="bp-grid">
-            {sites.map((s) => (
-              <li key={s.name} className={`bp-tile ${s.live ? 't-live' : ''}`}>
-                <SiteIcon host={s.host} name={s.name} />
-                <span className="bp-nm">{s.name}</span>
-                <b className="bp-n tnum">{s.n.toLocaleString('en-CA')}</b>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+      <TileRow label="Your profiles and the sites read" style={st()}>
+        {tiles.map((t, k) => <LogoTile key={t.site} site={t.site} host={t.host} n={t.n} word={t.word} dim={t.dim} live={t.live} i={k} />)}
+      </TileRow>
+      {found.length > 0 && <div className="bp-found" style={st()}><Faces people={found} total={swarm?.totals.people ?? null} size={28} max={9} /></div>}
       {onSkip && <button type="button" className="bp-skip" style={st()} onClick={onSkip}>Skip ahead</button>}
     </div>
   );

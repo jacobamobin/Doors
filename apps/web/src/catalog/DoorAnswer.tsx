@@ -10,6 +10,7 @@ import { grabbable } from '@/ui/drag';
 import { MessagePreview } from './MessagePreview';
 import { pickChannel } from './draft';
 import { BrandMark } from '@/ui/brands';
+import { SiteLogo } from '@/ui/SiteLogo';
 import { metaLine } from '@/ui/PersonMeta';
 import { usePersonView } from '@/state/person';
 import { More } from './cards';
@@ -110,7 +111,7 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
               {via && <span className="route">{t === 'outside' ? 'best route' : 'via'} {via.name.split(' ')[0]}{introYes.includes(via.id) ? <span className="yes">Intro confirmed</span> : null}</span>}
               <span className="evt" title={ev?.text}><Linked text={ev?.text} /></span>
               {ev && <EvidenceQuote e={ev as unknown as Quoted} />}
-              {ev?.sourceUrl && <a className="srci" href={ev.sourceUrl} target="_blank" rel="noreferrer" title={`Open ${hostOf(ev.sourceUrl)}`} onPointerDown={(e) => e.stopPropagation()}>↗</a>}
+              {ev?.sourceUrl && <a className="srci" href={ev.sourceUrl} target="_blank" rel="noreferrer" title={`Open ${hostOf(ev.sourceUrl)}`} onPointerDown={(e) => e.stopPropagation()}><SiteLogo site={hostOf(ev.sourceUrl)} host={hostOf(ev.sourceUrl)} size={12} className="srci-ic" /></a>}
             </div>
           </div>
           {(onMap || target.kind === 'company' || target.kind === 'niche') && <button className="btn xs draft" onClick={() => setOpen(isOpen ? null : r.personId)} aria-label={`Draft a message to ${to}`} title={`Draft a message to ${to}`}>
