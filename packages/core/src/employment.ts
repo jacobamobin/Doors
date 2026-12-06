@@ -89,7 +89,7 @@ export function isLocationLike(s: string | null | undefined, location?: string |
   const t = (s ?? '').trim();
   if (!t) return false;
   if (location && t.toLowerCase() === location.trim().toLowerCase()) return true;
-  if (/[@|]|\b(?:at|engineer|developer|founder|student|intern|designer|manager|lead|cto|ceo|scientist|researcher|analyst|swe|cs)\b/i.test(t)) return false;
+  if (/[@|]|\b(?:university|college|school|institute|polytechnic|academy|at|engineer|developer|founder|student|intern|designer|manager|lead|cto|ceo|scientist|researcher|analyst|swe|cs)\b/i.test(t)) return false;
   return /\b(?:toronto|ontario|canada|waterloo|markham|mississauga|brampton|scarborough|vaughan|ottawa|montr[eé]al|vancouver|gta|richmond hill|oakville|hamilton|london|kitchener|usa|united states|new york|san francisco|bay area|quebec|british columbia|alberta|calgary|edmonton)\b/i.test(t) && t.split(/\s+/).length <= 6;
 }
 

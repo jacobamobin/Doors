@@ -461,7 +461,7 @@ function peopleMatching(g: Graph, phraseIn: string, step: (s: Step) => void): An
   const hits: { id: string; why: string }[] = [];
   for (const p of Object.values(g.people)) {
     if (p.id === g.meId || p.hidden) continue;
-    const f = [p.school, p.role, p.company && p.jobTitle ? `${p.jobTitle} at ${p.company}` : p.company, p.headline].find((x) => x && re.test(x));
+    const f = [p.school, p.role, p.company && p.jobTitle ? `${p.jobTitle} at ${p.company}` : p.company, p.headline].find((x) => x && re.test(x) && !isLocationLike(x, p.location));
     if (f) hits.push({ id: p.id, why: f.length > 90 ? `${f.slice(0, 90).replace(/\s+\S*$/, '')}...` : f });
   }
   hits.sort((a, b) => Number(known.has(b.id)) - Number(known.has(a.id)) || g.people[a.id].name.localeCompare(g.people[b.id].name));
@@ -554,7 +554,15 @@ export async function followUpAnswer(g: Graph, text: string, refs: NodeRef[], se
     // only a person (by a resolved pronoun or a full name in the graph); "what is HackAI" and "who is going" are other questions
     if (!/\b(?:going|registered|at|here|there|coming|on|happening|up|my|best|good|the most)\b/i.test(phrase)) {
       const p = personIn(g, phrase, refs);
-      if (p && p.id !== g.meId) return aboutPerson(g, p, step);
+      if (p && p.id !== g.meId) {
+        const ans = await aboutPerson(g, p, step);
+        // "what is X working on right now": public pages are not live, so say so first, then what they do show
+        if (/\b(?:right now|now|these days|lately|currently)\b/i.test(t) && ans.blocks[0]?.type === 'text') {
+          const b0 = ans.blocks[0];
+          return { ...ans, blocks: [{ ...b0, text: `I don't know what ${p.name} is working on right now; public pages only show past work. ${b0.text.replace(new RegExp(`^${p.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:\\s*`), 'Their profile: ')}` }, ...ans.blocks.slice(1)] };
+        }
+        return ans;
+      }
     }
   }
   return null;

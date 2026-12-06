@@ -125,6 +125,7 @@ describe('polish and verification', () => {
   test('no gendered pronouns, verbs fixed', () => {
     expect(degender('She works at Shopify and her team ships.')).toBe('They work at Shopify and their team ships.');
     expect(degender("He's building. Ask him.")).toBe("They're building. Ask them.");
+    expect(degender('Who is Ricky Patel and how is he connected?')).toBe('Who is Ricky Patel and how are they connected?');
   });
   test('the user is "you" in suggestions', () => {
     expect(asYou('Who did Jacob build with?', 'Jacob Mobin')).toBe('Who did you build with?');
@@ -182,6 +183,7 @@ describe('StreetPass and dates', () => {
     expect(isLocationLike('toronto', 'Toronto, Ontario')).toBe(true);
     expect(isLocationLike('Markham, Ontario, Canada')).toBe(true);
     expect(isLocationLike('Software Engineer')).toBe(false);
+    expect(isLocationLike('University of Waterloo')).toBe(false);
   });
   test('an event gives its full range', () => {
     expect(torontoRange('2026-12-05T01:00:00Z', '2026-12-06T20:00:00Z')).toBe('Fri Dec 4, 8:00 p.m. to Sun Dec 6, 3:00 p.m.');

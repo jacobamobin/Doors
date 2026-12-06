@@ -297,6 +297,27 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   const hq = await hackFast(text, g, step).catch(() => null);
   if (hq) { emit('answer', hq); emit('done', {}); return; }
 
+  // "Who are the judges at X?" / "who is hosting X?": the stored attendee list by role, no model. None stated: say so, and name the hosts.
+  const roleQ = /\bwho (?:are|were|is|was) (?:the )?(judges?|hosts?|organi[sz]ers?)\s+(?:at|of|for)\s+(.+?)\s*[?.!]*$/i.exec(text);
+  if (roleQ) {
+    const words = roleQ[2].toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !['the', 'a', 'an', 'this', 'that', 'event', 'hackathon'].includes(w));
+    const inG = words.length ? Object.values(g.events).find((e) => words.every((w) => e.name.toLowerCase().includes(w))) : undefined;
+    const ev = inG ? { id: inG.id, name: inG.name } : (await findEventsByWords(words, 1).catch(() => []))[0];
+    const list = ev ? await listAttendees(ev.id, { limit: 200 }).catch(() => null) : null;
+    if (ev && list) {
+      const role = /^judge/i.test(roleQ[1]) ? 'judge' : 'host';
+      step({ tool: 'attendees', label: `Looking up the ${role}s of ${ev.name}`, nodes: inG ? [{ kind: 'event', id: ev.id }] : [] });
+      const of = (r: string) => list.attendees.filter((x) => x.role === r && x.personId !== g.meId);
+      const rows = of(role), hosts = of('host');
+      const row = (x: (typeof rows)[number]) => ({ personId: x.personId, reason: `${x.role === 'judge' ? 'Judge' : 'Host'} at ${ev.name}`, sourceUrl: x.source || null });
+      const names = (xs: typeof rows) => xs.slice(0, 3).map((x) => x.name).join(xs.length === 2 ? ' and ' : ', ');
+      const answer: Answer = rows.length
+        ? { blocks: [{ type: 'text', text: `${rows.length} ${role}${rows.length === 1 ? '' : 's'} at ${ev.name} on its public pages: ${names(rows)}${rows.length > 3 ? ` and ${rows.length - 3} more` : ''}.` }, { type: 'people', title: `${role === 'judge' ? 'Judges' : 'Hosts'} at ${ev.name}`, people: rows.slice(0, 12).map(row) }], followUps: [`Who is at ${ev.name}?`, `Who should I team with at ${ev.name}?`] }
+        : { blocks: [{ type: 'text', text: `${ev.name}'s public pages don't name its ${role}s yet.${role === 'judge' && hosts.length ? ` Its host${hosts.length === 1 ? ' is' : 's are'} ${names(hosts)}, who would know.` : ''}` }, ...(role === 'judge' && hosts.length ? [{ type: 'people' as const, title: `Hosts at ${ev.name}`, people: hosts.slice(0, 6).map(row) }] : [])], followUps: [`Who is at ${ev.name}?`, ...(hosts[0] ? [`Draft a message to ${hosts[0].name}`] : [])] };
+      emit('answer', answer); emit('done', {}); return;
+    }
+  }
+
   // "Who is at X?" / "Who else is registered for X?": the stored attendee list (hosts, judges, project teams, public guests), no model.
   const atQ = /\bwho(?:'s| is| are| else is| else are)?\s+(?:else\s+)?(?:registered|going|attending|at|coming|signed up|joining)(?:\s+(?:for|to|at))?\s+(.+?)\s*[?.!]*$/i.exec(text)
     ?? /\bhow many (?:people|hackers|attendees|participants|folks)?\s*(?:are|have|were|is)?\s*(?:registered|going|attending|signed up|coming|at|there at|in)(?:\s+(?:for|to|at|in))?\s+(.+?)\s*[?.!]*$/i.exec(text);
@@ -604,7 +625,7 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
       const fromPast = pool.map((id) => ({ id, name: P(id)?.name, headline: P(id)?.headline, projects: pd[id]?.projects ?? [], hackathonsEntered: pd[id]?.hackathons ?? 0, sharedEventsWithMe: sharedHistory(g, g.meId, id).events.length }))
         .filter((r) => r.name && r.projects.length).sort((x, y) => y.sharedEventsWithMe - x.sharedEventsWithMe || y.hackathonsEntered - x.hackathonsEntered).slice(0, 10);
       const pub = await listAttendees(ev.id, { limit: 1 }).catch(() => null);
-      return { out: { event: ev.name, when: torontoRange(ev.startsAt, ev.endsAt), registeredCount: ev.attendeeCount ?? pub?.registeredCount ?? null, publicCount: pub?.total ?? null, namedInYourNetwork: rows.size, countsNote: 'registeredCount is how many registered (the list itself is not public); publicCount is how many people are tied to the event on public pages; namedInYourNetwork is how many of those are on the user\'s map. Never call namedInYourNetwork the number registered.', people: list, fromYourPastHackathons: fromPast, note: 'The people in `people` are confirmed at THIS event (registered with a project, hosts or judges): always list them first and ahead of anyone from fromYourPastHackathons, and give each a reason from its fields (shared past hackathons, the project, a shared teammate). Hosts (role host) are not teammates; label them as hosts. If few people have projects, give group 1 (confirmed here, ranked) then a second people block titled "From your past hackathons: likely worth a message" using fromYourPastHackathons with one-line project reasons.' }, label: `Checking who is at ${ev.name}`, nodes: [{ kind: 'event', id: ev.id }, ...list.slice(0, 8).map((p) => person(p.id))] };
+      return { out: { event: ev.name, when: torontoRange(ev.startsAt, ev.endsAt), registeredCount: ev.attendeeCount ?? pub?.registeredCount ?? null, publicCount: pub?.total ?? null, namedInYourNetwork: rows.size, countsNote: 'registeredCount is how many registered (the list itself is not public); publicCount is how many people are tied to the event on public pages; namedInYourNetwork is how many of those are on the user\'s map. Never call namedInYourNetwork the number registered or the number tied publicly: say it as "N of them are on your map".', people: list, fromYourPastHackathons: fromPast, note: 'The people in `people` are confirmed at THIS event (registered with a project, hosts or judges): always list them first and ahead of anyone from fromYourPastHackathons, and give each a reason from its fields (shared past hackathons, the project, a shared teammate). Hosts (role host) are not teammates; label them as hosts. If few people have projects, give group 1 (confirmed here, ranked) then a second people block titled "From your past hackathons: likely worth a message" using fromYourPastHackathons with one-line project reasons.' }, label: `Checking who is at ${ev.name}`, nodes: [{ kind: 'event', id: ev.id }, ...list.slice(0, 8).map((p) => person(p.id))] };
     }
     case 'path_between': {
       const steps = pathBetween(g, a.fromId, a.toId);

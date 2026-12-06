@@ -23,6 +23,8 @@ export function degender(text: string): string {
   t = t.replace(/\b(he|she)('s|’s)/gi, (m) => cap(m, "they're"));
   t = t.replace(/\b(he|she)\s+(?:(always|also|often|still|never|just|really|only|usually|recently|currently|previously|now)\s+)?(is|was|has|does|doesn't|isn't|wasn't|hasn't|[a-z]{3,}s)\b/gi, (_m, p: string, adv: string | undefined, v: string) =>
     `${cap(p, 'they')} ${adv ? `${adv} ` : ''}${plainVerb(v)}`);
+  // "is he", "was she", "has he", "does she" (questions): the verb agrees with "they"
+  t = t.replace(/\b(is|was|has|does|isn't|wasn't|hasn't|doesn't)\s+(he|she)\b/gi, (m, v: string) => `${cap(v, ({ is: 'are', was: 'were', has: 'have', does: 'do', "isn't": "aren't", "wasn't": "weren't", "hasn't": "haven't", "doesn't": "don't" } as Record<string, string>)[v.toLowerCase()] ?? v)} they`);
   t = t.replace(/\b(he|she)\b/gi, (m) => cap(m, 'they'));
   t = t.replace(/\b(himself|herself)\b/gi, (m) => cap(m, 'themself'));
   t = t.replace(/\b(his|hers)\b/gi, (m) => cap(m, m.toLowerCase() === 'hers' ? 'theirs' : 'their'));
@@ -52,7 +54,7 @@ export function asYou(text: string, me: string | null | undefined): string {
 }
 
 /** Sentences about the plumbing ("not a place in the graph", "door lookups don't apply", tool names) never reach the user. */
-const JARGON = /\b(?:not a (?:place|node|person|event) in (?:the|your) graph|door lookups?|graph tools?|tool results?|the (?:get_node|find_people|door|people_at|search_sources|ask_swarm) tool|node ids?|(?:an?|the) id\b|in the graph as a (?:place|node)|the swarm|swarm (?:agents?|did|returned|found)|stored pages?|GPU agents?)\b/i;
+const JARGON = /\b(?:not a (?:place|node|person|event) in (?:the|your) graph|door lookups?|graph tools?|tool results?|the (?:get_node|find_people|door|people_at|search_sources|ask_swarm) tool|node ids?|(?:an?|the) id\b|in the graph as a (?:place|node)|the swarm|swarm (?:agents?|did|returned|found)|stored pages?|GPU (?:agents?|lookups?|search(?:es)?|workers?)|timed out)\b/i;
 export function dropJargon(text: string): string {
   if (!JARGON.test(text)) return text;
   const kept = text.split(/(?<=[.!?])\s+/).filter((s) => !JARGON.test(s));
