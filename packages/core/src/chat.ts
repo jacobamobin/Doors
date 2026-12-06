@@ -605,10 +605,13 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
         return now <= (e.endsAt ? Date.parse(e.endsAt) : st + (e.kind === 'hackathon' ? 48 : 4) * 3600_000);
       };
       const inGraphHits = Object.values(g.events).filter((e) => hit(e.name)).map((e) => ({ id: e.id, name: e.name, when: torontoRange(e.startsAt, e.endsAt), onNow: onNow(e), ended: !!e.endsAt && Date.parse(e.endsAt) < now, inGraph: true, place: g.places[e.placeId ?? '']?.name ?? null, registeredCount: e.attendeeCount ?? null }));
-      if (inGraphHits.length) return { out: inGraphHits, label: `Looking for ${a.query}`, nodes: inGraphHits.map((e) => ({ kind: 'event' as const, id: e.id })) };
+      // only ended editions on your map: the current one (not on your map yet) is looked up too and listed first
+      if (inGraphHits.some((e) => !e.ended)) return { out: inGraphHits, label: `Looking for ${a.query}`, nodes: inGraphHits.map((e) => ({ kind: 'event' as const, id: e.id })) };
       const rows = await sql()`select name, url, starts_at, ends_at, kind from events where merged_into is null and name ilike ${'%' + words.join('%') + '%'} order by starts_at desc nulls last limit 3`;
       const out = rows.map((r) => ({ name: r.name, url: r.url, when: torontoRange(r.starts_at ? new Date(r.starts_at).toISOString() : null, r.ends_at ? new Date(r.ends_at).toISOString() : null), startsLocal: torontoDateTime(r.starts_at ? new Date(r.starts_at).toISOString() : null, r.ends_at ? new Date(r.ends_at).toISOString() : null), onNow: onNow({ startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null, endsAt: r.ends_at ? new Date(r.ends_at).toISOString() : null, kind: r.kind }), inGraph: false, hint: 'Not in this graph yet: finish with a confirm block {type:"confirm",action:"add_event",label,payload:{url}}.' }));
-      return { out: out.length ? out : { none: true }, label: `Looking for ${a.query}`, nodes: [] };
+      const newer = out.filter((e) => !inGraphHits.some((x) => x.name === e.name && x.when === e.when));
+      const all = [...newer, ...inGraphHits];
+      return { out: all.length ? all : { none: true }, label: `Looking for ${a.query}`, nodes: inGraphHits.map((e) => ({ kind: 'event' as const, id: e.id })) };
     }
     case 'people_at': {
       const ev = g.events[a.eventId];

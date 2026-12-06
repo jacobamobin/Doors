@@ -56,9 +56,9 @@ export function asYou(text: string, me: string | null | undefined): string {
 /** Sentences about the plumbing ("not a place in the graph", "door lookups don't apply", tool names) never reach the user. */
 const JARGON = /\b(?:not a (?:place|node|person|event) in (?:the|your) graph|door lookups?|graph tools?|tool results?|the (?:get_node|find_people|door|people_at|search_sources|ask_swarm) tool|node ids?|(?:an?|the) id\b|in the graph as a (?:place|node)|the swarm|swarm (?:agents?|did|returned|found)|stored pages?|graph neighbou?rs?|GPU (?:agents?|lookups?|search(?:es)?|workers?)|timed out)\b/i;
 export function dropJargon(text: string): string {
-  if (!JARGON.test(text)) return text;
-  const kept = text.split(/(?<=[.!?])\s+/).filter((s) => !JARGON.test(s));
-  return kept.join(' ').trim();
+  const kept = JARGON.test(text) ? text.split(/(?<=[.!?])\s+/).filter((s) => !JARGON.test(s)).join(' ').trim() : text;
+  // the user's word for it is the map
+  return kept.replace(/\b(Y|y)our (?:session )?graph\b/g, (_m, y: string) => `${y}our map`).replace(/\b(not )?in your map\b/gi, (_m, n?: string) => `${n ?? ''}on your map`);
 }
 
 const words = (s: string) => new Set(s.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter((w) => w.length > 2));

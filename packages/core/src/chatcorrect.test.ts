@@ -159,6 +159,7 @@ describe('polish and verification', () => {
   });
   test('jargon sentences are dropped', () => {
     expect(dropJargon('RBC is not a place in the graph. Nobody you know works there.')).toBe('Nobody you know works there.');
+    expect(dropJargon('It is live now and not in your graph yet.')).toBe('It is live now and not on your map yet.');
   });
   test('a sentence with a number or name missing from the evidence is unsupported', () => {
     const ev = 'Sam Lee built Parallax with you. connectionCount 4';
