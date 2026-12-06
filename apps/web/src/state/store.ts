@@ -35,6 +35,10 @@ export interface RoomsState {
   sessionId: string | null;
   candidates: Candidate[] | null;
   pickedEmpty: boolean;
+  /** the candidate you picked: its photo is shown during the launch (you chose it), its handles mark your own profiles */
+  picked: Candidate | null;
+  /** performance.now() at the pick (the run starts then; the slides may come before the launch) */
+  pickedAt: number | null;
   graph: Graph | null;
   index: Index | null;
   /** node id → clock time it appeared on screen; the first-run sequence paces these. */
@@ -267,6 +271,8 @@ export const useRooms = create<RoomsState>((set, get) => {
     sessionId: null,
     candidates: null,
     pickedEmpty: false,
+    picked: null,
+    pickedAt: null,
     graph: null,
     index: null,
     revealed: new Map(),
@@ -319,12 +325,14 @@ export const useRooms = create<RoomsState>((set, get) => {
     async pick(candidateId) {
       const id = get().sessionId;
       if (!id) return;
-      const empty = !!get().candidates?.find((c) => c.id === candidateId)?.empty;
+      const chosen = get().candidates?.find((c) => c.id === candidateId);
+      const empty = !!chosen?.empty;
       readyWanted = false;
       // the onboarding slides come first, once per session; the pick is sent and the stream opened right away either way
       const intro = !onboardingSeen(id);
       if (intro) markOnboardingSeen(id);
-      set(intro ? { onboarding: true, pickedEmpty: empty } : { phase: 'building', builtAt: clock.now, pickedEmpty: empty });
+      const at = { picked: chosen ?? null, pickedAt: performance.now() };
+      set(intro ? { onboarding: true, pickedEmpty: empty, ...at } : { phase: 'building', builtAt: clock.now, pickedEmpty: empty, ...at });
       lastAgentAt = clock.now;
       buildDone = null;
       firmReady = false;

@@ -58,6 +58,10 @@ export interface Swarm {
     width: number | null; tokens: number | null; endsAt: number | null; startedAt: number | null;
     /** core's run fields: the most lanes it may grow to, lanes busy now, the model id as the endpoint reports it, where it runs */
     maxWidth?: number | null; inUse?: number | null; model?: string | null; gpuLabel?: string | null; active?: boolean | null;
+    /** the run is set up but has not started (core sends it in the first reply after a pick); model calls in flight now */
+    planned?: boolean | null; callsInFlight?: number | null;
+    /** the most lanes the run had at once */
+    peak?: number | null;
   } | null;
 }
 
@@ -78,6 +82,8 @@ export function sourceOf(url: string | null, agent = ''): string {
   if (/lu\.?ma|luma/.test(s)) return 'Luma';
   if (/github/.test(s)) return 'GitHub';
   if (/linkedin/.test(s)) return 'LinkedIn';
+  if (/instagram/.test(s)) return 'Instagram';
+  if (/tiktok/.test(s)) return 'TikTok';
   if (/eventbrite/.test(s)) return 'Eventbrite';
   return host ? host.split('.').slice(-2, -1)[0].replace(/^\w/, (c) => c.toUpperCase()) : 'Web';
 }
@@ -128,7 +134,8 @@ function runOf(r: Record<string, unknown>, t: Record<string, unknown>, agents: S
   const startedAt = tms(o.startedAt) ?? tms(r.startedAt);
   const maxWidth = num(o.maxWidth), inUse = num(o.slotsInUse) ?? num(o.inUse);
   const model = sstr(o.model), gpuLabel = sstr(o.gpuLabel), active = typeof o.active === 'boolean' ? o.active : null;
-  return width == null && tok == null && endsAt == null && maxWidth == null ? null : { width, tokens: tok, endsAt, startedAt, maxWidth, inUse, model, gpuLabel, active };
+  const planned = o.planned === true ? true : null, callsInFlight = num(o.gpuCallsInFlight), peak = num(o.peak);
+  return width == null && tok == null && endsAt == null && maxWidth == null ? null : { width, tokens: tok, endsAt, startedAt, maxWidth, inUse, model, gpuLabel, active, planned, callsInFlight, peak };
 }
 
 function normalize(raw: unknown): Swarm | null {
