@@ -2,14 +2,16 @@
 /**
  * "How it works": a short onboarding sequence of four slides shown once per session, right after the pick and
  * before the launch sequence. The pick itself is already sent when these appear (store.pick), so the session's
- * agents are at work the whole time. Each slide is clicked through (button, Enter, Space, →; ← goes back; swipe
- * on touch); the last button hands over to the launch sequence (store.finishOnboarding).
+ * agents are at work the whole time. Each slide is clicked through (button, Enter, →; ← goes back; swipe
+ * on touch); Space holds the slide's animation and continues it (presenter controls); the last button hands over to the launch sequence (store.finishOnboarding).
  *
  * Every statement here is a fixed fact about the setup. The only live numbers are on the last slide, read from
  * this session's own GET /api/sessions/:id/swarm (run.width, run.slotsInUse, run.tokensThisRun) while that slide
  * is open; a missing value is not shown.
  */
 import './how-it-works.css';
+import { presenterKey, setHeld, toggleHeld } from '@/state/presenter';
+import { PresenterHint } from './PresenterHint';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
 import { isFixture } from '@/state/api';
@@ -50,6 +52,7 @@ export function HowItWorks() {
   useEffect(() => { if (shown) root.current?.focus({ preventScroll: true }); }, [shown]);
 
   const finish = useCallback(() => {
+    setHeld(false);
     setLeaving(true);
     useRooms.getState().finishOnboarding();
     setTimeout(() => setShown(false), LEAVE_MS);
@@ -63,8 +66,9 @@ export function HowItWorks() {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       // a focused button already answers Enter and Space with its own click
       const onButton = e.target instanceof HTMLButtonElement && root.current?.contains(e.target);
-      if (e.key === 'ArrowRight' || ((e.key === 'Enter' || e.key === ' ') && !onButton)) { e.preventDefault(); e.stopPropagation(); next(); }
-      else if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); back(); }
+      if (e.key === ' ' && presenterKey(e)) { e.preventDefault(); e.stopPropagation(); toggleHeld(); return; }
+      if (e.key === 'ArrowRight' || (e.key === 'Enter' && !onButton)) { e.preventDefault(); e.stopPropagation(); setHeld(false); next(); }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); setHeld(false); back(); }
     };
     window.addEventListener('keydown', k, true);
     return () => window.removeEventListener('keydown', k, true);
@@ -127,6 +131,7 @@ export function HowItWorks() {
           </button>
         </div>
       </footer>
+      <PresenterHint />
     </div>
   );
 }

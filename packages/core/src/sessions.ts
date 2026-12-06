@@ -2,7 +2,7 @@ import { sql } from './sql';
 import { sessionSwarm, swarmForget } from './swarm';
 import { agentTotals } from './swarmrun';
 import { upsertPerson, addEdge, HERE_NOW, LUMA_GOING, forgetGraphs } from './db';
-import { emptyCandidate, normName, type Candidate } from './candidates';
+import { emptyCandidate, heldCandidates, normName, type Candidate } from './candidates';
 import { PgJobStore } from './queue.pg';
 import { enqueue, type EnqueueOutcome } from './queue';
 import { classifyEventUrl, classifyUserEventUrl } from './luma';
@@ -31,6 +31,8 @@ export async function getSession(id: string) {
   return s ?? null;
 }
 
+const CANDIDATE_CAP_MS = Number(process.env.CANDIDATE_CAP_MS ?? 12_000);
+
 export async function getCandidates(sessionId: string): Promise<{ status: 'pending' | 'ready'; candidates: Candidate[]; stillLooking?: boolean } | null> {
   const s = await getSession(sessionId);
   if (!s) return null;
@@ -39,6 +41,10 @@ export async function getCandidates(sessionId: string): Promise<{ status: 'pendi
   if (job?.status === 'done') return { status: 'ready', candidates: await pinnedPhotos((job.result?.data?.candidates as Candidate[]) ?? [emptyCandidate(s.name_input)]), ...(job.result?.data?.partial ? { stillLooking: true } : {}) };
   // A dead lookup must not trap the user: they can still start from their name.
   if (job?.status === 'dead') return { status: 'ready', candidates: [emptyCandidate(s.name_input)] };
+  // Hard cap from the moment the name was typed (CANDIDATE_CAP_MS, 12 s), queue wait and worker restarts included:
+  // past it the page gets the people we already hold plus "start from my name", marked stillLooking; later polls bring the full list.
+  const [age] = await sql()`select extract(epoch from now() - created_at) * 1000 as ms from sessions where id = ${sessionId}`;
+  if (Number(age?.ms ?? 0) >= CANDIDATE_CAP_MS) return { status: 'ready', candidates: [...(await pinnedPhotos(await heldCandidates(s.name_input))), emptyCandidate(s.name_input)], stillLooking: true };
   return { status: 'pending', candidates: [] };
 }
 
@@ -55,8 +61,9 @@ async function pinnedPhotos(cands: Candidate[]): Promise<Candidate[]> {
 export async function pickCandidate(sessionId: string, candidateId: string): Promise<{ personId: string } | { error: string }> {
   const s = await getSession(sessionId);
   if (!s) return { error: 'unknown session' };
-  const got = await getCandidates(sessionId);
-  const cand = got?.status === 'ready' ? got.candidates.find((c) => c.id === candidateId) : undefined;
+  // "Start with just my name" never waits for the lookup: it needs nothing the lookup finds.
+  const got = candidateId === 'empty' ? null : await getCandidates(sessionId);
+  const cand = candidateId === 'empty' ? emptyCandidate(s.name_input) : got?.status === 'ready' ? got.candidates.find((c) => c.id === candidateId) : undefined;
   if (!cand) return { error: 'unknown candidate' };
   const db = sql();
   // A person we already hold is picked as that row.

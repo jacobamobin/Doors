@@ -23,6 +23,8 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
+import { presenterKey, setHeld, shiftClock, toggleHeld, usePresenter, vnow } from '@/state/presenter';
+import { PresenterHint } from './PresenterHint';
 import { world } from '@/world/instance';
 import { Counter } from './Panels';
 import { DoorMark } from './Companion';
@@ -43,12 +45,14 @@ export const LAUNCH_MIN_MS = 12_000;
 /** when each phase starts (ms into the sequence): agents dispatching, your profiles, sites and pages, people found */
 export const PHASES = [0, 2500, 5500, 8500] as const;
 /** your profiles resolve one by one, this far apart */
-const PROFILE_STEP_MS = 450;
+const PROFILE_STEP_MS = 300;
 /** the fully lit state is held this long before the sources view */
-export const LAUNCH_LIT_MS = 1000;
+export const LAUNCH_LIT_MS = 1500;
 /** pages and counters stream in from the third phase until this point (then the fully lit state holds) */
 const STREAM_FROM = PHASES[2];
-const STREAM_MS = LAUNCH_MIN_MS - LAUNCH_LIT_MS;
+/** every phase ends on a still frame this long before the next one starts (presenter pacing) */
+export const PHASE_STILL_MS = 1500;
+const STREAM_MS = PHASES[3] - PHASE_STILL_MS;
 /** the sequence moves on to the sources view by this point at the latest, even if a late burst is still landing */
 export const LAUNCH_MAX_MS = 14_000;
 /** the hold on the ring-style sources view before the map ("Open my map" ends it early) */
@@ -140,7 +144,8 @@ export function Launch() {
     const p = prev.current;
     prev.current = phase;
     if (p === 'candidates' && phase === 'building') {
-      setT0(performance.now());
+      setHeld(false);
+      setT0(vnow());
       litSince = null;
       runOver = false;
       setStage('seq');
@@ -176,7 +181,8 @@ export function Launch() {
   useEffect(() => {
     if (!stage || stage === 'reveal' || t0 == null) return;
     const id = setInterval(() => {
-      const n = performance.now();
+      if (usePresenter.getState().held) return;
+      const n = vnow();
       const el = n - t0;
       const s = useRooms.getState();
       if (s.phase === 'ready' && skipped.current) { reveal(); return; }
@@ -202,13 +208,33 @@ export function Launch() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stage, t0, beat?.t0]);
 
-  // Esc skips to the reveal
+  // Esc skips to the reveal; presenter controls: Space holds and continues, → steps to the next phase, ← replays
+  // this one (or the one before, right at its start)
   useEffect(() => {
     if (stage !== 'seq' && stage !== 'beat') return;
-    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); skip(); } };
-    window.addEventListener('keydown', k);
-    return () => window.removeEventListener('keydown', k);
-  }, [stage]);
+    const k = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); setHeld(false); skip(); return; }
+      if (!presenterKey(e) || t0 == null) return;
+      e.preventDefault();
+      if (e.key === ' ') { toggleHeld(); return; }
+      const n = vnow();
+      if (stage === 'seq') {
+        const el = n - t0;
+        const i = PHASES.filter((p) => el >= p).length - 1;
+        if (e.key === 'ArrowRight') shiftClock((i + 1 < PHASES.length ? PHASES[i + 1] : LAUNCH_MAX_MS) - el);
+        else shiftClock((el - PHASES[i] < 700 && i > 0 ? PHASES[i - 1] : PHASES[i]) - el);
+      } else if (beat) {
+        if (e.key === 'ArrowRight') { setHeld(false); openMap(); }
+        else shiftClock(beat.t0 - n);
+      }
+    };
+    // capture, so the map under the cover never turns on ← / → (its own handler skips a handled key)
+    window.addEventListener('keydown', k, true);
+    return () => window.removeEventListener('keydown', k, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stage, t0, beat?.t0]);
+  // the hold never outlives the launch
+  useEffect(() => { if (!stage || stage === 'reveal') setHeld(false); }, [stage]);
 
   // leaving the app mid-sequence (a fresh start) clears it
   useEffect(() => {
@@ -223,6 +249,7 @@ export function Launch() {
       {seq && t0 != null && <Sequence t0={t0} out={seq === 'out'} onSkip={skip} />}
       {beat && <SourcesBeat t0={beat.t0} out={beat.out} onOpen={openMap} onSkip={skip} />}
       {ripple && <Ripple key={ripple.key} x={ripple.x} y={ripple.y} />}
+      {(stage === 'seq' || stage === 'beat') && <PresenterHint />}
     </>
   );
 }
@@ -309,7 +336,7 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
   const still = useMemo(reduced, []);
   const [, tick] = useState(0);
   useEffect(() => { const id = setInterval(() => tick((n) => n + 1), 150); return () => clearInterval(id); }, []);
-  const now = performance.now();
+  const now = vnow();
   const el = now - t0;
   const all = useMemo(() => (swarm?.agents ?? []).filter((a) => a.url || a.title), [swarm?.agents]);
   const run = swarm?.run;
@@ -402,6 +429,7 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
   // ── people found, as their photos appear in the session's graph ──
   const firstFace = useRef<number | null>(null);
   const withPhotos = graph ? Object.values(graph.people).filter((q) => q.id !== graph.meId && q.photoUrl) : [];
+  if (firstFace.current != null && now < firstFace.current) firstFace.current = null; // ← replayed this phase
   if (withPhotos.length && firstFace.current == null && (still || el >= PHASES[3])) firstFace.current = now;
   const faceN = still ? withPhotos.length : firstFace.current == null ? 0 : Math.min(withPhotos.length, 1 + Math.floor((now - firstFace.current) / 220));
   const faces = withPhotos.slice(0, Math.min(14, faceN));
@@ -428,9 +456,10 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
           <span className="ln-kicker"><span className="sw-pdot live" />{where ? `Live on ${where}` : 'Live'}{fleet?.mock && <span className="flt-mock">mock data</span>}</span>
           <h1>{heading}</h1>
           {run?.modelCalls != null && (
-            <div className="ln-calls" aria-label={`${run.modelCalls} model calls this run`}>
+            <div className="ln-calls" aria-label={`${run.modelCalls} model calls this run${run.inUse != null && run.maxWidth != null ? `, ${run.inUse} of ${run.maxWidth} GPU slots in use` : ''}`}>
               <b className="tnum"><Counter value={run.modelCalls} /></b><span>calls</span>
-              {run.callsPerSecond != null && <small className="tnum">{fmtRate(run.callsPerSecond)} per second</small>}
+              {run.inUse != null && run.maxWidth != null && <><span className="ln-sep" aria-hidden>·</span><b className="tnum"><Counter value={run.inUse} /></b><span>of {run.maxWidth} GPU slots</span></>}
+              {!!run.callsPerSecond && <small className="tnum">{fmtRate(run.callsPerSecond)} per second</small>}
             </div>
           )}
           <p>{runOver ? 'Read' : 'Reading'} the public web for {first}{stored > 0 ? `, with ${plural(stored, 'page')} already in memory` : ''}.</p>
@@ -483,8 +512,8 @@ function SourcesBeat({ t0, out, onOpen, onSkip }: { t0: number; out: boolean; on
   const agents = useMemo(() => swarm?.agents ?? [], [swarm?.agents]);
   const tracks = useLaunches(agents, true);
   const still = useMemo(reduced, []);
-  const [now, setNow] = useState(() => performance.now());
-  useEffect(() => { const id = setInterval(() => setNow(performance.now()), 160); return () => clearInterval(id); }, []);
+  const [now, setNow] = useState(() => vnow());
+  useEffect(() => { const id = setInterval(() => setNow(vnow()), 160); return () => clearInterval(id); }, []);
   const ready = useRooms((s) => s.phase === 'ready');
   const pages = agents.filter((a) => (a.url || a.title) && (a.status === 'done' || a.status === 'cached'));
   const sites = new Set(pages.map(siteLabel)).size;

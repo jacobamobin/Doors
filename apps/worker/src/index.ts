@@ -21,6 +21,8 @@ process.on('SIGINT', () => (stopping = true));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let running = 0;
 let claimFails = 0;
+/** Job kinds a person is waiting on: they run in the database priority lane. Declared before the loop below, which uses it. */
+const PRIORITY = new Set(['resolve_candidates']);
 let ran = 0;
 
 const reaper = setInterval(async () => {
@@ -34,7 +36,7 @@ const reaper = setInterval(async () => {
 // outside the job loop's slots. Ready never waits on it: its rows sit at depth 3.
 const liveRuns = new Set<string>();
 // The collector's calls in flight count against the same GPU ceiling (it publishes them every second; it also pauses for live runs).
-setInterval(async () => { try { gpu.external = await readExternalInflight(db as never); } catch { gpu.external = 0; } }, 1000);
+const externalPoll = setInterval(async () => { try { gpu.external = await readExternalInflight(db as never); } catch { gpu.external = 0; } }, 1000);
 const swarmLoop = gpuConfigured() && process.env.SWARM_OFF !== '1' ? setInterval(async () => {
   if (stopping) return;
   try {
@@ -74,7 +76,6 @@ while (!stopping) {
 }
 
 /** Starts one job without waiting for it. Returns false when the queue was empty. */
-const PRIORITY = new Set(['resolve_candidates']);
 async function runOneDetached(): Promise<boolean> {
   // Claims and name lookups never wait behind a live run's queued queries.
   const job = await withDbPriority(() => store.claim());
@@ -90,6 +91,9 @@ while (running > 0) await sleep(200);
 clearInterval(reaper);
 if (swarmLoop) clearInterval(swarmLoop);
 clearInterval(slotLog);
+clearInterval(externalPoll);
 while (liveRuns.size) await sleep(200);
 await db.end();
 console.log('worker stopped, jobs run:', ran);
+// Every timer above is cleared and the pool is closed; exit anyway so a timer or socket left open in a library never holds the process.
+process.exit(0);
