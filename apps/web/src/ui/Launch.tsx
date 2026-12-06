@@ -35,6 +35,7 @@ import { SourceRings } from './swarm/SourceRings';
 import { useLaunches } from './swarm/Swarm';
 import { paced } from './launchPace';
 import { useImg } from './useImg';
+import { SiteLogo } from './SiteLogo';
 import { portraitSrc } from '@/world/atlas';
 import { AgentCloud, iconSrc, type CloudNode } from './swarm/Cloud';
 import { laneNode, photoIndex, rowNode } from './swarm/cloud-nodes';
@@ -278,11 +279,10 @@ const ICON_HOST: Record<string, string> = { Devpost: 'devpost.com', GitHub: 'git
 interface Site { site: string; host: string; pages: number; mem: number; reading: number; titles: string[] }
 
 function Tile({ s, now, i }: { s: Site; now: number; i: number }) {
-  const icon = useImg(iconSrc(s.host));
   const title = s.titles.length ? s.titles[Math.floor(now / 2600 + i) % s.titles.length] : null;
   return (
     <div className="lt" style={{ ['--i' as string]: i }}>
-      <span className="lt-ic">{icon ? <img src={icon} alt="" /> : <i>{s.site.charAt(0)}</i>}</span>
+      <SiteLogo site={s.site} host={s.host} size={18} className="lt-ic" />
       <span className="lt-tx">
         <span className="lt-hd"><b>{s.site}</b><span className="lt-n tnum"><Counter value={s.pages} /></span></span>
         <span className="lt-sub">
@@ -310,10 +310,9 @@ export function ProfileRow({ rows, profiles, shown = Infinity, className = '' }:
 type SwarmProfileList = SwarmProfile[] | null;
 /** wait: not reached yet in the sequence's profile phase (shown without a status, never a guessed one) */
 function ProfileChip({ p, wait }: { p: Profile; wait: boolean }) {
-  const icon = useImg(iconSrc(p.host));
   return (
     <span className={`lp ${wait ? 'lp-wait' : `lp-${p.state}`}`} title={p.url ?? undefined}>
-      <span className="lp-ic">{icon ? <img src={icon} alt="" /> : <i>{p.site.charAt(0)}</i>}</span>
+      <SiteLogo site={p.site} host={p.host} size={18} className="lp-ic" />
       <span className="lp-tx"><b>{p.site}</b><span>{wait ? '\u00a0' : PROFILE_WORDS[p.state]}</span></span>
     </span>
   );

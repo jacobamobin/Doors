@@ -4,6 +4,8 @@ import { loadImage } from './images';
 import type { NodeRef } from '@rooms/core';
 import { initials, portraitSrc, tint } from '@/world/atlas';
 import { grabbable } from './drag';
+import { hostname } from './url';
+import { SiteLogo } from './SiteLogo';
 
 export function Avatar({ name, photoUrl, size = 32, refNode, kind, onClick }: {
   name: string;
@@ -37,18 +39,14 @@ export function Avatar({ name, photoUrl, size = 32, refNode, kind, onClick }: {
 }
 
 export function hostOf(url: string): string {
-  try {
-    return new URL(url).hostname.replace(/^www\./, '');
-  } catch {
-    return url;
-  }
+  return hostname(url) ?? url;
 }
 
 export function SourceLink({ url, label }: { url: string; label?: string }) {
   if (!url) return null;
   return (
     <a className="src" href={url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()} title={url}>
-      <svg width="9" height="9" viewBox="0 0 10 10" fill="none"><path d="M3.5 1.5h5v5M8.5 1.5 2 8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
+      <SiteLogo site={hostOf(url)} host={hostOf(url)} size={12} className="src-ic" />
       {label ?? hostOf(url)}
     </a>
   );

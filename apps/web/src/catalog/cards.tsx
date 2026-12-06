@@ -13,6 +13,7 @@ import { MessagePreview } from './MessagePreview';
 import { pickChannel, type Draft } from './draft';
 import { prefetchDraft } from '@/state/api';
 import { LinkIcons, metaLine } from '@/ui/PersonMeta';
+import { BrandMark } from '@/ui/brands';
 
 const fmt = (iso: string | null, o: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', year: 'numeric' }) => (iso ? new Date(iso).toLocaleDateString('en-CA', o) : '');
 const P = (id: string): NodeRef => ({ kind: 'person', id });
@@ -215,7 +216,7 @@ export function IntroCard({ personId, why, history, path, draft: given, openDraf
       )}
       {!h.events.length && (steps && steps.length ? <div className="ipath"><div className="sect">The way in</div><PathView from={g.meId} to={personId} given={steps} /></div> : <div className="sub">No shared rooms yet.</div>)}
       <div className="acts" style={{ marginTop: 12 }}>
-        <button className={`btn sm ${draft ? '' : 'accent'}`} onClick={() => setDraft(!draft)}>{draft ? 'Hide draft' : bridge ? `Ask ${first(bridge.name)} for an intro` : `Draft message to ${nm}`}</button>
+        <button className="btn sm draft" onClick={() => setDraft(!draft)}>{!draft && <BrandMark site={given?.draft.channel ?? pickChannel(bridge ?? p, bridge ? 'in' : 'hi')} size={14} />}{draft ? 'Hide draft' : bridge ? `Ask ${first(bridge.name)} for an intro` : `Draft message to ${nm}`}</button>
         {(p.devpost || p.github) && <SourceLink url={p.devpost ? `https://devpost.com/${p.devpost}` : `https://github.com/${p.github}`} />}
       </div>
       {/* the agent's own draft when it wrote one (for an intro: to the bridge, about the person) */}

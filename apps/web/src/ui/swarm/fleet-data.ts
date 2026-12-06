@@ -10,6 +10,7 @@
  *     finding?: { claim, quote, source, verified?, newPerson? } }
  * Pure: no React, no store, so it is tested on its own.
  */
+import { hostname } from '../url';
 
 export type Tool = 'search' | 'fetch' | 'read' | 'save' | 'verify' | 'think' | 'other';
 export type FleetState = Tool | 'idle' | 'done' | 'failed' | 'recalled';
@@ -66,7 +67,7 @@ const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
 const time = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && Number.isFinite(Date.parse(v)) ? Date.parse(v) : null);
-export const hostOf = (u: string | null): string | null => { try { return u ? new URL(u).hostname.replace(/^www\./, '') : null; } catch { return null; } };
+export const hostOf = (u: string | null): string | null => hostname(u);
 
 export function toolOf(name: string | null): Tool {
   const n = (name ?? '').toLowerCase();

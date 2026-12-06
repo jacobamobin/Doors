@@ -1,5 +1,8 @@
 'use client';
 import { visibleName } from './format';
+import { PersonRing } from './PersonRing';
+import { BrandMark } from './brands';
+import { pickChannel } from '@/catalog/draft';
 /**
  * A person's page in the companion: who they are, how you connect and the one thing to do about it, then
  * their socials, work and school, projects (with teammates you can walk to), events, the people they work
@@ -136,8 +139,10 @@ export function PersonView() {
       {err && !d && <p className="pv-err">{err}</p>}
       {d && (
         <>
-          <header className="pv-hd">
-            <Avatar name={d.person.name} photoUrl={d.person.photo} size={64} kind={tv?.tier === 'known' ? 'known' : tv?.tier === 'outside' ? 'outside' : undefined} />
+          <header className="pv-hd ring">
+            <PersonRing name={d.person.name} photo={d.person.photo} tone={tv?.tier} onOpen={open}
+              sites={d.socials.map((s) => { const h = s.kind === 'site' || s.kind === 'other' ? host(s.url) : null; return { url: s.url, site: h ?? SOCIAL[s.kind], host: h, title: `${SOCIAL[s.kind]}${s.handle ? `: ${s.handle}` : ''}` }; })}
+              people={d.people.map((p) => ({ id: p.id, name: p.name, photo: p.photo }))} />
             <div className="pv-id">
               <h2>{d.person.name}{d.person.sample && <span className="sp-tag">sample</span>}</h2>
               {d.person.headline && <p className="pv-head">{d.person.headline}</p>}
@@ -156,16 +161,10 @@ export function PersonView() {
                 </span>
               </div>
               {tv.evidence[0] && <p className="pv-ev one" title={tv.evidence[0].text}>{tv.evidence[0].text}</p>}
-              {action && <button type="button" className="btn primary pv-act" onClick={() => ask(action.q)}>{action.label}</button>}
+              {action && <button type="button" className={`btn pv-act ${tv?.tier === 'known' && !fromDoor ? 'draft' : 'primary'}`} onClick={() => ask(action.q)}>{tv?.tier === 'known' && !fromDoor && graph?.people[id] && <BrandMark site={pickChannel(graph.people[id], 'hi')} size={14} />}{action.label}</button>}
             </div>
           )}
           {busy && <p className="pv-live"><i className="dot live" />Agents reading about {first(d.person.name)}…</p>}
-
-          <Sect title="Socials" show={d.socials.length > 0}>
-            <div className="pv-chips">
-              {d.socials.map((s) => <a key={s.url} className="pv-chip" href={s.url} target="_blank" rel="noreferrer" title={`${SOCIAL[s.kind]}${s.handle ? `: ${s.handle}` : ''}`} aria-label={`${SOCIAL[s.kind]}${s.handle ? ` ${s.handle}` : ''} (opens in a new tab)`}><i className={`pv-ic k-${s.kind}`} aria-hidden>{SOCIAL[s.kind].charAt(0)}</i>{s.handle ? <span>{s.handle}</span> : <span>{SOCIAL[s.kind]}</span>}</a>)}
-            </div>
-          </Sect>
 
           <Sect title="Work and school" show={d.roles.length + d.schools.length > 0}>
             <ul className="pv-tl">

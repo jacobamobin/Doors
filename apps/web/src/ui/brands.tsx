@@ -37,6 +37,18 @@ const MARKS: Record<string, Mark> = {
       <path d="M10 9v6l5.2-3z" fill="#fff" />
     </>
   ),
+  imessage: () => (
+    <>
+      <rect width="24" height="24" rx="5.5" fill="#34C759" />
+      <path d="M12 5.2c-4.3 0-7.6 2.7-7.6 6.1 0 1.9 1 3.6 2.7 4.7-.2 1-.8 2-1.6 2.6 1.6.1 3-.5 4-1.4.8.2 1.6.3 2.5.3 4.3 0 7.6-2.8 7.6-6.2S16.3 5.2 12 5.2z" fill="#fff" />
+    </>
+  ),
+  gmail: () => (
+    <>
+      <rect x="2" y="5" width="20" height="14" rx="2.2" fill="#fff" stroke="rgba(20,20,30,0.16)" />
+      <path d="M3.6 6.8 12 13l8.4-6.2" fill="none" stroke="#EA4335" strokeWidth="2" strokeLinejoin="round" />
+    </>
+  ),
   medium: () => (
     <>
       <ellipse cx="7.2" cy="12" rx="5.6" ry="5.6" fill="#000" />
@@ -53,6 +65,7 @@ const KEY: Record<string, string> = {
   instagram: 'instagram', 'instagram.com': 'instagram',
   youtube: 'youtube', 'youtube.com': 'youtube', 'youtu.be': 'youtube',
   medium: 'medium', 'medium.com': 'medium',
+  imessage: 'imessage', gmail: 'gmail', 'gmail.com': 'gmail',
 };
 
 export function brandKey(nameOrHost: string | null | undefined): string | null {

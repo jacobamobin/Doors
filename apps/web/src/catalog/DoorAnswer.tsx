@@ -8,6 +8,9 @@ import { nodeName } from '@/state/graph';
 import { Avatar, hostOf } from '@/ui/Avatar';
 import { grabbable } from '@/ui/drag';
 import { MessagePreview } from './MessagePreview';
+import { pickChannel } from './draft';
+import { BrandMark } from '@/ui/brands';
+import { SiteLogo } from '@/ui/SiteLogo';
 import { metaLine } from '@/ui/PersonMeta';
 import { usePersonView } from '@/state/person';
 import { More } from './cards';
@@ -108,11 +111,11 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
               {via && <span className="route">{t === 'outside' ? 'best route' : 'via'} {via.name.split(' ')[0]}{introYes.includes(via.id) ? <span className="yes">Intro confirmed</span> : null}</span>}
               <span className="evt" title={ev?.text}><Linked text={ev?.text} /></span>
               {ev && <EvidenceQuote e={ev as unknown as Quoted} />}
-              {ev?.sourceUrl && <a className="srci" href={ev.sourceUrl} target="_blank" rel="noreferrer" title={`Open ${hostOf(ev.sourceUrl)}`} onPointerDown={(e) => e.stopPropagation()}>↗</a>}
+              {ev?.sourceUrl && <a className="srci" href={ev.sourceUrl} target="_blank" rel="noreferrer" title={`Open ${hostOf(ev.sourceUrl)}`} onPointerDown={(e) => e.stopPropagation()}><SiteLogo site={hostOf(ev.sourceUrl)} host={hostOf(ev.sourceUrl)} size={12} className="srci-ic" /></a>}
             </div>
           </div>
-          {(onMap || target.kind === 'company' || target.kind === 'niche') && <button className={`btn xs ${isOpen ? '' : 'ghost'}`} onClick={() => setOpen(isOpen ? null : r.personId)} aria-label={`Draft a message to ${to}`} title={`Draft a message to ${to}`}>
-            {isOpen ? 'Close' : <>Draft<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M1.5 6h8M6.5 2.5 10 6l-3.5 3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg></>}
+          {(onMap || target.kind === 'company' || target.kind === 'niche') && <button className="btn xs draft" onClick={() => setOpen(isOpen ? null : r.personId)} aria-label={`Draft a message to ${to}`} title={`Draft a message to ${to}`}>
+            {isOpen ? 'Close' : <><BrandMark site={pickChannel(via ?? p, via ? 'in' : 'hi')} size={12} />Draft</>}
           </button>}
         </div>
         {isOpen && <MessagePreview toId={via ? via.id : r.personId} aboutId={via ? r.personId : null} target={target} mode={mode} person={via ? undefined : p} />}

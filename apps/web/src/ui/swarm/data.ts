@@ -15,6 +15,7 @@ import type { AgentEvent, Graph } from '@rooms/core';
 import { useRooms } from '@/state/store';
 import { isFixture } from '@/state/api';
 import { cleanMsg } from '../format';
+import { hostname } from '../url';
 
 export type SwarmStatus = 'queued' | 'running' | 'extracting' | 'done' | 'failed' | 'cached';
 export interface SwarmAgent {
@@ -85,13 +86,11 @@ const CACHED = /\((?:cached|already researched)[^)]*\)/i;
 const STATUSES: SwarmStatus[] = ['queued', 'running', 'extracting', 'done', 'failed', 'cached'];
 const sstr = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
 const tms = (v: unknown): number | null => { const t = typeof v === 'string' ? Date.parse(v) : NaN; return Number.isFinite(t) ? t : null; };
-const hostname = (u: string | null) => { try { return u ? new URL(u).hostname.replace(/^www\./, '') : null; } catch { return null; } };
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 /** A source's short name, for clustering: Devpost, Luma, GitHub and the other known sites by name, else the site's domain. */
 export function sourceOf(url: string | null, agent = ''): string {
-  let host = '';
-  try { host = url ? new URL(url).hostname.replace(/^www\./, '') : ''; } catch { /* not a url */ }
+  const host = hostname(url) ?? '';
   const s = `${host} ${agent}`.toLowerCase();
   if (/devpost/.test(s)) return 'Devpost';
   if (/lu\.?ma|luma/.test(s)) return 'Luma';
