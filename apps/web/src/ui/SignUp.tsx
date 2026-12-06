@@ -117,8 +117,12 @@ function SignUpPanel({ onClose, onLanding, onWantName, onSaved, saved }: { onClo
             <Phones />
             <div className="su-copy">
               <h3>StreetPass</h3>
-              <p className="su-how">Here is how it works.</p>
               <p className="su-one">Who you crossed paths with, then the follow-up.</p>
+              <ol className="su-steps" aria-label="How StreetPass works">
+                <li className="s1"><i>1</i>You both turn StreetPass on</li>
+                <li className="s2"><i>2</i>You are within 40 m for 5 minutes</li>
+                <li className="s3"><i>3</i>You both get the pass, then a follow-up</li>
+              </ol>
               <ul className="su-facts chips" aria-label="StreetPass privacy">
                 <li title="Two members within about 40 m for 5 minutes count as a pass"><b>40 m</b> · 5 min</li>
                 <li title="Off until you turn it on, for this session">Off by default</li>
@@ -173,12 +177,14 @@ function SignUpPanel({ onClose, onLanding, onWantName, onSaved, saved }: { onClo
   );
 }
 
-/** Two phones with Doors open drift together; in range, an orange pulse links them and the pass card appears. */
+const PhoneFace = () => <svg className="sup-face" viewBox="0 0 32 32" aria-hidden><circle cx="16" cy="16" r="16" /><circle cx="16" cy="12.5" r="5.4" /><path d="M6.5 27.5c.9-5.6 4.8-8.6 9.5-8.6s8.6 3 9.5 8.6" /></svg>;
+
+/** Two phones with StreetPass on drift together; in range, an orange pulse links them and the pass card appears. The steps beside follow the same loop. */
 function Phones() {
   return (
     <div className="su-phones" aria-hidden>
-      <div className="sup-phone a"><i className="sup-notch" /><span className="sup-dot" /><b>Doors</b></div>
-      <div className="sup-phone b"><i className="sup-notch" /><span className="sup-dot" /><b>Doors</b></div>
+      <div className="sup-phone a"><i className="sup-notch" /><PhoneFace /><b>You</b><span className="sup-on">StreetPass on</span></div>
+      <div className="sup-phone b"><i className="sup-notch" /><PhoneFace /><b>Sam</b><span className="sup-on">StreetPass on</span></div>
       <span className="sup-ring" /><span className="sup-ring r2" />
       <div className="sup-card"><b>You and Sam</b> were both at <b>HackAI Toronto</b>, 6:40 pm</div>
       <span className="sup-ex">Example</span>

@@ -6,14 +6,14 @@ import { isToday, useStreetPass, type Pass } from '@/state/streetpass';
 import { Avatar } from './Avatar';
 import { openPerson } from './openPerson';
 
-export const SP_COPY = 'StreetPass: remember who you cross paths with at events. Only people who also turned it on. Turn off any time.';
+export const SP_COPY = 'Remember who you cross paths with at events. Only people who also turned it on are counted, and you can turn it off any time.';
 
 const TZ = 'America/Toronto';
 const day = (iso: string) => new Intl.DateTimeFormat('en-US', { timeZone: TZ, weekday: 'short', month: 'short', day: 'numeric' }).format(new Date(iso)).replace(',', '');
 const time = (iso: string) => new Intl.DateTimeFormat('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit' }).format(new Date(iso));
-const mins = (m: number) => (m < 1 ? 'under a minute' : `about ${Math.round(m)} min`);
-/** "HackAI Toronto @ StanHQ · Fri Dec 4, 8:05 PM · about 7 min" */
-export const passLine = (p: Pass, withDay = true) => `${p.eventName ?? p.placeName ?? 'Nearby'} · ${withDay ? `${day(p.firstAt)}, ` : ''}${time(p.firstAt)} · ${mins(p.minutes)}${p.count > 1 ? `, ${p.count} times` : ''}`;
+const mins = (m: number) => (m < 1 ? 'under 1 min' : `${Math.round(m)} min`);
+/** "Fri Dec 4, 8:05 PM · 7 min · HackAI Toronto @ StanHQ": the time first, so a narrow row never cuts it */
+export const passLine = (p: Pass, withDay = true) => `${withDay ? `${day(p.firstAt)}, ` : ''}${time(p.firstAt)} · ${mins(p.minutes)}${p.count > 1 ? ` · ${p.count} times` : ''} · ${p.eventName ?? p.placeName ?? 'Nearby'}`;
 export const strengthClass = (s: Pass['strength']) => (s === 'hung out' ? 'hung' : s);
 
 export function openPass(p: Pass) {
@@ -59,6 +59,9 @@ export function StreetPassButton() {
   );
 }
 
+type SpUiState = 'off' | 'on' | 'paused' | 'busy';
+const STATE_WORDS: Record<SpUiState, string> = { off: 'Off', on: 'On', paused: 'On · paused', busy: 'Saving…' };
+
 export function StreetPassPanel() {
   const s = useStreetPass();
   const located = useRooms((x) => x.located);
@@ -72,32 +75,37 @@ export function StreetPassPanel() {
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
   }, [s.open, s]);
+  const [more, setMore] = useState(false);
   const today = s.passes.filter(isToday);
   const earlier = s.passes.filter((p) => !isToday(p));
+  const earlierShown = more ? earlier : earlier.slice(0, 3);
+  // off, on, on but paused (location off), or switching
+  const state: SpUiState = s.busy ? 'busy' : !s.enabled ? 'off' : located ? 'on' : 'paused';
   const show = s.open && view === 'map';
   return (
     <section className={`sp-panel glass glass-strong ${show ? 'on' : ''}`} aria-label="StreetPass" aria-hidden={!show}>
       <header className="sp-hd">
         <div className="sp-title">StreetPass</div>
+        <span className={`sp-st ${state}`}>{STATE_WORDS[state]}</span>
         <button role="switch" aria-checked={s.enabled} className={`sp-switch ${s.enabled ? 'on' : ''}`} disabled={s.busy} onClick={() => void s.setEnabled(!s.enabled)} aria-label={s.enabled ? 'Turn StreetPass off' : 'Turn StreetPass on'}><i /></button>
         <button className="x" aria-label="Close" onClick={() => s.setOpen(false)}>
           <svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
         </button>
       </header>
       <p className="sp-copy">{SP_COPY}</p>
-      {s.enabled && !located && <p className="sp-note">Paused: StreetPass records only while location is on.</p>}
+      {s.enabled && !located && <p className="sp-note">Paused: StreetPass records only while your location is on. Turn location on with the pin at the top.</p>}
       {s.error && <p className="sp-note err">{s.error}</p>}
       {s.passes.some((p) => p.demo) && <p className="sp-note">Passes tagged <span className="sp-tag">sample</span> are demo data, not real records.</p>}
 
       <div className="sect">Today{today.length ? ` · ${today.length}` : ''}</div>
       {today.length ? (
-        <div className="sp-strip">{today.map((p) => <PassFace key={`${p.personId}${p.firstAt}`} p={p} />)}</div>
+        <div className="sp-list">{today.map((p) => <PassRow key={`r${p.personId}${p.firstAt}`} p={p} withDay={false} />)}</div>
       ) : <div className="sp-empty">{s.enabled ? 'No passes yet today.' : 'Nobody yet. Turn StreetPass on at an event.'}</div>}
-      {today.length > 0 && <div className="sp-list">{today.map((p) => <PassRow key={`r${p.personId}${p.firstAt}`} p={p} withDay={false} />)}</div>}
       {earlier.length > 0 && (
         <>
-          <div className="sect">Earlier</div>
-          <div className="sp-list">{earlier.map((p) => <PassRow key={`e${p.personId}${p.firstAt}`} p={p} />)}</div>
+          <div className="sect">Earlier · {earlier.length}</div>
+          <div className="sp-list">{earlierShown.map((p) => <PassRow key={`e${p.personId}${p.firstAt}`} p={p} />)}</div>
+          {earlier.length > 3 && <button type="button" className="sp-more" onClick={() => setMore(!more)}>{more ? 'Show fewer' : `Show ${earlier.length - 3} more`}</button>}
         </>
       )}
       <div className="sp-legend"><span className="sp-str brief">brief</span> under 3 min <span className="sp-str talked">talked</span> 3 to 20 min <span className="sp-str hung">hung out</span> longer</div>

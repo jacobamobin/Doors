@@ -1278,7 +1278,6 @@ a.att-row:hover, button.att-row:hover { background: rgba(255,255,255,0.8); }
 .companion .sp-panel { position: static; width: auto; max-height: none; overflow: visible; opacity: 1; translate: none; scale: none; pointer-events: auto; padding: 4px 0 0; background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; border-radius: 0; }
 .companion .sp-panel .sp-title, .companion .sp-panel .sp-hd .x { display: none; }
 .companion .sp-panel .sp-hd { justify-content: space-between; }
-.companion .sp-panel .sp-hd::before { content: "Remember who you cross paths with"; font-size: var(--t-sm); color: var(--ink); }
 .companion .sp-panel .sp-copy { margin-top: 4px; }
 
 /* the answer replaces the brief, in the same column and at the same width as before (392px) */
@@ -1853,8 +1852,8 @@ html.launching .su-app { visibility: hidden; }
 .sup-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
 .sup-phone.a { left: 26px; animation: supa 6s var(--ease-io) infinite; }
 .sup-phone.b { right: 26px; animation: supb 6s var(--ease-io) infinite; }
-@keyframes supa { 0%, 8% { translate: 0 0; } 40%, 78% { translate: 56px 0; } 100% { translate: 0 0; } }
-@keyframes supb { 0%, 8% { translate: 0 0; } 40%, 78% { translate: -56px 0; } 100% { translate: 0 0; } }
+@keyframes supa { 0%, 8% { translate: 0 0; } 40%, 78% { translate: 50px 0; } 100% { translate: 0 0; } }
+@keyframes supb { 0%, 8% { translate: 0 0; } 40%, 78% { translate: -50px 0; } 100% { translate: 0 0; } }
 .sup-ring { position: absolute; left: 50%; top: 88px; width: 40px; height: 40px; margin: -20px 0 0 -20px; border-radius: 50%; border: 2px solid rgba(var(--acc),0.6); opacity: 0; animation: supring 6s ease-out infinite; }
 .sup-ring.r2 { animation-delay: 0.35s; }
 @keyframes supring { 0%, 40% { opacity: 0; scale: 0.4; } 44% { opacity: 1; scale: 0.5; } 62% { opacity: 0; scale: 3; } 100% { opacity: 0; } }
@@ -2355,3 +2354,37 @@ html.landing.ld-focus .world { --ld-z: 1.1; }
   .sw-stage.fleet .flt-meters .swt span { font-size: 9.5px; white-space: nowrap; }
   .sws-title b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 }
+
+/* ---------- StreetPass explainer: faces on the phones, steps that follow the animation ---------- */
+.sup-phone { gap: 5px; font-size: 11px; width: 72px; }
+.sup-face { width: 28px; height: 28px; }
+.sup-face circle:first-child { fill: #f1f0f3; }
+.sup-face circle:nth-child(2), .sup-face path { fill: #b9b7bf; }
+.sup-on { font-size: 8px; font-weight: 600; color: var(--accent-ink); padding: 1px 4px; border-radius: 999px; background: rgba(var(--acc),0.1); white-space: nowrap; }
+.su-steps { list-style: none; margin: 10px 0 12px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.su-steps li { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); animation: sustep 6s var(--ease-io) infinite; }
+.su-steps li i { width: 20px; height: 20px; flex: none; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-size: 11px; font-weight: 700; color: var(--muted); background: rgba(20,20,30,0.06); animation: sustepi 6s var(--ease-io) infinite; }
+.su-steps li.s2 { animation-name: sustep2; } .su-steps li.s2 i { animation-name: sustep2i; }
+.su-steps li.s3 { animation-name: sustep3; } .su-steps li.s3 i { animation-name: sustep3i; }
+@keyframes sustep { 0%, 36% { color: var(--ink); } 40%, 100% { color: var(--muted); } }
+@keyframes sustepi { 0%, 36% { color: #fff; background: var(--accent); } 40%, 100% { color: var(--muted); background: rgba(20,20,30,0.06); } }
+@keyframes sustep2 { 0%, 38% { color: var(--muted); } 42%, 52% { color: var(--ink); } 56%, 100% { color: var(--muted); } }
+@keyframes sustep2i { 0%, 38% { color: var(--muted); background: rgba(20,20,30,0.06); } 42%, 52% { color: #fff; background: var(--accent); } 56%, 100% { color: var(--muted); background: rgba(20,20,30,0.06); } }
+@keyframes sustep3 { 0%, 52% { color: var(--muted); } 56%, 88% { color: var(--ink); } 92%, 100% { color: var(--muted); } }
+@keyframes sustep3i { 0%, 52% { color: var(--muted); background: rgba(20,20,30,0.06); } 56%, 88% { color: #fff; background: var(--accent); } 92%, 100% { color: var(--muted); background: rgba(20,20,30,0.06); } }
+@media (prefers-reduced-motion: reduce) { .su-steps li, .su-steps li i { animation: none; color: var(--ink); } .su-steps li i { color: #fff; background: var(--accent); } }
+
+/* StreetPass panel: a clear state beside the switch, one list per day, a short "show more" */
+.sp-st { margin-left: auto; font-size: 12px; font-weight: 600; color: var(--muted); }
+.sp-st.on { color: var(--accent-ink); }
+.sp-st.paused { color: #9a6a1c; }
+.companion .sp-panel .sp-hd { justify-content: flex-end; gap: 10px; }
+.sp-more { margin: 2px 0 6px; padding: 4px 0; font-size: 12px; font-weight: 500; color: var(--muted); background: none; border: 0; cursor: pointer; }
+.sp-more:hover { color: var(--ink); }
+.cp-street .sp-row .ev { -webkit-line-clamp: 1; line-clamp: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+/* a StreetPass door: the two-circles mark instead of a door, and its own label */
+.dt-door.dt-pass { width: 30px; height: 30px; margin-top: 4px; border-radius: 50%; display: grid; place-items: center; background: rgba(var(--acc),0.1); box-shadow: none; color: var(--accent-ink); overflow: visible; }
+.dt-door.dt-pass::before { display: none; }
+.dt-door.dt-pass svg { width: 18px; height: 18px; }
+.door-tile.k-pass .dt-tier { color: var(--accent-ink); background: rgba(var(--acc),0.1); box-shadow: none; }
+.c-passes .sp-faces { padding: 4px 2px 8px; gap: 6px; }
