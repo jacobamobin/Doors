@@ -4,6 +4,7 @@
  * minimap. The server validates every one against the schema in @rooms/core (genui.ts) before it is
  * sent; each renderer still checks the shape it reads and renders nothing rather than something broken.
  */
+import { Linked } from './mentions';
 import { useState, type CSSProperties, type ReactNode } from 'react';
 import type { NodeRef } from '@rooms/core';
 import type { Block } from './blocks';
@@ -164,7 +165,7 @@ export function CalloutBlock({ block }: { block: B<'callout'> }) {
   return (
     <div className={`g-call comp i-${block.icon}`} role="note">
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>{ICONS[block.icon] ?? ICONS.spark}</svg>
-      <div>{block.title && <b>{block.title}</b>}<span>{block.text}</span></div>
+      <div>{block.title && <b>{block.title}</b>}<span><Linked text={block.text} /></span></div>
     </div>
   );
 }

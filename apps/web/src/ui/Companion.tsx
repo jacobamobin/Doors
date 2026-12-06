@@ -21,7 +21,7 @@ import { PersonView } from './PersonView';
 import { usePersonView } from '@/state/person';
 import { StreetPassPanel } from './StreetPass';
 import { turnLocationOn } from './location';
-import { buildBriefing, doorIds, fetchBriefing, type BriefDoor, type Briefing } from './briefing';
+import { briefingSig, buildBriefing, fetchBriefing, type BriefDoor, type Briefing } from './briefing';
 import { computeDoor } from '@rooms/core/src/graph';
 import { Avatar } from './Avatar';
 import type { Swarm } from './swarm/data';
@@ -98,7 +98,7 @@ function useBriefing(settled: boolean, revision: number | null): { brief: Briefi
     let stop = false;
     const t = setTimeout(async () => {
       const r = await fetchBriefing(at.sid!);
-      if (stop || !r || r === 'pending' || doorIds(r) === doorIds(at.b)) return;
+      if (stop || !r || r === 'pending' || briefingSig(r) === briefingSig(at.b)) return;
       // the doors already on screen keep their places; new ones join at the end and light up on the map
       const next = new Map(r.doors.map((d) => [d.id, d]));
       const kept = at.b.doors.filter((d) => next.has(d.id)).map((d) => next.get(d.id)!);

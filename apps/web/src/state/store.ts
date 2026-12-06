@@ -22,6 +22,8 @@ export interface Answer {
   blocks: Block[] | null;
   followUps: string[];
   status: 'thinking' | 'done' | 'error';
+  /** each person core says the answer names, to link the name to their page (core's mentions) */
+  mentions?: { name: string; id: string; kind: 'person' }[];
 }
 
 export interface RoomsState {
@@ -401,7 +403,7 @@ export const useRooms = create<RoomsState>((set, get) => {
         patch((x) => ({ steps: [...x.steps, st] }));
         world()?.pulse(st.nodes);
       };
-      const answer = (r: ChatAnswer) => patch(() => ({ blocks: r.blocks, followUps: r.followUps.slice(0, 3), status: 'done' }));
+      const answer = (r: ChatAnswer) => patch(() => ({ blocks: r.blocks, followUps: r.followUps.slice(0, 3), status: 'done', mentions: Array.isArray(r.mentions) ? r.mentions : [] }));
       // the browser's own answer, paced on the clock like the agent's tool calls
       const local = () => {
         const { graph, index } = get();

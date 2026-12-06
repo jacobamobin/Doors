@@ -2210,3 +2210,14 @@ html.landing.ld-focus .world { --ld-z: 1.1; }
   .ln-cells li { border-radius: 2px; }
   .ln-bar { display: none; }
 }
+
+/* names in an answer that core linked to a person: open their page */
+.nlink { display: inline; color: inherit; font-weight: 600; cursor: pointer; text-decoration: underline; text-decoration-color: rgba(var(--acc), 0.45); text-decoration-thickness: 1.5px; text-underline-offset: 2px; border-radius: 3px; }
+.nlink:hover { color: var(--accent-ink); text-decoration-color: var(--accent); }
+.nlink:focus-visible { outline: 2px solid rgba(var(--acc), 0.6); outline-offset: 1px; }
+/* landing numerals: up to five, wrapping on a phone */
+.ld-nums { flex-wrap: wrap; justify-content: center; row-gap: 18px; gap: 18px clamp(20px, 3.6vw, 56px); }
+.ld-nums b { font-size: clamp(36px, 4.4vw, 64px); }
+@media (max-width: 700px) { .ld-nums { grid-template-columns: repeat(2, 1fr); } .ld-nums div:last-child:nth-child(odd) { grid-column: 1 / -1; } }
+/* person page: one source chip per site, with its page count */
+.pv-s b { margin-left: 4px; padding: 0 5px; border-radius: 999px; background: rgba(20,20,30,0.07); font-size: 10px; font-weight: 600; color: var(--ink); }

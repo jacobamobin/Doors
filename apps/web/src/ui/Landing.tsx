@@ -264,7 +264,7 @@ function StoryCanvas({ progress }: { progress: React.RefObject<number> }) {
 
 const ASK = 'Hi Maya! Intro me to the HackAI organisers? We built Toolbox together.';
 
-type Counts = { people: number; projects: number; events: number; sourcePages: number };
+type Counts = { people: number; projects: number; events: number; sourcePages: number; edges?: number };
 function useCounts() {
   const [c, setC] = useState<Counts | null>(null);
   useEffect(() => {
@@ -465,8 +465,9 @@ export function Landing() {
 
       <section className="ld-end" aria-label="So far">
         <div className={`ld-nums tnum ${counts ? 'on' : ''}`}>
-          {counts && ([[counts.people, 'people'], [counts.projects, 'projects'], [counts.events, 'events'], [counts.sourcePages, 'pages']] as const).map(([v, l]) => (
-            <div key={l}><b>{fmt(v)}</b><span>{l}</span></div>
+          {/* five numerals at most; links = every evidence-backed link (core's edges), shown only when sent */}
+          {counts && ([[counts.people, 'people'], [counts.edges, 'links'], [counts.projects, 'projects'], [counts.events, 'events'], [counts.sourcePages, 'pages']] as const).filter(([v]) => typeof v === 'number').map(([v, l]) => (
+            <div key={l}><b>{fmt(v as number)}</b><span>{l}</span></div>
           ))}
         </div>
         <p className="ld-privacy">Pages: an open model on Canadian GPUs. Chat: a separate model, short excerpts only.</p>

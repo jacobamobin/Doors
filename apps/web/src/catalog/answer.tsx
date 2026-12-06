@@ -1,4 +1,5 @@
 'use client';
+import { MentionsProvider } from './mentions';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useRooms, type Answer } from '@/state/store';
 import { world } from '@/world/instance';
@@ -186,6 +187,7 @@ export function AnswerView({ answer }: { answer: Answer }) {
   }, [answer.status, fit]);
   const cap = fit >= 6 ? 1 : fit >= 5 ? 2 : fit >= 4 ? 3 : 4;
   return (
+    <MentionsProvider mentions={answer.mentions}>
     <div ref={box} className={`${fit >= 1 ? 'fit-trail' : ''} ${fit >= 2 ? 'fit-tight' : ''} ${fit >= 3 ? 'fit-chips' : ''}`}>
       <Trail answer={answer} />
       {answer.blocks && tidy(answer.blocks).map((b, i, all) => (
@@ -210,5 +212,6 @@ export function AnswerView({ answer }: { answer: Answer }) {
         </div>
       )}
     </div>
+    </MentionsProvider>
   );
 }

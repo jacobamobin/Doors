@@ -1,4 +1,5 @@
 'use client';
+import { Linked } from './mentions';
 import { useEffect, useMemo, useState } from 'react';
 import type { Edge, NodeRef } from '@rooms/core';
 import { sharedHistory, type PathStep, type SharedHistory } from '@rooms/core/src/graph';
@@ -29,7 +30,7 @@ export function PersonCard({ personId, why }: { personId: string; why?: string }
       <div className="bd">
         <div className="nm2">{p.name}</div>
         <div className="rl">{p.publicRole ?? p.headline}</div>
-        {why && <div className="why">{why}</div>}
+        {why && <div className="why"><Linked text={why} /></div>}
       </div>
     </div>
   );
@@ -53,7 +54,7 @@ export function PeopleRow({ title, people, cap = 4 }: { title?: string; people: 
             <Avatar name={p.name} photoUrl={p.photoUrl} size={36} />
             <div className="bd">
               <div className="nm">{p.name}</div>
-              <div className="ev">{r.reason}</div>
+              <div className="ev"><Linked text={r.reason} /></div>
             </div>
             {r.sourceUrl && <SourceLink url={r.sourceUrl} />}
           </div>
@@ -185,7 +186,7 @@ export function IntroCard({ personId, why, history, path, draft: given }: { pers
           {metaLine(p) && <div className="rl" title={metaLine(p)}>{metaLine(p)}</div>}
         </div>
       </div>
-      {say && !draft && <div className="iwhy">{say}</div>}
+      {say && !draft && <div className="iwhy"><Linked text={say} /></div>}
       {!draft && h.events.length > 0 && (
         <div className="ifacts">
           {h.lastSeen && (
@@ -249,7 +250,7 @@ export function ScheduleCard({ title, items }: { title: string; items: { eventId
 }
 
 export function Note({ text }: { text: string | null }) {
-  return text ? <div className="note">{text}</div> : null;
+  return text ? <div className="note"><Linked text={text} /></div> : null;
 }
 
 /** The answer's words; a long one shows five lines and "Show more" (inside the card, never past it). */
@@ -258,7 +259,7 @@ export function Lead({ text }: { text: string }) {
   const long = text.length > 320;
   return (
     <>
-      <div className={`lead ${long && !all ? 'clamp' : ''}`}>{text}</div>
+      <div className={`lead ${long && !all ? 'clamp' : ''}`}><Linked text={text} /></div>
       {long && <button className="lnk lead-more" onClick={() => setAll(!all)}>{all ? 'Show less' : 'Show more'}</button>}
     </>
   );
