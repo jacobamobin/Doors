@@ -55,8 +55,9 @@ async function pinnedPhotos(cands: Candidate[]): Promise<Candidate[]> {
 export async function pickCandidate(sessionId: string, candidateId: string): Promise<{ personId: string } | { error: string }> {
   const s = await getSession(sessionId);
   if (!s) return { error: 'unknown session' };
-  const got = await getCandidates(sessionId);
-  const cand = got?.status === 'ready' ? got.candidates.find((c) => c.id === candidateId) : undefined;
+  // "Start with just my name" never waits for the lookup: it needs nothing the lookup finds.
+  const got = candidateId === 'empty' ? null : await getCandidates(sessionId);
+  const cand = candidateId === 'empty' ? emptyCandidate(s.name_input) : got?.status === 'ready' ? got.candidates.find((c) => c.id === candidateId) : undefined;
   if (!cand) return { error: 'unknown candidate' };
   const db = sql();
   // A person we already hold is picked as that row.
