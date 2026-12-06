@@ -49,6 +49,8 @@ function arcDots(n: number, a0: number, span: number) {
 const short = (t: string) => {
   const n = siteName(t);
   if (n.length <= 14) return n;
+  // a long address keeps its last two parts ("blog.some-long-name.dev" -> "some-long-name.dev"), then is cut with an ellipsis
+  if (/^[\w-]+(\.[\w-]+)+$/.test(n)) { const two = n.split('.').slice(-2).join('.'); return two.length <= 18 ? two : `${two.slice(0, 17)}…`; }
   let out = '';
   for (const w of n.split(' ')) { if ((out ? out.length + 1 : 0) + w.length > 14) break; out = out ? `${out} ${w}` : w; }
   return out || n.slice(0, 14);

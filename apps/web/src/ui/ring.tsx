@@ -9,15 +9,16 @@ import { SiteLogo } from './SiteLogo';
 import { Avatar } from './Avatar';
 
 const TLD = /^(com|org|net|io|co|ca|ai|dev|app|xyz|me|so|gg|tech|info|us|uk|edu|gov|example|ma)$/i;
-/** a site's short name for a tile label: "stan-hq.example.com" -> "Stan HQ", "distillery-district.ca" -> "Distillery District"; names that are not domains pass through */
 /** well-known sites by their own spelling */
 const KNOWN: Record<string, string> = { github: 'GitHub', linkedin: 'LinkedIn', youtube: 'YouTube', tiktok: 'TikTok', devpost: 'Devpost', instagram: 'Instagram', luma: 'Luma', lu: 'Luma', x: 'X', twitter: 'X', medium: 'Medium', eventbrite: 'Eventbrite', meetup: 'Meetup' };
+/** a site's name for a tile label: a known site's name; any other domain is shown as its address without www ("dhanda.dev"), never a capitalised piece of it */
 export function siteName(site: string): string {
   if (!/^[\w-]+(\.[\w-]+)+$/.test(site)) return site;
-  const labels = site.toLowerCase().replace(/^www\./, '').split('.').filter((l) => !TLD.test(l));
-  const core = labels[labels.length - 1] ?? site.split('.')[0];
-  if (KNOWN[core]) return KNOWN[core];
-  return core.split(/[-_]+/).filter(Boolean).map((w) => (w.length <= 2 ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1))).join(' ');
+  const bare = site.toLowerCase().replace(/^www\./, '');
+  const labels = bare.split('.').filter((l) => !TLD.test(l));
+  const core = labels[labels.length - 1] ?? bare.split('.')[0];
+  if (KNOWN[core] && (labels.length <= 1 || core === labels[0] || bare.endsWith(`${core}.com`))) return KNOWN[core];
+  return bare;
 }
 
 export function LogoTile({ site, host, n, word, unit, dim = false, live = false, href, title, i = 0 }: {

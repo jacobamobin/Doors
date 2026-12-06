@@ -109,3 +109,7 @@
 .pv-src .pv-s .pv-si { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; background: #fff; box-shadow: inset 0 0 0 1px var(--lx-plate); }
 .pv-si svg, .pv-si img { display: block; border-radius: 2px; }
 .pv-si i { font-style: normal; font-size: 10px; font-weight: 600; color: var(--muted); background: none; width: auto; height: auto; }
+
+/* a candidate card arrives with a short fade: no blur over the glass, which could hold the card back while the map moves */
+.cands .cand.resolve { animation: candin 0.2s ease-out both; }
+@keyframes candin { from { opacity: 0; } }

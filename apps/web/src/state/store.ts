@@ -233,7 +233,11 @@ export const useRooms = create<RoomsState>((set, get) => {
         readySyncing = false;
       },
       candidates: (c) => {
-        if (c.status === 'ready' && get().sessionId === id) mergeCandidates(c.candidates, !!c.stillLooking);
+        if (c.status === 'ready' && get().sessionId === id) {
+          mergeCandidates(c.candidates, !!c.stillLooking);
+          // the stream's list is the lookup's own; the cards' linked profiles come with one look at the API
+          a.candidates(id).then((r) => { if (r.status === 'ready' && get().sessionId === id) mergeCandidates(r.candidates, !!r.stillLooking || get().stillLooking); }).catch(() => {});
+        }
       },
       status: (st) => {
         // the server's own ready beat (depth 0-1 done) wins; anything after it is a quiet addition
