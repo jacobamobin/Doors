@@ -4,6 +4,7 @@
  * builders, who signed up), Projects (winners first, paged) and Posts, from
  * GET /api/events/:id/details. Only the panel under the tabs scrolls; the card's head stays put.
  */
+import { afterChunk } from '@/state/chunk';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useRooms } from '@/state/store';
 import { type CityEvent } from '@/state/city';
@@ -54,6 +55,7 @@ export function useDetails(id: string | null) {
 }
 
 async function fetchDetails(id: string, offset = 0): Promise<Details> {
+  await afterChunk(); // the world's chunk first
   const res = await fetch(`/api/events/${encodeURIComponent(id)}/details?limit=${PAGE}&offset=${offset}`);
   if (!res.ok) throw new Error(`details ${res.status}`);
   return (await res.json()) as Details;

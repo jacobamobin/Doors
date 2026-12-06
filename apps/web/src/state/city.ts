@@ -9,6 +9,7 @@
  *   GET /api/people/:id/posts?limit=30      -> { posts: Post[] }   (each with eventId and eventName)
  * With `?cityfix=1` both are served by `dev/cityFixture.ts` instead.
  */
+import { afterChunk } from '@/state/chunk';
 import { create } from 'zustand';
 import { useRooms } from './store';
 
@@ -179,6 +180,7 @@ async function fetchEvents(q = '', bbox: BBox = GTA_BBOX, category = ''): Promis
   if (category) u.set('category', category);
   u.set('limit', String(LIMIT));
   if (sid) u.set('sessionId', sid);
+  await afterChunk(); // the world's chunk first
   const res = await fetch(`/api/city/events?${u}`);
   if (!res.ok) throw new Error(`city events ${res.status}`);
   const body = (await res.json()) as { events?: CityEvent[] };
@@ -191,6 +193,7 @@ export async function fetchPosts(eventId: string, by: PostsBy = 'all'): Promise<
     const { postsFor } = await import('@/dev/cityFixture');
     return postsFor(eventId).filter((_p, i) => by === 'all' || (by === 'organisers') === (i % 3 === 0));
   }
+  await afterChunk();
   const res = await fetch(`/api/events/${encodeURIComponent(eventId)}/posts${by === 'all' ? '' : `?by=${by}`}`);
   if (!res.ok) throw new Error(`posts ${res.status}`);
   const body = (await res.json()) as { posts?: Post[] };
@@ -199,6 +202,7 @@ export async function fetchPosts(eventId: string, by: PostsBy = 'all'): Promise<
 
 /** A person's posts across events, newest first ([] when there are none or the person is unknown). */
 export async function fetchPersonPosts(personId: string, limit = 30): Promise<Post[]> {
+  await afterChunk();
   const res = await fetch(`/api/people/${encodeURIComponent(personId)}/posts?limit=${limit}`);
   if (res.status === 404 || res.status === 400) return [];
   if (!res.ok) throw new Error(`person posts ${res.status}`);

@@ -5,6 +5,7 @@
  * Keyboard first: the box is focused on load, typing anywhere lands in it, arrow/page keys scroll the story,
  * and coming back up to the top puts the cursor back in the box.
  */
+import { pauseWorld } from './WorldSync';
 import { useEffect, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
 import { STAN_HQ } from '@/world/projection';
@@ -348,12 +349,14 @@ export function Landing() {
       const span = st.offsetHeight - root.clientHeight;
       const p = clamp((root.scrollTop - st.offsetTop) / Math.max(1, span));
       progress.current = p;
+      // the story's stage covers the city: stop drawing it there (no entrance), draw again above it
+      pauseWorld(root.scrollTop >= st.offsetTop - 2);
       setBeat(p < 0.34 ? 0 : p < 0.66 ? 1 : 2);
       setTyped(Math.round(clamp((p - 0.72) / 0.22) * ASK.length));
     };
     on();
     root.addEventListener('scroll', on, { passive: true });
-    return () => root.removeEventListener('scroll', on);
+    return () => { root.removeEventListener('scroll', on); pauseWorld(false); };
   }, []);
 
   // keyboard: typing anywhere lands in the box; arrows and page keys move through the story

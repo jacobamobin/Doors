@@ -18,6 +18,11 @@ import { CityCard } from './CityCard';
 import { Companion } from './Companion';
 import { DoorIntro, DoorPass } from './DoorIntro';
 import { Lightbox } from './Posts';
+import { worldChunk } from '@/state/chunk';
+import { WorldSync } from './WorldSync';
+
+// the world's chunk is the first thing requested, before the session, graph, swarm or any portrait
+if (typeof window !== 'undefined') void worldChunk().catch(() => {});
 
 export function WorldCanvas() {
   const host = useRef<HTMLDivElement>(null);
@@ -36,7 +41,7 @@ export function WorldCanvas() {
     h.prepend(canvas, svg, labels);
     let disposed = false;
     let api: { dispose(): void } | null = null;
-    import('@/world/renderer')
+    worldChunk()
       .then(({ createWorld }) => createWorld({ host: h, canvas, labels, svg, onLost: () => { if (!disposed) setTimeout(() => setGen((g) => g + 1), 300); } }))
       .then((w) => { if (disposed) w.dispose(); else { api = w; w.activate(); } })
       .catch((e) => { if (!disposed) { console.error('world failed to start', e); setFailed(true); } });
@@ -106,6 +111,7 @@ export function Rooms() {
   return (
     <>
       <WorldCanvas />
+      <WorldSync />
       <div className="ui doors">
         <CityCard />
         <OsmCredit />

@@ -3,6 +3,7 @@
  * The companion: the one surface you talk to. It speaks first (a lead line and the doors it can open),
  * holds the agenda and StreetPass, and the answer to whatever you ask replaces the briefing in place.
  */
+import { afterChunk } from '@/state/chunk';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
 import { inLayer, timeOf, useCity, type CityEvent } from '@/state/city';
@@ -216,7 +217,8 @@ function useAgenda(): { items: AgendaItem[]; status: string } {
     useCity.getState().setCalendar(true);
     if (!sessionId || isFixture()) { setServer(null); return; }
     let live = true;
-    fetch(`/api/sessions/${encodeURIComponent(sessionId)}/agenda?limit=12`)
+    afterChunk() // the world's chunk first
+      .then(() => fetch(`/api/sessions/${encodeURIComponent(sessionId)}/agenda?limit=12`))
       .then((r) => (r.ok ? r.json() : null))
       .then((j: unknown) => {
         if (!live) return;

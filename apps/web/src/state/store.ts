@@ -7,6 +7,7 @@ import { indexGraph, sameRef, visible, type Index } from './graph';
 import { chatLocal } from '@/catalog/local';
 import type { Block, ChatAnswer, Step } from '@/catalog/blocks';
 import { world } from '@/world/instance';
+import { chunkLoaded } from './chunk';
 
 export type Phase = 'enter' | 'candidates' | 'building' | 'ready';
 
@@ -120,10 +121,10 @@ export const useRooms = create<RoomsState>((set, get) => {
     else queue.push(...fresh);
     set({ graph: g, index: indexGraph(g), revealVersion: get().revealVersion + 1 });
   };
-  const scheduleRefetch = () => {
+  const scheduleRefetch = (gap = 1) => {
     if (refetchPending) return;
     refetchPending = true;
-    const wait = Math.max(0, 1 - (clock.now - lastRefetch));
+    const wait = Math.max(0, gap - (clock.now - lastRefetch));
     clock.after(wait, () => {
       refetchPending = false;
       lastRefetch = clock.now;
@@ -160,7 +161,19 @@ export const useRooms = create<RoomsState>((set, get) => {
         lastAgentAt = clock.now;
         set({ agentEvents: [...get().agentEvents, e] });
       },
-      item: () => scheduleRefetch(),
+      // a new item is a revision: after ready, fetch the graph again (at most every 3 s). Before ready
+      // the stream's own graph event brings it, so the whole graph is not polled while the world's
+      // chunk and the launch are loading; only once the launch has handed over to a still-building map
+      // does it look again, at most every 8 s.
+      item: (i) => {
+        const s = get();
+        // the stream replays from the start: an item for a node already in the graph is not news
+        const g = s.graph;
+        if (g && i.nodeId && (g.people[i.nodeId] || g.events[i.nodeId] || g.places[i.nodeId])) return;
+        if (isFixture()) scheduleRefetch();
+        else if (s.phase === 'ready') scheduleRefetch(3);
+        else if (s.phase === 'building' && !s.launchHold && chunkLoaded()) scheduleRefetch(8);
+      },
       graph: (raw) => {
         applyGraph(raw);
         firmReady = true;
@@ -209,6 +222,7 @@ export const useRooms = create<RoomsState>((set, get) => {
     if (get().phase !== 'building') return;
     if (get().launchHold) { readyWanted = true; return; }
     set({ phase: 'ready', readyAt: clock.now });
+    if (!get().graph) refetch().catch(() => {}); // the stream's graph never came: one look now
   };
 
 
@@ -224,7 +238,10 @@ export const useRooms = create<RoomsState>((set, get) => {
         lastAgentAt = clock.now;
         buildDone = null; firmReady = false; hasReady = false; readySince = null;
         openStream(a, id);
-        await refetch();
+        // the graph just read is the current one: no second fetch, and no grace refetch when the
+        // stream's ready beat arrives (a still-building world says ready: false and resets this)
+        applyGraph(raw);
+        firmReady = true;
         // a world you have already watched build comes back whole
         const { revealed } = get();
         for (const k of queue.splice(0)) revealed.set(k, clock.now);
@@ -305,8 +322,9 @@ export const useRooms = create<RoomsState>((set, get) => {
       readySince = null;
       const a = await api();
       // the stream starts at once; the pick reply can be slow while the server queues the first jobs
+      // the graph comes with the server's ready beat (the stream's graph event), not by polling now
       a.pick(id, candidateId)
-        .then(() => refetch())
+        .then(() => (isFixture() ? refetch() : undefined))
         .catch((e) => console.warn('pick failed', e));
       openStream(a, id);
       watchBuild(empty);
