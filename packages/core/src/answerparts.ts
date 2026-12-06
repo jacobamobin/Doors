@@ -14,8 +14,10 @@ export function companyLead(name: string, door: Pick<DoorResponse, 'known' | 'on
   if (!n) return `I have no one who works at ${name} now in the public pages I have read.${fm}`;
   if (!k && !h) return `No one you know works at ${name} yet; ${pl(n, 'person works', 'people work')} there, from their own public profiles.${fm}`;
   const firstName = (r: DoorResponse['known'][number] | undefined) => r?.person.name ?? '';
-  const start = k ? firstName(door.known[0]) : door.oneHop[0]?.viaPerson?.name ?? firstName(door.oneHop[0]);
-  return `${pl(n, 'person works', 'people work')} at ${name}: ${[k ? `${k} you know` : '', h ? `${h} one hop away` : ''].filter(Boolean).join(' and ')}, so start with ${start}.${fm}`;
+  const via = door.oneHop[0]?.viaPerson?.name;
+  // known: start with them; one hop only: name both ends ("Megan Alvizo, through Ved Thakar")
+  const start = k ? `start with ${firstName(door.known[0])}` : via ? `ask ${via} to introduce you to ${firstName(door.oneHop[0])}` : `start with ${firstName(door.oneHop[0])}`;
+  return `${pl(n, 'person works', 'people work')} at ${name}: ${[k ? `${k} you know` : '', h ? `${h} one hop away` : ''].filter(Boolean).join(' and ')}, so ${start}.${fm}`;
 }
 
 /** Door lead for a place, event or person from the graph: the counts, and who to start with. */
