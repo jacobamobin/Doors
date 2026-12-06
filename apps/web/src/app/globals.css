@@ -2190,3 +2190,9 @@ html.landing.ld-focus .world { --ld-z: 1.1; }
 .tier .th-faces .av { margin-left: -5px; box-shadow: 0 0 0 1.5px #fff; }
 .tier .th-faces .av:first-child { margin-left: 0; }
 .drow .evd .evt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* launch: recalled pages counted into "pages read", marked */
+.ln-counts small.ln-rec { margin-top: 3px; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); }
+.ln-counts small.ln-rec span { font-size: inherit; color: var(--ink); font-weight: 600; }
+/* dock: starting state reads as live, not as winding down */
+.swd-live.s-end { color: var(--muted); }
