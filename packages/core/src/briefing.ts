@@ -73,7 +73,7 @@ export function rankDoors(cands: Door[]): Door[] {
 }
 
 export function briefingLead(n: number): string {
-  return n ? `I found ${n} door${n === 1 ? '' : 's'} you can open right now.` : 'I have not found a door you can open yet. Ask me about a person, an event or a company.';
+  return n ? `${n} door${n === 1 ? '' : 's'} open.` : 'I have not found a door you can open yet. Ask me about a person, an event or a company.';
 }
 
 export function briefingOf(doors: Door[], stats: string | null = null, settled = false): Briefing {

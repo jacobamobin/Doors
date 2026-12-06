@@ -11,6 +11,7 @@ import { sourceOf } from './swarm/data';
 import { loadImage } from './images';
 import { cleanMsg, plural } from './format';
 import { laneLine } from './profiles';
+import { rowTitle } from './swarm/words';
 
 /** a page's line in words: a lane's raw tool line ("Lane 5: read_stored https://…") as a sentence, a bare url as its site */
 const pageLine = (raw: string, url: string) => {
@@ -246,7 +247,7 @@ export function SourcesPanel() {
       const k = keyOf(s);
       if (done.has(k)) continue;
       const list = groups.get(k)!;
-      if (list.length < 3) { for (const x of list) out.push({ ...x, title: pageLine(x.title, x.url), result: x.result && (laneLine(cleanMsg(x.result)) ? null : cleanMsg(x.result)), count: 1 }); done.add(k); continue; }
+      if (list.length < 3) { for (const x of list) out.push({ ...x, title: rowTitle({ title: pageLine(x.title, x.url), url: x.url }), result: x.result && (laneLine(cleanMsg(x.result)) ? null : cleanMsg(x.result)), count: 1 }); done.add(k); continue; }
       done.add(k);
       const people = new Set<string>(), events = new Set<string>();
       for (const x of list) { x.people.forEach((p) => people.add(p)); x.events.forEach((e) => events.add(e)); }

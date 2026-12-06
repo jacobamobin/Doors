@@ -174,7 +174,7 @@ function KeepScreen() {
       </div>
       <div className="apk-sheet">
         <i className="apk-grab" />
-        <div className="apk-h">I found 5 doors you can open</div>
+        <div className="apk-h">5 doors open</div>
         <div className="apk-door">
           <span className="apk-ic" />
           <div className="apk-tx"><b>HackAI Toronto</b><span>On now · 2 you know</span></div>

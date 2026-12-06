@@ -27,7 +27,7 @@ describe('briefing ranking', () => {
   test('never padded: a slot with no evidence gives no door, and the lead counts what is there', () => {
     const b = briefingOf(rankDoors([door('now'), door('company')]));
     expect(b.doors.map((d) => d.slot)).toEqual(['now', 'company']);
-    expect(b.lead).toBe('I found 2 doors you can open right now.');
+    expect(b.lead).toBe('2 doors open.');
     expect(b.chips).toHaveLength(2);
     expect(b.blocks).toEqual([{ type: 'text', text: b.lead }, { type: 'doors', doors: b.doors }]);
     const none = briefingOf(rankDoors([]));
@@ -39,8 +39,8 @@ describe('briefing ranking', () => {
     expect(rankDoors([door('now', { ask: 'Same?' }), door('upcoming', { ask: 'Same?' })])).toHaveLength(1);
   });
   test('lead wording', () => {
-    expect(briefingLead(1)).toBe('I found 1 door you can open right now.');
-    expect(briefingLead(6)).toBe('I found 6 doors you can open right now.');
+    expect(briefingLead(1)).toBe('1 door open.');
+    expect(briefingLead(6)).toBe('6 doors open.');
   });
 });
 
@@ -137,7 +137,7 @@ describe('briefing on a fresh session', () => {
     const b = await briefingFor(sid, deps);
     if (!b.ready) throw new Error('expected a briefing');
     expect(b.doors.map((d) => d.slot)).toEqual(['now', 'intro', 'hackathon', 'pass', 'company', 'upcoming']);
-    expect(b.lead).toBe('I found 6 doors you can open right now.');
+    expect(b.lead).toBe('6 doors open.');
     expect(b.doors.find((d) => d.slot === 'pass')).toMatchObject({ tier: 'met', sample: true });
     expect(b.doors.find((d) => d.slot === 'company')).toMatchObject({ title: 'IBM', via: { personId: 'a' } });
     expect(b.stats).toBe(swarmLine(state.totals));

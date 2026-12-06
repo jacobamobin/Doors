@@ -1,5 +1,5 @@
 /**
- * The live fleet: up to 128 tool-using agents in parallel lanes (64 per TELUS GPU), each working a goal
+ * The live fleet: up to 128 tool-using agents in parallel lanes, each working a goal
  * through tool calls (search, fetch, read, save a finding), handing leads to each other through a shared
  * frontier. Built only from the session's agent events; the width and the GPU split come from the data.
  *
@@ -48,7 +48,7 @@ export interface FleetAgent {
   v: number;
 }
 export interface Handoff { at: number; from: number; to: number; lead: string }
-export interface TickerItem { key: string; at: number; slot: number; tool: Tool; text: string; url: string | null; finding: Finding | null; recalled: boolean }
+export interface TickerItem { key: string; at: number; slot: number; tool: Tool; text: string; url: string | null; finding: Finding | null; recalled: boolean; /** the tool call itself, for a line in plain words */ step?: FleetStep }
 export interface Fleet {
   width: number;
   perGpu: number;
@@ -73,7 +73,7 @@ export function toolOf(name: string | null): Tool {
   const n = (name ?? '').toLowerCase();
   if (!n) return 'other';
   // core's tools (docs/swarm.md): search_web, fetch_page, read_stored, list_links, save_finding
-  if (n === 'read_stored' || n === 'list_links') return 'read';
+  if (n === 'read_stored' || n === 'list_links' || n === 'recall') return 'read';
   if (/search|query|google|lookup/.test(n)) return 'search';
   if (/verif|check|confirm/.test(n)) return 'verify';
   if (/save|record|finding|store|write|emit/.test(n)) return 'save';
@@ -257,7 +257,7 @@ export function createFleetBuilder(): FleetBuilder {
     }
     ag.last = step;
     ag.state = task.recalled ? 'recalled' : status === 'failed' ? 'failed' : step.tool;
-    if (isNew || finding) recent.push({ key: `${slot}:${step.seq}:${step.callId ?? ''}:${isNew ? 's' : 'f'}`, at, slot, tool: step.tool, text: stepText(step), url: step.finding?.source ?? step.url, finding: step.finding, recalled: task.recalled });
+    if (isNew || finding) recent.push({ key: `${slot}:${step.seq}:${step.callId ?? ''}:${isNew ? 's' : 'f'}`, at, slot, tool: step.tool, text: stepText(step), url: step.finding?.source ?? step.url, finding: step.finding, recalled: task.recalled, step });
     if (recent.length > 120) recent.splice(0, recent.length - 80);
   };
   return {

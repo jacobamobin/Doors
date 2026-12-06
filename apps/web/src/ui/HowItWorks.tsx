@@ -10,7 +10,7 @@
  * is open; a missing value is not shown.
  */
 import './how-it-works.css';
-import { presenterKey, setHeld, toggleHeld } from '@/state/presenter';
+import { presenterKey, setHeld } from '@/state/presenter';
 import { PresenterHint } from './PresenterHint';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
@@ -22,7 +22,7 @@ const LEAVE_MS = 420;
 
 const SLIDES = [
   { title: 'Private by design', line: 'Public pages only, every fact with its source, and anyone can remove themselves.' },
-  { title: 'Two H200s in Canada', line: '128 agent slots, 64 per GPU, hosted in Canada by TELUS.' },
+  { title: 'Two H200s in Canada', line: '128 agents at once, 64 per GPU, on an open model hosted in Canada.' },
   { title: 'A swarm, not a chatbot', line: 'Agents share one frontier, and a verifier checks every quote against its page.' },
   { title: "Fast because it's parallel", line: 'About 29,000 tokens per second with 64 agents in parallel.' },
 ] as const;
@@ -66,7 +66,8 @@ export function HowItWorks() {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       // a focused button already answers Enter and Space with its own click
       const onButton = e.target instanceof HTMLButtonElement && root.current?.contains(e.target);
-      if (e.key === ' ' && presenterKey(e)) { e.preventDefault(); e.stopPropagation(); toggleHeld(); return; }
+      // Space moves on, like the right arrow: the slides never advance by themselves
+      if (e.key === ' ' && !onButton && presenterKey(e)) { e.preventDefault(); e.stopPropagation(); setHeld(false); next(); return; }
       if (e.key === 'ArrowRight' || (e.key === 'Enter' && !onButton)) { e.preventDefault(); e.stopPropagation(); setHeld(false); next(); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); setHeld(false); back(); }
     };
@@ -172,12 +173,6 @@ function PrivateFig() {
     : `M${nx + 22} ${ny} C ${nx + 90} ${ny}, ${card.x - 60} ${card.y + 61}, ${card.x} ${card.y + 61}`;
   return (
     <svg className="hw-svg hw-priv" viewBox={`0 0 ${L.w} ${L.h}`} role="img" aria-label="Public pages flow into an open model on Canadian GPUs; each fact carries its source">
-      <defs>
-        <radialGradient id="hw-glow">
-          <stop offset="0" stopColor="var(--accent)" stopOpacity="0.45" />
-          <stop offset="1" stopColor="var(--accent)" stopOpacity="0" />
-        </radialGradient>
-      </defs>
       <path className="hw-ca" pathLength={1} d={M.d} transform={`translate(${L.map.x} ${L.map.y})`} />
       {FROM.map(([lng, lat], i) => {
         const [px, py] = M.at(lng, lat);
@@ -191,7 +186,6 @@ function PrivateFig() {
           </g>
         );
       })}
-      <circle cx={nx} cy={ny} r="46" fill="url(#hw-glow)" className="hw-glow" />
       <circle cx={nx} cy={ny} r="18" className="hw-node" />
       <g transform={`translate(${nx} ${ny})`} className="hw-lock">
         <path d="M-4.5 -1.5v-3a4.5 4.5 0 0 1 9 0v3" />
@@ -231,14 +225,14 @@ const CELL_DELAY = Array.from({ length: 64 }, (_, i) => ((i * 37) % 64) / 64);
 
 function GpuFig() {
   return (
-    <div className="hw-gpus" role="img" aria-label="Two NVIDIA H200 GPUs, 64 agent slots each">
+    <div className="hw-gpus" role="img" aria-label="Two NVIDIA H200 GPUs, 64 agents each">
       <div className="hw-gpu-row">
         {[0, 1].map((g) => (
           <div key={g} className="hw-gpu">
             <div className="hw-gpu-hd">
               <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden><rect x="4" y="4" width="12" height="12" rx="2" fill="none" stroke="currentColor" strokeWidth="1.6" /><rect x="7.5" y="7.5" width="5" height="5" rx="1" fill="var(--accent)" /><path d="M7 1.5v2.5M10 1.5v2.5M13 1.5v2.5M7 16v2.5M10 16v2.5M13 16v2.5M1.5 7h2.5M1.5 10h2.5M1.5 13h2.5M16 7h2.5M16 10h2.5M16 13h2.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
               <b>NVIDIA H200</b>
-              <span className="tnum">64 slots</span>
+              <span className="tnum">64 agents</span>
             </div>
             <ol className="hw-cells">
               {CELL_DELAY.map((d, i) => <li key={i} style={{ ['--d' as string]: `${(d * 3.2 + g * 0.4).toFixed(2)}s`, ['--w' as string]: `${(0.5 + Math.floor(i / 8) * 0.22 + (i % 8) * 0.04 + g * 0.35).toFixed(2)}s` }} />)}
@@ -247,9 +241,9 @@ function GpuFig() {
         ))}
       </div>
       <div className="hw-chips">
-        <span><b className="tnum">128</b> agent slots</span>
+        <span><b className="tnum">128</b> agents at once</span>
         <span><b className="tnum">260k-token</b> context per request</span>
-        <span><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden><path d="M6 1 7 3.6 9 3l-.6 2.2L10.5 6 8 7.8l.4 1.7L6.6 9 6 11 5.4 9l-1.8.5.4-1.7L1.5 6l2.1-.8L3 3l2 .6z" fill="var(--accent)" /></svg>TELUS · Canada</span>
+        <span>Hosted in Canada</span>
       </div>
     </div>
   );
@@ -381,8 +375,8 @@ function SpeedFig({ active, sessionId }: { active: boolean; sessionId: string | 
   const live = useLiveRun(active, sessionId);
   const top = 30000;
   const cells: [string, number | null | undefined][] = [
-    ['agents now', live?.width],
-    ['slots in use', live?.inUse],
+    ['agents', live?.width],
+    ['working now', live?.inUse],
     ['tokens this run', live?.tokens],
     ['tokens / s', live?.tps],
   ];
@@ -403,7 +397,7 @@ function SpeedFig({ active, sessionId }: { active: boolean; sessionId: string | 
       {allTime != null && <p className="hw-all"><b className="tnum">{fmt(allTime)}</b> model calls made by Doors agents so far</p>}
       {shown.length > 0 && (
         <div className="hw-live" aria-live="polite">
-          <span className="hw-live-tag"><i />live</span>
+          <span className="hw-live-tag">This run</span>
           {shown.map(([k, v]) => <span key={k}><b className="tnum">{fmt(v as number)}</b> {k}</span>)}
         </div>
       )}

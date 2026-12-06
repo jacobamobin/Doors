@@ -176,7 +176,7 @@ export function buildBriefing(g: Graph, now = Date.now()): Briefing {
   const name = person(me)?.name ? first(person(me).name) : 'Hi';
   const opened = doors.filter((d) => d.tier !== 'outside').length;
   const count = Math.min(5, opened || doors.length);
-  const found = `I found ${count} door${count === 1 ? '' : 's'} you can open through people you already know.`;
+  const found = `${count} door${count === 1 ? '' : 's'} open through people you know.`;
   // a thin world gets an honest line and the way to add more
   const more = doors.length < 3 ? ' To find more, paste a Luma or Devpost link for an event you went to.' : '';
   const lead = doors.length

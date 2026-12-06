@@ -17,6 +17,7 @@ import { useSwarm } from './swarm/data';
 import { AgentsPill, COLLAPSE_MS } from './swarm/Swarm';
 import { SwarmDock, SwarmStage } from './swarm/Stage';
 import { BuildPanel } from './swarm/BuildPanel';
+import { useRun } from './swarm/useRun';
 import { SheetHandle } from './Sheet';
 import { PersonView } from './PersonView';
 import { usePersonView } from '@/state/person';
@@ -188,25 +189,16 @@ function DoorTile({ d, n, active, arrived = false, onOpen }: { d: BriefDoor; n: 
   );
 }
 
-/** The swarm's totals as small numeral chips (the server's sentence stays as their accessible name). */
-function StatChips({ swarm, text }: { swarm: Swarm | null; text: string | null | undefined }) {
-  // the server's sentence is the source of truth (a stream-derived swarm can still count stale lanes);
-  // the live swarm only fills in when the sentence has no number for that chip
-  const said = (k: string) => { const m = text?.match(new RegExp(`([\\d,]+) ${k}\\b`)); return m ? Number(m[1].replace(/,/g, '')) : null; };
-  if (!swarm && said('agents') == null) return text ? <p className="cp-stats">{text}</p> : null;
-  const t = swarm?.totals;
-  const items: [string, number | null, React.ReactNode][] = [
-    ['agents', said('agents') ?? t?.agents ?? null, <path key="a" d="M4 13a5 5 0 0 1 10 0M9 8a2.6 2.6 0 1 0 0-5.2A2.6 2.6 0 0 0 9 8z" />],
-    ['sources', said('sources') ?? t?.sources ?? null, <path key="p" d="M5 2.5h5.5L13 5v10.5H5zM10.5 2.5V5H13" />],
-    ['people', said('people') ?? t?.people ?? null, <path key="u" d="M2.5 14a4 4 0 0 1 8 0M6.5 8.5a2.3 2.3 0 1 0 0-4.6 2.3 2.3 0 0 0 0 4.6zM11 9.2a2 2 0 1 0-.3-4M12.2 14H15.5a3.4 3.4 0 0 0-3.4-3.4" />],
-    ['events', said('events') ?? t?.events ?? null, <path key="e" d="M3 5h12v10H3zM3 8h12M6 3v3M12 3v3" />],
-  ];
+/** The run's counts as a plain row. */
+function StatChips({ swarm }: { swarm: Swarm | null }) {
+  // the same numbers as every other screen (counts.ts); a count is shown once it is above zero
+  const { counts } = useRun(swarm);
+  const items = ([['agents', counts.agents ?? 0], ['pages read', counts.pages], ['people found', counts.people ?? 0], [counts.events === 1 ? 'event' : 'events', counts.events ?? 0]] as [string, number][]).filter(([, v]) => v > 0);
+  if (!items.length) return null;
   return (
-    <ul className="cp-chipstats" aria-label={text ?? undefined}>
-      {items.filter(([, v]) => v != null).map(([k, v, ic]) => (
-        <li key={k}><svg width="14" height="14" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" aria-hidden>{ic}</svg><b className="tnum">{(v as number).toLocaleString('en-CA')}</b><span>{k}</span></li>
-      ))}
-    </ul>
+    <dl className="rc" aria-label="What your agents found">
+      {items.map(([k, v]) => <div key={k}><dd className="tnum">{v.toLocaleString('en-CA')}</dd><dt>{k}</dt></div>)}
+    </dl>
   );
 }
 
@@ -486,7 +478,7 @@ export function Companion() {
         {phase === 'ready' && !folding && person && <PersonView />}
         {phase === 'ready' && !folding && !answering && !person && (
           <div className="cp-brief" key={brief ? 'brief' : 'wait'}>
-            {brief ? <div className="cp-say"><p className="cp-lead">{brief.lead}</p><StatChips swarm={swarm} text={brief.stats} /></div> : (
+            {brief ? <div className="cp-say"><p className="cp-lead">{brief.lead}</p><StatChips swarm={swarm} /></div> : (
               <div className="cp-finding" role="status">
                 {swarm && swarm.agents.length > 0 ? <BuildPanel swarm={swarm} title="Finding your doors" /> : <p className="cp-lead">Finding your doors<span className="cp-ell" aria-hidden /></p>}
               </div>

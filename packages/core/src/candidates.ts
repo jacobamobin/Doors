@@ -21,6 +21,22 @@ export const emptyCandidate = (name: string): Candidate => ({
   id: 'empty', name, photoUrl: null, headline: 'None of these — start from just my name', devpost: null, github: null, sources: [], empty: true,
 });
 
+/**
+ * Every profile we hold for a person, for their candidate card: Devpost and GitHub first, then their other linked profiles (LinkedIn, X,
+ * Instagram, a personal site...) in the order they were linked. One per page: the same address with or without www or a trailing slash counts once.
+ */
+export function profileLinks(devpost: string | null, github: string | null, links: readonly (string | null)[] | null): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const key = (u: string) => u.toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/[?#].*$/, '').replace(/\/+$/, '');
+  for (const u of [devpost ? `https://devpost.com/${devpost}` : null, github ? `https://github.com/${github}` : null, ...(links ?? [])]) {
+    if (!u || !/^https?:\/\//i.test(u) || seen.has(key(u))) continue;
+    seen.add(key(u));
+    out.push(u);
+  }
+  return out.slice(0, 8);
+}
+
 /** People we already hold whose name matches (one indexed query, no network), the most connected first. Never throws. */
 export async function heldCandidates(name: string): Promise<Candidate[]> {
   const out: Candidate[] = [];
@@ -29,17 +45,18 @@ export async function heldCandidates(name: string): Promise<Candidate[]> {
     if (!toks.length) return out;
     // Anyone we hold with a public profile or a tie (not only Devpost people).
     const rows = await sql()`select p.id, p.name, p.devpost, p.github, p.photo_url, p.headline, p.source_url,
-        (select url from person_links l where l.person_id = p.id order by (l.platform in ('devpost', 'github', 'linkedin')) desc limit 1) as link,
+        (select coalesce(array_agg(l.url order by l.created_at), '{}') from person_links l where l.person_id = p.id and l.url is not null) as links,
         (select count(*) from edges e where e.src_id = p.id or e.dst_id = p.id)::int as ties
       from people p where not p.hidden and p.confidence >= 0.6 and lower(p.name) like any(${toks.map((t) => `%${t.replace(/[%_\\]/g, '')}%`)}::text[])
         and (p.devpost is not null or p.github is not null or exists (select 1 from person_links l where l.person_id = p.id) or exists (select 1 from edges e where e.src_id = p.id))
       order by ties desc limit 40`;
     for (const r of rows) {
       if (!nameMatches(name, r.name)) continue;
-      const src = r.devpost ? `https://devpost.com/${r.devpost}` : r.github ? `https://github.com/${r.github}` : (r.link as string | null) ?? (/^https?:/.test(String(r.source_url)) ? String(r.source_url) : null);
+      const links = profileLinks(r.devpost, r.github, r.links as string[] | null);
+      const sources = links.length ? links : /^https?:/.test(String(r.source_url)) ? [String(r.source_url)] : [];
       const id = r.devpost ? `devpost:${String(r.devpost).toLowerCase()}` : `person:${r.id}`;
       if (out.some((c) => c.id === id)) continue;
-      out.push({ id, personId: r.id as string, name: r.name, photoUrl: r.photo_url, headline: r.headline, devpost: r.devpost, github: r.github, sources: src ? [src] : [] });
+      out.push({ id, personId: r.id as string, name: r.name, photoUrl: r.photo_url, headline: r.headline, devpost: r.devpost, github: r.github, sources });
     }
   } catch { /* the table lookup is a bonus */ }
   return out;
