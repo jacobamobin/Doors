@@ -1,6 +1,7 @@
 'use client';
 import { Linked } from './mentions';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { visibleName } from '@/ui/format';
 import type { Edge, NodeRef } from '@rooms/core';
 import { sharedHistory, type PathStep, type SharedHistory } from '@rooms/core/src/graph';
 import { useRooms } from '@/state/store';
@@ -155,11 +156,14 @@ export function PlaceCard({ placeId, onDoor }: { placeId: string; onDoor?: (mode
  * The hero answer for one person: why them, the real history you share (every fact linked to its
  * page), the people you both know, the way in if you have never met, and a drafted message.
  */
-export function IntroCard({ personId, why, history, path, draft: given }: { personId: string; why?: string; history?: SharedHistory; path?: PathStep[] | null; draft?: { toId: string; aboutId: string | null; target: NodeRef; mode: 'in' | 'hired' | 'hi'; draft: Draft } }) {
+export function IntroCard({ personId, why, history, path, draft: given, openDraft = false }: { personId: string; why?: string; history?: SharedHistory; path?: PathStep[] | null; draft?: { toId: string; aboutId: string | null; target: NodeRef; mode: 'in' | 'hired' | 'hi'; draft: Draft }; openDraft?: boolean }) {
   const g = useRooms((s) => s.graph);
   const ix = useRooms((s) => s.index);
   const select = useRooms((s) => s.select);
-  const [draft, setDraft] = useState(false);
+  // a question that asks for the intro (or an answer that came with its draft) opens straight onto the draft
+  const [draft, setDraft] = useState(openDraft);
+  const msgAt = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (draft) requestAnimationFrame(() => msgAt.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })); }, [draft]);
   const h = useMemo(() => history ?? (g ? sharedHistory(g, g.meId, personId) : null), [history, g, personId]);
   const steps = useMemo(() => (path !== undefined ? path : g && ix && h && !h.events.length ? pathBetween(g, ix, g.meId, personId, 3) : null), [path, g, ix, h, personId]);
   // the intro draft takes the server a few seconds: start it as the card appears, so the button opens it at once
@@ -176,7 +180,7 @@ export function IntroCard({ personId, why, history, path, draft: given }: { pers
   const known = knows(g, ix).has(personId);
   const bridge = steps && steps.length > 1 ? g.people[steps[0].personId] : null;
   const say = why ?? (h.projects[0] ? `You built ${h.projects[0].title} together.` : h.lastSeen ? `You were both at ${h.lastSeen.name}.` : bridge ? `${first(bridge.name)} can introduce you.` : undefined);
-  const mutual = h.mutual.filter((id) => g.people[id]);
+  const mutual = h.mutual.filter((id) => g.people[id] && visibleName(g.people[id].name));
   return (
     <div className={`c-intro comp ${draft ? 'drafting' : ''}`}>
       <div className="ih">
@@ -186,8 +190,8 @@ export function IntroCard({ personId, why, history, path, draft: given }: { pers
           {metaLine(p) && <div className="rl" title={metaLine(p)}>{metaLine(p)}</div>}
         </div>
       </div>
-      {say && !draft && <div className="iwhy"><Linked text={say} /></div>}
-      {!draft && h.events.length > 0 && (
+      {say && <div className="iwhy"><Linked text={say} /></div>}
+      {h.events.length > 0 && (
         <div className="ifacts">
           {h.lastSeen && (
             <div className="ifact"><span>Last together</span><b>{h.lastSeen.name}</b>{fmt(h.lastSeen.startsAt, { month: 'short', year: 'numeric' }) && <em>{fmt(h.lastSeen.startsAt, { month: 'short', year: 'numeric' })}{h.lastSeen.placeName && h.lastSeen.placeName.length <= 22 && !/[&/@]|\b(and|at|x|corner of)\b|\b(st|ave|rd|blvd)\b.*\b(st|ave|rd|blvd)\b/i.test(h.lastSeen.placeName) ? ` · ${h.lastSeen.placeName}` : ''}</em>}</div>
@@ -195,7 +199,7 @@ export function IntroCard({ personId, why, history, path, draft: given }: { pers
           <div className="ifact"><span>Together</span><b>{h.events.length} event{h.events.length === 1 ? '' : 's'}</b></div>
         </div>
       )}
-      {!draft && (h.events.length > 0 || h.projects.length > 0) && (
+      {(h.events.length > 0 || h.projects.length > 0) && (
         <div className="chiprow">
           {h.events.slice(0, 5).map((e) => (
             <button key={e.eventId} className="hchip" title={e.name} onClick={() => { select({ kind: 'event', id: e.eventId }); world()?.flyTo({ kind: 'event', id: e.eventId }); }}><i className="mk-ev" />{e.name}</button>
@@ -203,18 +207,19 @@ export function IntroCard({ personId, why, history, path, draft: given }: { pers
           {h.projects.slice(0, 4).map((pr) => <a key={pr.sourceUrl} className="hchip proj" href={pr.sourceUrl} target="_blank" rel="noreferrer" title={pr.title}>“{pr.title}”<span className="ext">↗</span></a>)}
         </div>
       )}
-      {!draft && mutual.length > 0 && (
+      {mutual.length > 0 && (
         <div className="imutual">
           <span className="stack">{mutual.slice(0, 7).map((id) => <Avatar key={id} name={g.people[id].name} photoUrl={g.people[id].photoUrl} size={26} refNode={P(id)} />)}</span>
           <span>{mutual.length} {mutual.length === 1 ? 'person' : 'people'} you both know{mutual.length <= 2 ? `: ${mutual.map((id) => first(g.people[id].name)).join(' and ')}` : ''}</span>
         </div>
       )}
-      {!draft && !h.events.length && (steps && steps.length ? <div className="ipath"><div className="sect">The way in</div><PathView from={g.meId} to={personId} given={steps} /></div> : <div className="sub">No shared rooms yet.</div>)}
+      {!h.events.length && (steps && steps.length ? <div className="ipath"><div className="sect">The way in</div><PathView from={g.meId} to={personId} given={steps} /></div> : <div className="sub">No shared rooms yet.</div>)}
       <div className="acts" style={{ marginTop: 12 }}>
         <button className={`btn sm ${draft ? '' : 'accent'}`} onClick={() => setDraft(!draft)}>{draft ? 'Hide draft' : bridge ? `Ask ${first(bridge.name)} for an intro` : `Draft message to ${nm}`}</button>
         {(p.devpost || p.github) && <SourceLink url={p.devpost ? `https://devpost.com/${p.devpost}` : `https://github.com/${p.github}`} />}
       </div>
       {/* the agent's own draft when it wrote one (for an intro: to the bridge, about the person) */}
+      <div ref={msgAt} />
       {draft && (given ? <MessagePreview toId={given.toId} aboutId={given.aboutId} target={given.target} mode={given.mode} initial={given.draft} /> : bridge ? <MessagePreview toId={bridge.id} aboutId={personId} target={P(personId)} mode="in" /> : <MessagePreview toId={personId} aboutId={null} target={P(personId)} mode="hi" />)}
     </div>
   );

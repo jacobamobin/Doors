@@ -148,6 +148,19 @@ export function AskBar() {
   /** a demo key pressed before the map was ready: it fires (and its Enter with it) once the map is */
   const pending = useRef<{ n: number; go: boolean } | null>(null);
   const [waiting, setWaiting] = useState(false);
+  /** the current submit, for the page-level Return (the key listener is set up once) */
+  const submitRef = useRef<() => void>(() => {});
+  // Return with a filled ask bar and nothing else focused (the page itself) sends it
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      const t = e.target;
+      if (e.key !== 'Enter' || e.repeat || pending.current || !(t === document.body || t === document.documentElement) || !inputRef.current?.value.trim()) return;
+      e.preventDefault();
+      submitRef.current();
+    };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, []);
   useEffect(() => {
     if (!isDemo()) return;
     const put = (n: number, go: boolean) => {
@@ -156,10 +169,10 @@ export function AskBar() {
       if (go) { useRooms.getState().ask(q); setText(''); return true; }
       setText(q);
       setClosed(true);
-      // focus now, so an Enter pressed straight after lands in the input; the caret goes to the end
-      // once React has written the value
-      inputRef.current?.focus();
-      requestAnimationFrame(() => { const el = inputRef.current; if (el) { el.focus(); el.setSelectionRange(q.length, q.length); } });
+      // focus now, so an Enter pressed straight after lands in the input; once React has written the value
+      // the text is selected (focus again: an answer's card may have taken it meanwhile)
+      inputRef.current?.focus({ preventScroll: true });
+      requestAnimationFrame(() => { const el = inputRef.current; if (el) { el.focus({ preventScroll: true }); el.select(); } });
       return true;
     };
     const k = (e: KeyboardEvent) => {
@@ -242,6 +255,7 @@ export function AskBar() {
     setText('');
     setLinkHint(false);
   };
+  submitRef.current = () => submit();
   return (
     <div className={`askwrap reveal ${show ? '' : 'off'} ${answered ? 'beside' : ''}`}>
       {showHits && (

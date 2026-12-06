@@ -327,8 +327,8 @@ kbd { font: inherit; font-size: var(--t-xs); color: var(--muted); padding: 1px 5
 .lrow small { flex: 1; min-width: 0; font-size: var(--t-xs); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lrow .ext { flex: none; margin-left: auto; color: var(--faint); font-size: var(--t-xs); }
 .c-draft { margin-top: 8px; }
-/* drafting from an intro card: the draft takes the card (as on the door flow), the rest steps aside */
-.card:has(.c-intro.drafting) :is(.trail, .fups, .blk:not(:has(.c-intro.drafting))) { display: none; }
+/* drafting from an intro card: the answer stays, the draft opens below it; only the trail and follow-ups step aside */
+.card:has(.c-intro.drafting) :is(.trail, .fups) { display: none; }
 .comp { margin-top: 10px; animation: ansin var(--spring-pop-ms) var(--spring-pop) both; }
 .c-person { display: flex; gap: var(--s-4); align-items: center; padding: 10px; border-radius: var(--r-md); background: rgba(255,255,255,0.6); }
 .c-person .bd { flex: 1; min-width: 0; }
@@ -534,8 +534,8 @@ html.demo nextjs-portal, html.demo [data-dev-only] { display: none !important; }
 .chs { min-width: 0; overflow: hidden; }
 .chs button { padding: 0 8px; }
 .dtag { flex: none; font-weight: 500; padding: 2px 7px; }
-/* while a draft is open, the answer shows just that route and the message */
-.card:has(.drow.open) .trail, .card:has(.drow.open) .fups, .card:has(.drow.open) .blk:not(:has(.c-door)) { display: none; }
+/* while a draft is open, the answer's words stay; the door shows just that route and the message */
+.card:has(.drow.open) .trail, .card:has(.drow.open) .fups { display: none; }
 
 /* candidate search: the sites being searched, then cards resolving out of the shimmer */
 .probe { display: flex; gap: var(--s-3); justify-content: center; margin: -10px 0 22px; }
@@ -2571,6 +2571,7 @@ html.presenter-hold .pr-hint.held i { animation-play-state: running !important; 
 .pv-fs, .pv-gpu, .pv-legend, .pv-src .pv-s, .pv-viaf small, .pv-s b { font-size: var(--t-xs); }
 .pv-prize { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lp-unconfirmed, .lp-notlinked { opacity: 0.6; }
+.blurb .bh > span { white-space: normal; }
 
 /* sources ring: crisp hairlines instead of soft shadows and halos; tiles fade in staggered, each page's dot
    flies out from its tile to its place, people fade in (no pop, no bounce); all within 300 ms */
