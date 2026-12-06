@@ -9,10 +9,12 @@ const att = (personId: string, role: Attendee['role']): Attendee => ({ personId,
 
 describe('QA 13 answer pieces', () => {
   test('S1: a company door with only outside people says so and counts them', () => {
-    expect(companyLead('Shopify', { known: [], oneHop: [], outside: [row('a'), row('b'), row('c')] })).toBe('No one you know at Shopify yet. 3 people work there:');
-    expect(companyLead('Shopify', { known: [], oneHop: [], outside: [row('a')] })).toBe('No one you know at Shopify yet. 1 person works there:');
-    expect(companyLead('Stan', { known: [row('a'), row('b')], oneHop: [], outside: [] })).toBe('Here is who can open Stan.');
-    expect(companyLead('Shopify', { known: [], oneHop: [], outside: [] })).toBe('I have no one linked to Shopify yet.');
+    expect(companyLead('Shopify', { known: [], oneHop: [], outside: [row('a'), row('b'), row('c')] })).toBe('No one you know works at Shopify yet; 3 people work there, from their own public profiles.');
+    expect(companyLead('Shopify', { known: [], oneHop: [], outside: [row('a')] })).toBe('No one you know works at Shopify yet; 1 person works there, from their own public profiles.');
+    expect(companyLead('Stan', { known: [row('Ana Li'), row('b')], oneHop: [], outside: [row('c')] })).toBe('3 people work at Stan: 2 you know, so start with Ana Li.');
+    expect(companyLead('Shopify', { known: [], oneHop: [], outside: [] })).toBe('I have no one who works at Shopify now in the public pages I have read.');
+    // people who used to work there or are joining are counted apart, never as working there
+    expect(companyLead('RBC', { known: [], oneHop: [], outside: [row('a'), row('b')] }, 4)).toBe('No one you know works at RBC yet; 2 people work there, from their own public profiles. 4 more people used to work there or are about to join.');
   });
   test('S2: everyone the lead counts is listed: people off the map go in a list after the people block', () => {
     const all = [att('h1', 'host'), att('h2', 'host'), att('p1', 'participant'), att('p2', 'participant'), att('p3', 'participant'), att('p4', 'participant')];

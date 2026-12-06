@@ -3,7 +3,8 @@
 //   - in a post the person wrote: each tagged person the text names;
 //   - in someone else's post that tags and names the person: the author, plus co-tagged people named in the same sentence as the person.
 // Reposts, reactions and posts that do not tag the person give nothing; "people also viewed" and recommendations are never read.
-// Matching is by LinkedIn profile only (person_links); otherwise the person is created from the tag (name, profile link), source = the post.
+// Matching is by LinkedIn profile (person_links, then people.linkedin), then by exact name among people already tied to this person; otherwise
+// the person is created from the tag (name, profile link), source = the post.
 import { sql } from './sql';
 import { addEdge, forgetGraphs, upsertPerson } from './db';
 import { brightConfigured, brightRows } from './brightdata';
@@ -95,10 +96,35 @@ export async function linkedinTies(personId: string, o: { limit?: number; fresh?
     const k = linkedinSlug(String(r.url));
     if (k && ties.some((t) => t.slug === k) && !held.has(k)) held.set(k, String(r.person_id));
   }
+  // Then people.linkedin (a profile slug the person's own Devpost or GitHub gave), then someone already tied to this person with exactly the
+  // tagged name (the teammate a post names: "With the help of Aathithya Ananth, we built Bin Buddy"). Only then is a new person created.
+  const missing = ties.filter((t) => !held.has(t.slug));
+  if (missing.length) {
+    for (const r of await db`select id, linkedin from people where not hidden and linkedin is not null and lower(linkedin) = any(${missing.map((t) => t.slug)}::text[])`) {
+      const k = linkedinSlug(`linkedin.com/in/${String(r.linkedin)}`) ?? String(r.linkedin).toLowerCase();
+      if (!held.has(k)) held.set(k, String(r.id));
+    }
+    const names = missing.filter((t) => !held.has(t.slug)).map((t) => t.name.trim().toLowerCase());
+    if (names.length) {
+      const near = await db`select distinct p.id, lower(p.name) as name, p.devpost, p.github from people p join edges e on (e.src_id = p.id and e.dst_id = ${personId}) or (e.dst_id = p.id and e.src_id = ${personId})
+        where not p.hidden and not e.hidden and lower(p.name) = any(${names}::text[])`;
+      for (const t of missing) {
+        if (held.has(t.slug)) continue;
+        const hits = near.filter((r) => r.name === t.name.trim().toLowerCase());
+        // one clear match: exactly one tied person with that name (prefer the one with a Devpost or GitHub profile)
+        const strong = hits.filter((r) => r.devpost || r.github);
+        const pick = hits.length === 1 ? hits[0] : strong.length === 1 ? strong[0] : null;
+        if (pick) held.set(t.slug, String(pick.id));
+      }
+    }
+  }
   for (const t of ties) {
     let id = held.get(t.slug) ?? null;
-    if (id) res.matched++;
-    else {
+    if (id) {
+      res.matched++;
+      // remember the profile on the matched person, so the next post matches by link
+      await db`insert into person_links (person_id, platform, handle, url, source) values (${id}, 'linkedin', ${t.slug}, ${t.url}, ${t.postUrl}) on conflict do nothing`.catch(() => null);
+    } else {
       const person = await upsertPerson({ name: t.name.slice(0, 120), confidence: 0.7 }, t.postUrl);
       id = person.id; res.created++;
       await db`insert into person_links (person_id, platform, handle, url, source) values (${id}, 'linkedin', ${t.slug}, ${t.url}, ${t.postUrl}) on conflict do nothing`.catch(() => null);

@@ -75,10 +75,17 @@ export function ensureLead(blocks: Block[], g?: Graph): Block[] {
   const names = (ids: string[]) => ids.slice(0, 3).map((id) => first(g?.people[id]?.name ?? 'someone')).join(', ');
   const text =
     b.type === 'people' ? `${b.people.length} ${b.people.length === 1 ? 'person' : 'people'} to look at, starting with ${names(b.people.map((p) => p.personId))}.`
-    : b.type === 'door' ? 'Here is who can open that door.'
-    : b.type === 'schedule' || b.type === 'cityEvents' ? 'Here is what is on.'
+    : b.type === 'door' ? (() => { const n = b.door.known.length + b.door.oneHop.length + b.door.outside.length; return `${n} ${n === 1 ? 'person' : 'people'} can open it: ${b.door.known.length} you know, ${b.door.oneHop.length} one hop away.`; })()
+    : b.type === 'schedule' ? `${b.items.length} event${b.items.length === 1 ? '' : 's'}, starting with ${g?.events[b.items[0]?.eventId]?.name ?? 'the next one'}.`
+    : b.type === 'cityEvents' ? `${b.events.length} event${b.events.length === 1 ? '' : 's'}, starting with ${b.events[0]?.name ?? 'the next one'}.`
     : b.type === 'list' ? `${b.title}.`
-    : b.type === 'draft' ? 'Here is a draft you can review before sending.'
-    : 'Here is what I found.';
+    : b.type === 'draft' ? `A draft to ${first(g?.people[b.toId]?.name ?? 'them')}, for you to review before sending.`
+    : b.type === 'intro' ? `${g?.people[b.personId]?.name ?? 'This person'}, and how you are connected.`
+    : b.type === 'event' ? `${g?.events[b.eventId]?.name ?? 'This event'}.`
+    : b.type === 'place' ? `${g?.places[b.placeId]?.name ?? 'This place'}.`
+    : b.type === 'path' ? `Your route to ${g?.people[b.toId]?.name ?? 'them'}.`
+    : b.type === 'passes' ? `${b.passes.length} StreetPass pass${b.passes.length === 1 ? '' : 'es'}.`
+    : b.type === 'flyTo' ? 'Showing it on the map.'
+    : 'Here is the answer.';
   return [{ type: 'text', text }, ...blocks];
 }

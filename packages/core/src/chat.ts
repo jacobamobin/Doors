@@ -9,8 +9,8 @@ import { loadGraph, projectsOf, HERE_NOW } from './db';
 import { eventDetails, hackathonsOfPerson, techUsers, topJudges } from './hackq';
 import { companyById, companyDoor, findCompany } from './companydb';
 import { nicheQuestion, nicheSearch, nicheLead, nicheJsRegex, nicheEventMatch } from './niche';
-import { routeOf, JOB_RE, INTRO_RE, CONNECT_RE, DOOR_RE, TEAM_RE, COMING_UP_RE, BUILT_MOST_RE } from './route';
-import { parseCityQuestion, torontoDate, torontoDateTime, upcomingOnly } from './cityq';
+import { routeOf, JOB_RE, INTRO_RE, CONNECT_RE, DOOR_RE, TEAM_RE, COMING_UP_RE, BUILT_MOST_RE, companyPhrase } from './route';
+import { parseCityQuestion, torontoDate, torontoDateTime, torontoRange, upcomingOnly } from './cityq';
 import { findEventsByWords, listAttendees, listCityEvents, listPosts } from './citydb';
 import { pickChannel, type Channel, type Draft } from './draft';
 import { groundedDraft, linkClause, parseAsk, researchEvidence, isDraftCritique, type DraftAsk } from './grounded';
@@ -29,10 +29,14 @@ import { streetPassAnswer } from './chatstreetpass';
 import { POST_PRESENCE } from './social';
 import { composeAnswer, composeLayout, compareTwo, doorStats, insertAfter, passStats, rankBars, sanitizeBlocks, sharedTimeline, teamUpChips } from './genui';
 import { topTech } from './genfacts';
-import { attendeeOthers, companyLead } from './answerparts';
+import { attendeeOthers, companyLead, doorLead } from './answerparts';
 import { briefingFor, cachedBriefing, nextDoorChips } from './briefing';
 import { askSwarm } from './swarmrun';
 import { mentionsOf } from './mentions';
+import { contextOf, followUpAnswer, resolveFollowUp, tiesBetween, type ChatContext, type ViewRef } from './chatfollow';
+import { groundedStats, polishAnswer, supported, verifyAnswer } from './polish';
+import { roleLine, tieSummary } from './chatfollow';
+import { mutualPeople, networkSize } from './graph';
 
 /** `lead` (model answers only): the lead sentence, sent while the card is still being composed. */
 export type Emit = (event: 'step' | 'lead' | 'answer' | 'done', data: unknown) => void;
@@ -58,6 +62,7 @@ const modelBlock = z.discriminatedUnion('type', [
 const answerArgs = z.object({ blocks: z.array(z.unknown()), followUps: z.array(z.string()).nullish() });
 
 const firstName = (n: string) => n.split(' ')[0];
+const me = (g: Graph) => g.people[g.meId]?.name ?? '';
 
 
 const TOOLS: OpenAI.Chat.ChatCompletionTool[] = [
@@ -93,13 +98,14 @@ function isOn(e: { startsAt: string | null; endsAt: string | null; kind: string 
 function systemPrompt(g: Graph, chips: NodeRef[]): string {
   const me = g.people[g.meId];
   const evs = Object.values(g.events).sort((a, b) => (b.startsAt ?? '').localeCompare(a.startsAt ?? '')).slice(0, 14)
-    .map((e) => `${e.id} | ${e.name} | ${torontoDate(e.startsAt) ?? 'undated'} | ${g.places[e.placeId ?? '']?.name ?? 'no place'}${isOn(e) ? ' | ON NOW' : ''}`);
+    .map((e) => `${e.id} | ${e.name} | ${torontoRange(e.startsAt, e.endsAt) ?? 'undated'} | ${g.places[e.placeId ?? '']?.name ?? 'no place'}${isOn(e) ? ' | ON NOW' : ''}`);
   const pls = Object.values(g.places).slice(0, 10).map((p) => `${p.id} | ${p.name} | ${p.kind}`);
   return [
     'You are Doors, a companion that opens doors, working over one person\'s graph of events and people built only from public pages.',
-    `The user is ${me?.name ?? 'the user'} (id ${g.meId}). Today is ${torontoDate(new Date().toISOString())} (Toronto time; all dates are Toronto dates; when you write a date use the startsLocal text of the event, never the UTC date). The graph has ${Object.keys(g.people).length} people, ${Object.keys(g.events).length} events, ${Object.keys(g.places).length} places.`,
-    `Events (id | name | date | place):\n${evs.join('\n')}\nPlaces (id | name | kind):\n${pls.join('\n')}`,
+    `The user is ${me?.name ?? 'the user'} (id ${g.meId}). Today is ${torontoDate(new Date().toISOString())} (Toronto time; all dates are Toronto dates; when you write a date use the startsLocal text of the event, never the UTC date). Their network has ${networkSize(g)} people (not counting the user), ${Object.keys(g.events).length} events, ${Object.keys(g.places).length} places; use these exact numbers for the size of their network.`,
+    `Events (id | name | when, Toronto time | place):\n${evs.join('\n')}\nPlaces (id | name | kind):\n${pls.join('\n')}`,
     chips.length ? `The user is asking about: ${chips.map((c) => `${c.kind} ${c.id} (${nameOf(g, c)})`).join(', ')}.` : '',
+    'How to work: first decide what you need, then call ALL the tools for it in ONE step (parallel calls: graph tools, search_sources over the pages already read, and ask_swarm when a fact needs fresh reading); use a second step only for follow-up lookups the first results point to; then answer. Every claim (name, company, number, date, relationship) must come from a tool result; anything you cannot find, say so in one plain line and offer the next step (show on the map, draft a message, research it). No apologies, no comments on your own answer.',
     'Rules: use tools to look things up, then finish by calling `answer`. Use only ids returned by tools or listed above. Prefer components over prose: any prose is at most two sentences. Never invent facts: every reason must come from tool results. If the graph has little to say, say so honestly in one sentence.',
     'Pick blocks: a single person or "intro me to X" -> intro (call shared_history first). "who should I team with / meet" -> people with a reason each. "who can get me to X" -> path (and door if X is a place/event/company). "who can get me in/hired at <place>" -> door. Schedule questions -> schedule. To go somewhere on the map -> flyTo. Adding an event link or open-web research -> confirm block. Message requests -> draft.',
     'Skill questions ("who is good at X"): call search_sources 2-3 times IN THE SAME STEP (parallel tool calls), e.g. "computer vision", "opencv OR yolo OR image recognition"); each hit lists the people tied to that page. Answer with a people block of those people (known ones first), each reason naming the project title from the hit. Never answer with text alone when hits have people.',
@@ -109,7 +115,9 @@ function systemPrompt(g: Graph, chips: NodeRef[]): string {
     'Never state hours or days spent together (event lengths are not time together); say how many events you shared, e.g. "2 events together".',
     'Never use gendered pronouns (he, she, him, her) unless a source says so: use the person\'s first name or "they". Never state that anyone has agreed to, accepted or is passing on an introduction.',
     'Message requests: call draft_message with the user\'s topic (e.g. topic "a job at Aucctus"), then answer with a draft block with the same toId, aboutId and topic. The draft is researched and checked: never describe, judge or criticise it, never say it is generic or missing something, and never add a callout about it. Your text only says who it is to and what it asks, in one sentence.',
-    'Always give up to 3 followUps that fit what you showed.',
+    'Every number you state must be a count from a tool result (connectionCount, mutualWithYou, eventsTogether, registeredCount, publicCount, people listed): never estimate, never count a list you were not given whole. When an event has a start and an end, give both (the when text), never only "started".',
+    'Never mention tools, ids, nodes or how the graph is stored (no "not a place in the graph", "door lookups", "the graph tools"); if you have nothing on something, say "I have no one tied to it yet" in plain words.',
+    'Always give up to 3 followUps that fit what you showed, written as the user would ask them (use "I", "my", "me"; never the user\'s name).',
   ].filter(Boolean).join('\n\n');
 }
 
@@ -120,7 +128,7 @@ const leaded = (d: unknown, g?: Graph): unknown => {
   const a = d as { blocks?: Block[] } | null;
   return a && Array.isArray(a.blocks) && a.blocks.length ? { ...a, blocks: ensureLead(a.blocks, g) } : d;
 };
-export async function runChat(a: { sessionId: string; text: string; chips: NodeRef[]; signal?: AbortSignal; demo?: boolean }, emitRaw: Emit): Promise<void> {
+export async function runChat(a: { sessionId: string; text: string; chips: NodeRef[]; signal?: AbortSignal; demo?: boolean; context?: ChatContext | null; view?: ViewRef | null; viewFirst?: boolean }, emitRaw: Emit): Promise<void> {
   // Redacted placeholder titles never reach the user, whatever code or model wrote the text.
   let leadGraph: Graph | undefined;
   // Composable blocks are validated here, whoever wrote them: an invalid one is dropped, never sent.
@@ -137,12 +145,20 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
     const x = d as Answer | null;
     return x && Array.isArray(x.blocks) ? { ...x, ...mentionsOf(x, leadGraph?.people ?? {}) } : d;
   };
-  const emit: Emit = (ev, d) => emitRaw(ev, ev === 'answer' ? withMentions(leaded(sanitizeBlocks(scrubRedacted(nextDoor(d)), leadGraph), leadGraph)) : ev === 'lead' ? scrubRedacted(d) : d);
+  // ... and the people, events and places it was about (`context`), which the client sends back with the next question
+  const withContext = (d: unknown): unknown => { const x = d as Answer | null; return x && Array.isArray(x.blocks) ? { ...x, context: contextOf(x.blocks) } : d; };
+  const emit: Emit = (ev, d) => emitRaw(ev, ev === 'answer' ? withContext(withMentions(polishAnswer(leaded(sanitizeBlocks(scrubRedacted(nextDoor(d)), leadGraph), leadGraph), leadGraph))) : ev === 'lead' ? polishAnswer({ blocks: [{ type: 'text', text: (scrubRedacted(d) as { text: string }).text }], followUps: [] }, leadGraph).blocks[0] : d);
   const step = (s: Step) => emit('step', s);
   step({ tool: 'graph', label: 'Reading your graph', nodes: [] });
   const g = await loadGraph(a.sessionId);
   leadGraph = g;
-  const text = a.text.trim();
+  let text = a.text.trim();
+  // Follow-ups: "them", "he", "this event", "there" resolve, in code, to the last answer's people or what is open on screen.
+  const resolved = a.chips.length ? null : resolveFollowUp(text, g, a.context, a.view, !!a.viewFirst);
+  if (resolved) {
+    text = resolved.text;
+    a = { ...a, chips: resolved.refs as NodeRef[] };
+  }
 
   // A pasted link skips the model.
   if (/^https?:\/\/\S+$/.test(text)) {
@@ -159,6 +175,11 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   // StreetPass: "Who did I meet today?", "Who did I cross paths with?", "Draft a follow-up to <name>" (the only answers that see sample passes).
   const sp = await streetPassAnswer(g, text, step, Date.now(), !!a.demo, a.sessionId).catch((e) => { console.error('streetpass answer failed', String(e)); return null; });
   if (sp) { emit('answer', { ...sp, blocks: insertAfter(sp.blocks, 'text', passStats(sp.blocks)) } satisfies Answer); emit('done', {}); return; }
+
+  // Follow-ups and person questions answered from the graph: show them on the map, what do they do / what has X built, how do I know X,
+  // strongest connections, network size, my events, calendar, when is X.
+  const fu = await followUpAnswer(g, text, a.chips.filter((c) => c.kind !== 'company'), a.sessionId, step).catch((e) => { console.error('follow-up answer failed', String(e)); return null; });
+  if (fu) { emit('answer', fu); emit('done', {}); return; }
 
   // "Who have I built the most with?": teammate edges grouped by person, counted in code (no model, no invented figures).
   if (BUILT_MOST_RE.test(text) && !TEAM_RE.test(text)) {
@@ -252,7 +273,8 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   if (hq) { emit('answer', hq); emit('done', {}); return; }
 
   // "Who is at X?" / "Who else is registered for X?": the stored attendee list (hosts, judges, project teams, public guests), no model.
-  const atQ = /\bwho(?:'s| is| are| else is| else are)?\s+(?:else\s+)?(?:registered|going|attending|at|coming|signed up|joining)(?:\s+(?:for|to|at))?\s+(.+?)\s*[?.!]*$/i.exec(text);
+  const atQ = /\bwho(?:'s| is| are| else is| else are)?\s+(?:else\s+)?(?:registered|going|attending|at|coming|signed up|joining)(?:\s+(?:for|to|at))?\s+(.+?)\s*[?.!]*$/i.exec(text)
+    ?? /\bhow many (?:people|hackers|attendees|participants|folks)?\s*(?:are|have|were|is)?\s*(?:registered|going|attending|signed up|coming|at|there at|in)(?:\s+(?:for|to|at|in))?\s+(.+?)\s*[?.!]*$/i.exec(text);
   if (atQ && !/\b(?:meet|know|connect)\b/i.test(text)) {
     const words = atQ[1].toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !['the', 'a', 'an', 'this', 'that', 'event', 'hackathon', 'there', 'here', 'right', 'now'].includes(w));
     const inG = words.length ? Object.values(g.events).find((e) => words.every((w) => e.name.toLowerCase().includes(w))) : undefined;
@@ -269,7 +291,8 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
         .sort((x, y) => rank[x.role] - rank[y.role] || (tier.get(x.personId) ?? 2) - (tier.get(y.personId) ?? 2)).slice(0, 12);
       const why = (x: (typeof shown)[number]) => (x.role === 'host' ? `Hosts ${ev.name}` : x.role === 'judge' ? `Judge at ${ev.name}` : x.role === 'guest' ? (POST_PRESENCE.test(x.evidence) ? x.evidence : `Public guest of ${ev.name}`) : `Has a project at ${ev.name}`) + (tier.get(x.personId) === 0 ? '; someone you know' : tier.get(x.personId) === 1 ? '; one hop away' : '');
       const parts = [count('host') ? `${count('host')} host${count('host') === 1 ? '' : 's'}` : '', count('judge') ? `${count('judge')} judge${count('judge') === 1 ? '' : 's'}` : '', count('participant') + count('guest') ? `${count('participant') + count('guest')} with a project, on the public guest list${list.attendees.some((x) => POST_PRESENCE.test(x.evidence)) ? ' or in a public post' : ''}` : ''].filter(Boolean);
-      const reg = list.registeredCount ? ` ${list.registeredCount} are registered in total; the full registration list is not public.` : '';
+      const regN = (inG ? g.events[inG.id]?.attendeeCount : null) ?? list.registeredCount;
+      const reg = regN ? ` ${regN} registered in total; the full registration list is not public.` : '';
       const answer: Answer = list.total
         ? { blocks: [{ type: 'text', text: `${list.total} ${list.total === 1 ? 'person is' : 'people are'} tied to ${ev.name} publicly: ${parts.join(', ')}.${reg}` }, ...(shown.length ? [{ type: 'people' as const, title: `At ${ev.name}`, people: shown.map((x) => ({ personId: x.personId, reason: why(x), sourceUrl: x.source })) }] : []), ...[attendeeOthers(list.attendees, new Set(shown.map((x) => x.personId)), g.meId, list.total)].filter((b): b is Block => !!b)], followUps: [`Who can get me into ${ev.name}?`, `Who should I team up with at ${ev.name}?`, "What's on in Toronto this week?"] }
         : { blocks: [{ type: 'text', text: `I don't have a public list of people for ${ev.name}.${reg}` }], followUps: [`What are people posting from ${ev.name}?`, "What's on in Toronto this week?"] };
@@ -342,7 +365,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   }
   // "Who can get me into / hired at / to X": resolve X from the graph and answer with a door block, no model round trips.
   // "Who can get me hired at <company>?" / "get me a job at <company>" / a company chip: the companies layer, no model.
-  const jobPhrase = (JOB_RE.exec(text)?.[1] ?? DOOR_RE.exec(text)?.[1] ?? '').trim();
+  const jobPhrase = (companyPhrase(text) ?? JOB_RE.exec(text)?.[1] ?? DOOR_RE.exec(text)?.[1] ?? '').trim().replace(/^(?:someone|anyone|somebody|anybody|people|a person|folks)\s+(?:who works\s+)?(?:at|from|in|inside)\s+/i, '');
   const chipCompany = a.chips.length === 1 && a.chips[0].kind === 'company' ? a.chips[0] : null;
   const phraseWords = jobPhrase.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !['the', 'a', 'an'].includes(w));
   const inGraphPlace = phraseWords.length > 0 && Object.values(g.places).some((p) => phraseWords.every((w) => p.name.toLowerCase().includes(w)));
@@ -352,9 +375,16 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
     if (co && door) {
       step({ tool: 'door', label: `Checking who can open ${co.name}`, nodes: [] });
       const n = door.known.length + door.oneHop.length + door.outside.length;
-      const lead = companyLead(co.name, door);
+      const { former, ...card } = door;
+      const lead = companyLead(co.name, door, former.length);
       const first1 = door.known[0] ?? door.oneHop[0] ?? door.outside[0];
-      emit('answer', { blocks: [{ type: 'text', text: lead }, ...[n ? doorStats(door) : null].filter((b): b is Block => !!b), { type: 'door', door: { ...door, name: co.name } }], followUps: first1 ? [`Draft a message to ${first1.viaPerson?.name ?? first1.person.name} about a job at ${co.name}`, "What's coming up?"] : ["What's coming up?"] } satisfies Answer); emit('done', {}); return;
+      const formerList: Block | null = former.length ? { type: 'list', title: `Used to work at ${co.name} or joining soon`, items: former.slice(0, 8).map((f) => ({ title: f.name, subtitle: f.text, url: f.sourceUrl || null })), ...(former.length > 8 ? { more: former.length - 8 } : {}) } : null;
+      const cblocks: Block[] = [{ type: 'text', text: lead }];
+      const st = n ? doorStats(door) : null;
+      if (st) cblocks.push(st);
+      if (n) cblocks.push({ type: 'door', door: { ...card, name: co.name } });
+      if (formerList) cblocks.push(formerList);
+      emit('answer', { blocks: cblocks, followUps: first1 ? [`Draft a message to ${first1.viaPerson?.name ?? first1.person.name} about a job at ${co.name}`, `Who else works at ${co.name}?`] : ["What's coming up?"] } satisfies Answer); emit('done', {}); return;
     }
   }
   const doorQ = DOOR_RE.exec(text);
@@ -381,7 +411,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
       const reading = evUrl ? await sql()`select 1 from session_jobs sj join jobs j on j.id = sj.job_id where sj.session_id = ${a.sessionId} and j.status in ('pending', 'running') and j.kind in ('luma_event', 'devpost_hackathon') and (j.payload->>'url' = ${evUrl} or ${evUrl} like '%' || coalesce(j.payload->>'subdomain', '~~none') || '.devpost.com%') limit 1`.then((r) => r.length > 0).catch(() => false) : false;
       const answer: Answer = {
         blocks: [
-          { type: 'text', text: n ? `Here is who can open ${nm}${reading ? ' so far. I am still reading this event, so the list may grow' : ''}.` : reading ? `I am reading ${nm} now, so nobody is listed yet.` : `Nobody in your graph is tied to ${nm} yet${researching ? ', so I am looking into it' : ''}.` },
+          { type: 'text', text: n ? `${doorLead(g, nm, door)}${reading ? ' I am still reading this event, so the list may grow.' : ''}` : reading ? `I am reading ${nm} now, so nobody is listed yet.` : `Nobody in your network is tied to ${nm} yet${researching ? ', so I am looking into it' : ''}.` },
           ...[n ? doorStats(door) : null].filter((b): b is Block => !!b),
           { type: 'door', door },
         ],
@@ -466,15 +496,28 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   const rawBlocks = (final as { blocks?: unknown } | null)?.blocks;
   const rawLead = Array.isArray(rawBlocks) ? (rawBlocks[0] as { type?: unknown; text?: unknown } | undefined) : undefined;
   const composing = !!layout && toolLog.length > 0 && Array.isArray(rawBlocks) && rawBlocks.length > 0;
-  if (composing && rawLead?.type === 'text' && typeof rawLead.text === 'string' && rawLead.text.trim()) emit('lead', { text: twoSentences(rawLead.text) });
-  const built = await buildAnswer(ctx, final);
+  // Everything the model may cite: the tool results, the question, and the names on the map. Every sentence is checked against it.
+  const evidence = [text, ...toolLog.map((t) => t.out), me(g), ...Object.values(g.people).map((p) => p.name), ...Object.values(g.events).map((e) => `${e.name} ${torontoRange(e.startsAt, e.endsAt) ?? ''}`), ...Object.values(g.places).map((p) => p.name)].join('\n');
+  // the lead goes out as soon as the model has written it (verified), before the cards are built (drafts and doors can take seconds)
+  if (rawLead?.type === 'text' && typeof rawLead.text === 'string' && rawLead.text.trim()) {
+    const lead = twoSentences(rawLead.text).split(/(?<=[.!?])\s+(?=[A-Z"“(])/).filter((x) => supported(x, evidence)).join(' ');
+    if (lead) emit('lead', { text: lead });
+  }
+  const built = await buildAnswer(ctx, final).catch((e): Answer => { console.error('build answer failed', String(e)); return { blocks: [{ type: 'text', text: "I couldn't put that answer together; try asking it another way." }], followUps: [] }; });
   let answer = built;
   if (composing && layout && !a.signal?.aborted) {
     const r = await composeAnswer(built, (layout as { p: ReturnType<typeof composeLayout> }).p, Number(process.env.ROOMS_COMPOSE_BUDGET_MS) || undefined);
     console.log(`compose ${r.composed ? `ok [${r.answer.blocks.map((x) => x.type).join(',')}]` : `fallback (${r.reason})`}${r.repaired ? ' after repair' : ''}, waited ${r.ms} ms`, process.env.ROOMS_COMPOSE_DEBUG ? JSON.stringify(r.attempts) : '');
-    answer = r.answer;
+    // a composed number the card cannot back (a "4" above a list of 5) is dropped
+    const log = toolLog.map((t) => t.out).join('\n');
+    answer = { ...r.answer, blocks: r.answer.blocks.filter((b) => b.type !== 'stats' || built.blocks.includes(b) || groundedStats(b, built.blocks, log)) };
   }
   (layout as { ac: AbortController } | null)?.ac.abort();
+  // verification: a sentence whose names, companies or numbers are not in the evidence is dropped before anyone sees it
+  const reasonOf = (id: string) => { const t = tieSummary(tiesBetween(g, g.meId, id)); const p = g.people[id]; return t ? t.replace(/^./, (c) => c.toUpperCase()) : (p ? roleLine(p) : null) ?? 'In your network'; };
+  const v = verifyAnswer(answer, evidence, reasonOf);
+  if (v.dropped.length) console.log(`verify dropped ${v.dropped.length}: ${v.dropped.map((x) => JSON.stringify(x.slice(0, 120))).join(' | ')}`);
+  answer = v.answer;
   emit('answer', answer);
   emit('done', {});
 }
@@ -494,10 +537,15 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
     }
     case 'get_node': {
       const r = { kind: a.kind, id: a.id } as NodeRef;
-      if (!inGraph(g, r)) return { out: { error: 'not in graph' }, label: 'Checking the graph', nodes: [] };
-      const edges = g.edges.filter((e) => (e.src.id === r.id || e.dst.id === r.id)).slice(0, 10).map((e) => ({ kind: e.kind, evidence: e.evidence, sourceUrl: e.sourceUrl }));
-      const node = r.kind === 'person' ? g.people[r.id] : r.kind === 'event' ? g.events[r.id] : g.places[r.id];
-      return { out: { node, connections: edges }, label: `Reading ${nameOf(g, r)}`, nodes: [r] };
+      if (!inGraph(g, r)) return { out: { found: false, hint: 'Nothing on this yet: say so plainly, without mentioning ids or the graph.' }, label: 'Checking your network', nodes: [] };
+      // the true count, even when only the first 10 are listed
+      const all = g.edges.filter((e) => (e.src.id === r.id || e.dst.id === r.id));
+      const edges = all.slice(0, 10).map((e) => ({ kind: e.kind, evidence: e.evidence, sourceUrl: e.sourceUrl }));
+      const node = r.kind === 'person' ? g.people[r.id] : r.kind === 'event' ? { ...g.events[r.id], startsAt: undefined, endsAt: undefined, when: torontoRange(g.events[r.id].startsAt, g.events[r.id].endsAt) } : g.places[r.id];
+      const byKind: Record<string, number> = {};
+      for (const e of all) byKind[e.kind] = (byKind[e.kind] ?? 0) + 1;
+      const toMe = r.kind === 'person' && r.id !== g.meId ? { tiesWithYou: tiesBetween(g, g.meId, r.id).map((t) => ({ kind: t.kind, text: t.text, sourceUrl: t.sourceUrl })), mutualWithYou: mutualPeople(g, g.meId, r.id).length, eventsTogether: sharedHistory(g, g.meId, r.id).events.length } : {};
+      return { out: { node, connectionCount: all.length, connectionsByKind: byKind, connections: edges, ...(all.length > edges.length ? { note: `Only the first ${edges.length} of ${all.length} connections are listed; say ${all.length} when giving the number.` } : {}), ...toMe }, label: `Reading ${nameOf(g, r)}`, nodes: [r] };
     }
     case 'find_event': {
       const words = String(a.query).toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1);
@@ -507,10 +555,10 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
         const st = Date.parse(e.startsAt ?? ''); if (!(st <= now)) return false;
         return now <= (e.endsAt ? Date.parse(e.endsAt) : st + (e.kind === 'hackathon' ? 48 : 4) * 3600_000);
       };
-      const inGraphHits = Object.values(g.events).filter((e) => hit(e.name)).map((e) => ({ id: e.id, name: e.name, startsAt: e.startsAt, startsLocal: torontoDateTime(e.startsAt, e.endsAt), endsAt: e.endsAt, onNow: onNow(e), inGraph: true, place: g.places[e.placeId ?? '']?.name ?? null }));
+      const inGraphHits = Object.values(g.events).filter((e) => hit(e.name)).map((e) => ({ id: e.id, name: e.name, when: torontoRange(e.startsAt, e.endsAt), onNow: onNow(e), ended: !!e.endsAt && Date.parse(e.endsAt) < now, inGraph: true, place: g.places[e.placeId ?? '']?.name ?? null, registeredCount: e.attendeeCount ?? null }));
       if (inGraphHits.length) return { out: inGraphHits, label: `Looking for ${a.query}`, nodes: inGraphHits.map((e) => ({ kind: 'event' as const, id: e.id })) };
       const rows = await sql()`select name, url, starts_at, ends_at, kind from events where merged_into is null and name ilike ${'%' + words.join('%') + '%'} order by starts_at desc nulls last limit 3`;
-      const out = rows.map((r) => ({ name: r.name, url: r.url, startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null, startsLocal: torontoDateTime(r.starts_at ? new Date(r.starts_at).toISOString() : null, r.ends_at ? new Date(r.ends_at).toISOString() : null), onNow: onNow({ startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null, endsAt: r.ends_at ? new Date(r.ends_at).toISOString() : null, kind: r.kind }), inGraph: false, hint: 'Not in this graph yet: finish with a confirm block {type:"confirm",action:"add_event",label,payload:{url}}.' }));
+      const out = rows.map((r) => ({ name: r.name, url: r.url, when: torontoRange(r.starts_at ? new Date(r.starts_at).toISOString() : null, r.ends_at ? new Date(r.ends_at).toISOString() : null), startsLocal: torontoDateTime(r.starts_at ? new Date(r.starts_at).toISOString() : null, r.ends_at ? new Date(r.ends_at).toISOString() : null), onNow: onNow({ startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : null, endsAt: r.ends_at ? new Date(r.ends_at).toISOString() : null, kind: r.kind }), inGraph: false, hint: 'Not in this graph yet: finish with a confirm block {type:"confirm",action:"add_event",label,payload:{url}}.' }));
       return { out: out.length ? out : { none: true }, label: `Looking for ${a.query}`, nodes: [] };
     }
     case 'people_at': {
@@ -527,7 +575,8 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
       const pd = await projectsOf(pool);
       const fromPast = pool.map((id) => ({ id, name: P(id)?.name, headline: P(id)?.headline, projects: pd[id]?.projects ?? [], hackathonsEntered: pd[id]?.hackathons ?? 0, sharedEventsWithMe: sharedHistory(g, g.meId, id).events.length }))
         .filter((r) => r.name && r.projects.length).sort((x, y) => y.sharedEventsWithMe - x.sharedEventsWithMe || y.hackathonsEntered - x.hackathonsEntered).slice(0, 10);
-      return { out: { event: ev.name, startsAt: ev.startsAt, startsLocal: torontoDateTime(ev.startsAt, ev.endsAt), total: rows.size, people: list, fromYourPastHackathons: fromPast, note: 'The people in `people` are confirmed at THIS event (registered with a project, hosts or judges): always list them first and ahead of anyone from fromYourPastHackathons, and give each a reason from its fields (shared past hackathons, the project, a shared teammate). Hosts (role host) are not teammates; label them as hosts. If few people have projects, give group 1 (confirmed here, ranked) then a second people block titled "From your past hackathons: likely worth a message" using fromYourPastHackathons with one-line project reasons.' }, label: `Checking who is at ${ev.name}`, nodes: [{ kind: 'event', id: ev.id }, ...list.slice(0, 8).map((p) => person(p.id))] };
+      const pub = await listAttendees(ev.id, { limit: 1 }).catch(() => null);
+      return { out: { event: ev.name, when: torontoRange(ev.startsAt, ev.endsAt), registeredCount: ev.attendeeCount ?? pub?.registeredCount ?? null, publicCount: pub?.total ?? null, namedInYourNetwork: rows.size, countsNote: 'registeredCount is how many registered (the list itself is not public); publicCount is how many people are tied to the event on public pages; namedInYourNetwork is how many of those are on the user\'s map. Never call namedInYourNetwork the number registered.', people: list, fromYourPastHackathons: fromPast, note: 'The people in `people` are confirmed at THIS event (registered with a project, hosts or judges): always list them first and ahead of anyone from fromYourPastHackathons, and give each a reason from its fields (shared past hackathons, the project, a shared teammate). Hosts (role host) are not teammates; label them as hosts. If few people have projects, give group 1 (confirmed here, ranked) then a second people block titled "From your past hackathons: likely worth a message" using fromYourPastHackathons with one-line project reasons.' }, label: `Checking who is at ${ev.name}`, nodes: [{ kind: 'event', id: ev.id }, ...list.slice(0, 8).map((p) => person(p.id))] };
     }
     case 'path_between': {
       const steps = pathBetween(g, a.fromId, a.toId);
@@ -535,7 +584,7 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
     }
     case 'door': {
       const t = a.target as NodeRef;
-      if (!inGraph(g, t)) return { out: { error: 'target not in graph' }, label: 'Checking the door', nodes: [] };
+      if (!inGraph(g, t)) return { out: { found: false, hint: 'No one is tied to it yet: say that plainly (never mention ids, the graph or door lookups).' }, label: 'Checking who can open it', nodes: [] };
       const d = computeDoor(g, t);
       const row = (r: (typeof d.known)[number]) => ({ personId: r.personId, name: P(r.personId)?.name, role: P(r.personId)?.publicRole, via: r.via ? P(r.via)?.name : null, evidence: r.evidence.map((e) => e.text).slice(0, 3) });
       return { out: { known: d.known.map(row), oneHop: d.oneHop.map(row), outside: d.outside.map(row) }, label: `Checking who can open ${nameOf(g, t)}`, nodes: [t, ...[...d.known, ...d.oneHop, ...d.outside].slice(0, 8).map((r) => person(r.personId))] };

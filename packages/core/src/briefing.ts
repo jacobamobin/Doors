@@ -4,7 +4,8 @@ import { sql } from './sql';
 import { sessionSwarm, swarmLine, type Swarm } from './swarm';
 import { sessionReadiness } from './sessions';
 import { loadGraph, HERE_NOW } from './db';
-import { computeDoor, knows } from './graph';
+import { computeDoor, knows, networkSize } from './graph';
+// The stats line counts the people and events on the map (networkSize), the same numbers chat and the status counters use.
 import { passesForSession, type PassOut } from './streetpass';
 import { listCityEvents, type CityEvent } from './citydb';
 import { torontoDate, torontoDateTime } from './cityq';
@@ -330,7 +331,7 @@ export async function briefingFor(sessionId: string, deps: BriefingDeps = DEFAUL
   const entry: { key: string; p: Promise<Briefing>; v?: Briefing } = {
     key,
     // A new swarm state means the graph grew: read it fresh, never from the few-second graph cache, which may predate ready.
-    p: deps.graph(sessionId, true).then((g) => computeBriefing(g, deps.now(), swarmLine(sw.totals), deps, sw.settled, demo, sessionId)),
+    p: deps.graph(sessionId, true).then((g) => computeBriefing(g, deps.now(), swarmLine({ ...sw.totals, people: networkSize(g), events: Object.keys(g.events).length }), deps, sw.settled, demo, sessionId)),
   };
   entry.p.then((v) => { entry.v = v; }, () => { if (cache.get(ck) === entry) cache.delete(ck); });
   cache.set(ck, entry);

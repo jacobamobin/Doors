@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from './sql';
 import { loadGraph } from './db';
-import { knowsWhy } from './graph';
+import { knowsWhy, mutualPeople as mutualPeopleOf } from './graph';
 import { EXTRACTOR } from './agentroles';
 
 /**
@@ -154,7 +154,9 @@ export async function personDetail(sessionId: string, personId: string): Promise
   const t = tierFor({ personId, meId, known, teammatesOfPerson: [...mates.values()].map((m) => ({ id: m.id, name: m.name, evidence: m.evidence, sourceUrl: m.url })) });
   const myEvents = new Set(g ? g.edges.filter((e) => e.src.id === meId && e.dst.kind === 'event' && e.evidence !== 'You added this event').map((e) => e.dst.id) : []);
   const sharedEvents = events.filter((e) => myEvents.has(e.id)).map((e) => ({ id: e.id, name: e.name, date: e.date }));
-  const mutualPeople = [...mates.values()].filter((m) => m.id !== meId && known.has(m.id)).slice(0, 12).map((m) => ({ id: m.id, name: m.name }));
+  // the same "people you both know" every answer counts (graph.ts mutualPeople), not only shared teammates
+  const mutualPeople = g && g.people[personId] ? mutualPeopleOf(g, meId, personId).map((id) => ({ id, name: g.people[id]?.name ?? 'Someone' })).slice(0, 12)
+    : [...mates.values()].filter((m) => m.id !== meId && known.has(m.id)).slice(0, 12).map((m) => ({ id: m.id, name: m.name }));
 
   const urls = [...src.keys()];
   const titles = urls.length ? await db`select url, title from sources where url = any(${urls}::text[])` : [];

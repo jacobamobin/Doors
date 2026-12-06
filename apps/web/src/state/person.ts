@@ -5,7 +5,7 @@
  */
 import { create } from 'zustand';
 import type { NodeRef } from '@rooms/core';
-import { useRooms } from './store';
+import { useRooms, viewClock } from './store';
 import { connectionsOf, otherEnd } from './graph';
 import { world } from '@/world/instance';
 
@@ -51,6 +51,7 @@ export const usePersonView = create<PersonViewState>((set, get) => ({
   open(id, action = null) {
     const cur = get().id;
     if (cur === id) { if (action) set({ action }); return; }
+    viewClock.at = Date.now();
     if (!cur) before = { highlight: useRooms.getState().highlight };
     set({ id, action, trail: cur ? [...get().trail, cur].slice(-12) : [] });
     setUrl(id);

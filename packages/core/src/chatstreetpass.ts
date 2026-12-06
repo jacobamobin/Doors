@@ -83,7 +83,9 @@ export async function streetPassAnswer(g0: Graph, text: string, step: (s: Step) 
 
   step({ tool: 'streetpass', label: 'Looking through your StreetPass passes', nodes: [] });
   const scope = scopeOf(text, passes, now);
-  const shown = passes.filter(scope.keep);
+  const scoped = passes.filter(scope.keep);
+  // one row per person (their strongest pass, then the latest): the lead, the stats strip and the card all count these same rows
+  const shown = onePerPerson(scoped);
   if (!shown.length) {
     const lead = !on && !passes.length
       ? 'StreetPass is off, so there are no passes yet. It needs an account and the Doors phone app; it remembers who you cross paths with at events (only people who also have it on).'
@@ -96,7 +98,7 @@ export async function streetPassAnswer(g0: Graph, text: string, step: (s: Step) 
   for (const p of shown) { const c = strong.get(p.personId); if (!c || rank[p.strength] > rank[c]) strong.set(p.personId, p.strength); }
   const n = (s: PassOut['strength']) => [...strong.values()].filter((x) => x === s).length;
   const parts = [n('hung out') ? `${n('hung out')} hung out` : '', n('talked') ? `${n('talked')} talked` : '', n('brief') ? `${n('brief')} brief` : ''].filter(Boolean);
-  const events = [...new Set(shown.map((p) => p.eventName ?? p.placeName).filter(Boolean))] as string[];
+  const events = [...new Set(scoped.map((p) => p.eventName ?? p.placeName).filter(Boolean))] as string[];
   const where = events.length === 1 && !scope.label.startsWith('at ') ? ` at ${events[0]}` : events.length > 1 ? ` at ${plural(events.length, 'event')}` : '';
   const sample = shown.every((p) => p.demo) ? ' These are sample passes for the demo.' : shown.some((p) => p.demo) ? ' Passes marked sample are demo data.' : '';
   const lead = `${scope.label ? scope.label.charAt(0).toUpperCase() + scope.label.slice(1) + ' you' : 'You'} crossed paths with ${plural(people.size, 'person', 'people')}${where}: ${parts.join(', ')}.${sample}`;
@@ -106,6 +108,22 @@ export async function streetPassAnswer(g0: Graph, text: string, step: (s: Step) 
     { type: 'passes', title: `StreetPass${scope.label ? ` ${scope.label}` : ''}`, passes: shown.slice(0, 24) },
   ];
   return { blocks, followUps: [`Draft a follow-up to ${pick.name}`, scope.label === 'today' ? 'Who did I cross paths with this week?' : 'Who did I meet today?'] };
+}
+
+const RANK = { brief: 0, talked: 1, 'hung out': 2 } as const;
+/** Each person once (by id, and by name for duplicate person rows): their strongest pass, then the most recent. Order kept by recency. */
+export function onePerPerson(passes: PassOut[]): PassOut[] {
+  const best = new Map<string, PassOut>();
+  const key = (p: PassOut) => p.name.trim().toLowerCase() || p.personId;
+  const byId = new Map<string, string>();
+  for (const p of passes) {
+    const k = byId.get(p.personId) ?? key(p);
+    byId.set(p.personId, k);
+    const cur = best.get(k);
+    if (!cur || RANK[p.strength] > RANK[cur.strength] || (RANK[p.strength] === RANK[cur.strength] && Date.parse(p.lastAt) > Date.parse(cur.lastAt))) best.set(k, p);
+  }
+  const keep = new Set(best.values());
+  return passes.filter((p) => keep.has(p));
 }
 
 /** One row's detail line: "HackAI Toronto @ StanHQ · Fri Dec 4, 8:05 p.m. · about 7 min". */

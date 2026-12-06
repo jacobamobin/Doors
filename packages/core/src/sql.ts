@@ -30,13 +30,18 @@ async function slot<T>(fn: () => PromiseLike<T>): Promise<T> {
   try { return await fn(); } finally { active--; (urgent.shift() ?? waiting.shift())?.(); }
 }
 
+const READONLY = process.env.DB_READONLY === '1';
+const WRITE_RE = /\b(?:insert\s+into|update\s+\w+\s+(?:\w+\s+)?set|delete\s+from|create|alter|drop|truncate)\b|\bfor update\b/i;
+
 function limited(real: Client): Client {
   return new Proxy(real, {
     apply(target, thisArg, args: unknown[]) {
       const isTag = Array.isArray(args[0]) && 'raw' in (args[0] as object);
       if (!isTag) return Reflect.apply(target, thisArg, args); // helpers such as sql(rows)
       let p: Promise<unknown> | null = null;
-      const run = () => (p ??= slot(() => Reflect.apply(target, thisArg, args) as PromiseLike<unknown>));
+      // DB_READONLY=1 (QA runs against the live database): any write is refused before it is sent.
+      const write = READONLY && WRITE_RE.test((args[0] as string[]).join(' '));
+      const run = () => (p ??= write ? Promise.reject(new Error('DB_READONLY: write refused')) : slot(() => Reflect.apply(target, thisArg, args) as PromiseLike<unknown>));
       return {
         then: (a?: (v: unknown) => unknown, b?: (e: unknown) => unknown) => run().then(a, b),
         catch: (b?: (e: unknown) => unknown) => run().catch(b),

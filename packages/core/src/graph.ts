@@ -415,8 +415,8 @@ export function sharedHistory(input: Graph, a: string, b: string): SharedHistory
     projects.push({ title: e.evidence.match(/"([^"]+)"/)?.[1] ?? e.evidence, sourceUrl: e.sourceUrl });
   }
   const dated = events.find((e) => e.startsAt);
-  const da = idx.direct(a), db = idx.direct(b);
-  const mutual = [...da].filter((x) => db.has(x) && x !== a && x !== b).sort();
+  // mutual: the one "people you both know" definition (mutualPeople); eventMutual: people both were only at events with
+  const mutual = mutualPeople(input, a, b);
   const na = idx.neighbours(a), nb = idx.neighbours(b);
   const eventMutual = [...na].filter((x) => nb.has(x) && x !== a && x !== b && !mutual.includes(x)).length;
   return {
@@ -426,4 +426,34 @@ export function sharedHistory(input: Graph, a: string, b: string): SharedHistory
     mutual,
     eventMutual,
   };
+}
+
+/** People with a direct tie to a person: teammates, the public-data ties (TIE_KINDS) and confirmed links. Never shared events alone. */
+function strongTies(g: Graph, id: string): Set<string> {
+  const out = new Set<string>();
+  for (const e of g.edges) {
+    if (e.src.kind !== 'person' || e.dst.kind !== 'person' || e.src.id === e.dst.id) continue;
+    if (e.kind !== 'teammate' && !TIE_KINDS.has(e.kind) && !e.confirmed) continue;
+    if (e.src.id === id) out.add(e.dst.id); else if (e.dst.id === id) out.add(e.src.id);
+  }
+  return out;
+}
+
+/**
+ * "People you both know": the one definition every count uses (chat, intro cards, the person page). For the owner, the people they know
+ * (knowsWhy); for anyone else, their direct ties (teammates, public-data ties, confirmed links). Sharing a big event is not knowing someone.
+ */
+const knownCache = new WeakMap<Graph, { g: Graph; known: Set<string> }>();
+export function mutualPeople(input: Graph, a: string, b: string): string[] {
+  let c = knownCache.get(input);
+  if (!c) { const vg = visible(input); c = { g: vg, known: new Set(knowsWhy(vg).keys()) }; knownCache.set(input, c); }
+  const { g, known } = c;
+  const side = (id: string) => (id === g.meId ? known : strongTies(g, id));
+  const sa = side(a), sb = side(b);
+  return [...sa].filter((x) => sb.has(x) && x !== a && x !== b && x !== g.meId && x in g.people).sort();
+}
+
+/** The size of a person's network: the people on their map (the session graph), not counting themselves. One definition for chat, status and the briefing. */
+export function networkSize(g: Graph): number {
+  return Object.keys(g.people).filter((id) => id !== g.meId).length;
 }

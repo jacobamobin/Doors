@@ -1,7 +1,8 @@
 import { sql } from './sql';
 import { sessionSwarm, swarmForget } from './swarm';
 import { agentTotals } from './swarmrun';
-import { upsertPerson, addEdge, HERE_NOW, LUMA_GOING, forgetGraphs } from './db';
+import { upsertPerson, addEdge, HERE_NOW, LUMA_GOING, forgetGraphs, loadGraph } from './db';
+import { networkSize } from './graph';
 import { emptyCandidate, heldCandidates, normName, type Candidate } from './candidates';
 import { PgJobStore } from './queue.pg';
 import { enqueue, type EnqueueOutcome } from './queue';
@@ -188,6 +189,11 @@ export async function stats() {
 
 export async function sessionStatus(sessionId: string) {
   const [r, totals] = await Promise.all([sessionReadiness(sessionId), sessionTotals(sessionId)]);
+  // Once the map is up, people and events are what is on it (networkSize): the same numbers the chat and the briefing say.
+  if (r.ready) {
+    const g = await loadGraph(sessionId).catch(() => null);
+    if (g?.meId) { totals.peopleFound = networkSize(g); totals.eventsFound = Object.keys(g.events).length; }
+  }
   return { ...r, ...totals };
 }
 

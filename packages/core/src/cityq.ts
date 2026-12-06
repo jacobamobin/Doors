@@ -57,6 +57,20 @@ export function torontoDateTime(iso: string | null | undefined, endsAt?: string 
   if (isAllDay(iso, endsAt)) return `${d.toLocaleString('en-CA', { timeZone: TZ, month: 'short', day: 'numeric', year: 'numeric' })} (all day)`;
   return d.toLocaleString('en-CA', { timeZone: TZ, month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
+/**
+ * The full span in Toronto time: "Fri Dec 4, 8:00 p.m. to Sun Dec 6, 3:00 p.m."; a same-day end gives only its time
+ * ("Mon Dec 15, 6:00 p.m. to 9:00 p.m."); no end gives the start alone. Never the UTC date.
+ */
+export function torontoRange(startsAt: string | null | undefined, endsAt?: string | null): string | null {
+  const s = startsAt ? new Date(startsAt) : null;
+  if (!s || Number.isNaN(+s)) return null;
+  const day = (d: Date) => d.toLocaleString('en-CA', { timeZone: TZ, weekday: 'short', month: 'short', day: 'numeric' }).replace(/,(?= [A-Z][a-z]{2} \d)/, '');
+  const time = (d: Date) => d.toLocaleString('en-CA', { timeZone: TZ, hour: 'numeric', minute: '2-digit' });
+  if (isAllDay(startsAt, endsAt)) return `${day(s)} (all day)`;
+  const e = endsAt ? new Date(endsAt) : null;
+  if (!e || Number.isNaN(+e) || +e <= +s) return `${day(s)}, ${time(s)}`;
+  return torontoDate(startsAt) === torontoDate(endsAt) ? `${day(s)}, ${time(s)} to ${time(e)}` : `${day(s)}, ${time(s)} to ${day(e)}, ${time(e)}`;
+}
 /** "2026-12-15" in Toronto time. */
 export function torontoDate(iso: string | null | undefined): string | null {
   const d = iso ? new Date(iso) : null;
