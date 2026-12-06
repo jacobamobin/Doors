@@ -1,7 +1,7 @@
 'use client';
 /**
- * Sign up: a quiet block top right (landing and app). It opens "What you get with an account": StreetPass,
- * keeping your world, and calendar (coming soon). The account is an email linked to this session
+ * Sign up: a quiet block top right (landing and app). It opens "What you get with an account", shown as
+ * App Store-style previews (AccountPreviews): StreetPass, keeping your world, and calendar (coming soon). The account is an email linked to this session
  * (POST /api/sessions/:id/account), no password. Once saved the block shows it, offers StreetPass, and the
  * session is remembered on this device so the landing page can offer to reopen it.
  */
@@ -10,6 +10,7 @@ import { createPortal } from 'react-dom';
 import { useRooms } from '@/state/store';
 import { useStreetPass } from '@/state/streetpass';
 import { isFixture } from '@/state/api';
+import { AccountPreviews } from './AccountPreviews';
 
 const SAVED_KEY = 'doors:account';
 export interface SavedAccount { sessionId: string; accountId: string; name: string; at: number }
@@ -107,43 +108,23 @@ function SignUpPanel({ onClose, onLanding, onWantName, onSaved, saved }: { onClo
   if (typeof document === 'undefined') return null;
   return createPortal(
     <div className="su-veil" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="su-panel" role="dialog" aria-modal="true" aria-labelledby="su-title" ref={box}>
+      <div className="su-panel ap-panel" role="dialog" aria-modal="true" aria-labelledby="su-title" ref={box}>
         <header className="su-hd">
           <h2 id="su-title">What you get with an account</h2>
           <button type="button" className="su-x" onClick={onClose} aria-label="Close"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>
         </header>
-        <div className="su-cards">
-          <article className="su-card su-hero">
-            <Phones />
-            <div className="su-copy">
-              <h3>StreetPass</h3>
-              <p className="su-one">Who you crossed paths with, then the follow-up.</p>
-              <ol className="su-steps" aria-label="How StreetPass works">
-                <li className="s1"><i>1</i>You both turn StreetPass on</li>
-                <li className="s2"><i>2</i>You are within 40 m for 5 minutes</li>
-                <li className="s3"><i>3</i>You both get the pass, then a follow-up</li>
-              </ol>
-              <ul className="su-facts chips" aria-label="StreetPass privacy">
-                <li title="Two members within about 40 m for 5 minutes count as a pass"><b>40 m</b> · 5 min</li>
-                <li title="Off until you turn it on, for this session">Off by default</li>
-                <li title="Works only while your location is shared">Location on only</li>
-                <li title="Positions are rounded to about 11 m">Rounded <b>11 m</b></li>
-                <li title="Pings are kept 24 hours">Kept <b>24 h</b></li>
-                <li title="“Forget my passes” deletes them all">Forget = delete all</li>
-              </ul>
-            </div>
-          </article>
-          <article className="su-card">
-            <KeepVisual />
-            <h3>Keep your world</h3>
-            <p className="su-one">Doors, drafts and people, kept updating.</p>
-          </article>
-          <article className="su-card muted">
-            <CalVisual />
-            <h3>Connect your calendar <span className="su-soon">Coming soon</span></h3>
-            <p className="su-one">Who to meet at your next events.</p>
-          </article>
-        </div>
+        <AccountPreviews />
+        <section className="ap-facts" aria-label="StreetPass privacy">
+          <h4><svg viewBox="0 0 18 18" fill="none" aria-hidden><circle cx="6" cy="9" r="3.2" stroke="currentColor" strokeWidth="1.6" /><circle cx="12" cy="9" r="3.2" stroke="currentColor" strokeWidth="1.6" /></svg>StreetPass</h4>
+          <ul>
+            <li title="Two members within about 40 m for 5 minutes count as a pass"><b>40 m</b> · 5 min</li>
+            <li title="Off until you turn it on, for this session">Off by default</li>
+            <li title="Works only while your location is shared">Location only while on</li>
+            <li title="Positions are rounded to about 11 m">Rounded to <b>11 m</b></li>
+            <li title="Pings are kept 24 hours">Kept <b>24 h</b></li>
+            <li title="“Forget my passes” deletes them all">Forget = delete all</li>
+          </ul>
+        </section>
         <footer className="su-ft">
           {saved ? (
             <div className="su-done">
@@ -174,38 +155,5 @@ function SignUpPanel({ onClose, onLanding, onWantName, onSaved, saved }: { onClo
       </div>
     </div>,
     document.body,
-  );
-}
-
-const PhoneFace = () => <svg className="sup-face" viewBox="0 0 32 32" aria-hidden><circle cx="16" cy="16" r="16" /><circle cx="16" cy="12.5" r="5.4" /><path d="M6.5 27.5c.9-5.6 4.8-8.6 9.5-8.6s8.6 3 9.5 8.6" /></svg>;
-
-/** Two phones with StreetPass on drift together; in range, an orange pulse links them and the pass card appears. The steps beside follow the same loop. */
-function Phones() {
-  return (
-    <div className="su-phones" aria-hidden>
-      <div className="sup-phone a"><i className="sup-notch" /><PhoneFace /><b>You</b><span className="sup-on">StreetPass on</span></div>
-      <div className="sup-phone b"><i className="sup-notch" /><PhoneFace /><b>Sam</b><span className="sup-on">StreetPass on</span></div>
-      <span className="sup-ring" /><span className="sup-ring r2" />
-      <div className="sup-card"><b>You and Sam</b> were both at <b>HackAI Toronto</b>, 6:40 pm</div>
-      <span className="sup-ex">Example</span>
-    </div>
-  );
-}
-
-function KeepVisual() {
-  return (
-    <ol className="su-keep" aria-hidden>
-      {['HackAI Toronto', 'Stan HQ', 'Dana Haidari'].map((t, i) => (
-        <li key={t} style={{ ['--i' as string]: i }}><span className="suk-door" />{t}<i>✓</i></li>
-      ))}
-    </ol>
-  );
-}
-
-function CalVisual() {
-  return (
-    <div className="su-cal" aria-hidden>
-      {Array.from({ length: 21 }, (_, i) => <span key={i} className={i === 9 || i === 16 ? 'on' : ''} />)}
-    </div>
   );
 }
