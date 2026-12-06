@@ -72,7 +72,7 @@ export function FleetMeters({ fleet, now, inUse, run }: { fleet: Fleet; now: num
   const working = fleetWorking(fleet, inUse);
   const cells: [string, React.ReactNode][] = [
     // core's own cumulative count of model calls this run, first and biggest when it sends one (never computed here)
-    ...(run?.modelCalls != null ? [['calls', <><Counter value={run.modelCalls} />{run.callsPerSecond != null && <small>{fmtRate(run.callsPerSecond)}/s</small>}</>] as [string, React.ReactNode]] : []),
+    ...(run?.modelCalls != null ? [['calls', <><Counter value={run.modelCalls} />{!!run.callsPerSecond && <small>{fmtRate(run.callsPerSecond)}/s</small>}</>] as [string, React.ReactNode]] : []),
     ['agents working', <><Counter value={working} /><small>/{Math.max(fleet.width, working)}</small></>],
     ['pages', <Counter value={t.fetches} />],
     ['findings', <Counter value={t.findings} />],
@@ -104,7 +104,8 @@ const Tile = memo(function Tile({ a, i, on, fresh, claim, photo, onHover, onPick
   const host = step?.host ?? null;
   const face = useImg(photo ? portraitSrc(photo, 96) : null);
   const icon = useImg(host ? iconSrc(host) : null);
-  const word = a.state === 'verify' && step?.finding?.verified ? 'Verified' : STATE_WORD[a.state];
+  // a lane that ended on an error after saving findings did not fail at its job: it stopped
+  const word = a.state === 'verify' && step?.finding?.verified ? 'Verified' : a.state === 'failed' && a.findings > 0 ? 'Stopped' : STATE_WORD[a.state];
   const full = step && live ? stepText(step) : a.state === 'recalled' ? 'recalled from memory' : word;
   return (
     <li

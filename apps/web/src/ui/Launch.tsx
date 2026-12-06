@@ -238,7 +238,7 @@ export function Launch() {
 
   // leaving the app mid-sequence (a fresh start) clears it
   useEffect(() => {
-    if (phase !== 'enter' || !stage) return;
+    if ((phase !== 'enter' && phase !== 'candidates') || !stage) return;
     setStage(null); setT0(null); setSeq(null); setBeat(null);
     document.documentElement.classList.remove('launching');
     useRooms.getState().holdReady(false);

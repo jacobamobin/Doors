@@ -1,5 +1,6 @@
 'use client';
 import { create } from 'zustand';
+import { mergeCandidateList } from './candidates';
 import type { AgentEvent, Edge, Graph, NodeRef } from '@rooms/core';
 import { api, chatStream, isFixture, type BuildTotals, type Candidate, type Stats } from './api';
 import { clock } from './clock';
@@ -34,6 +35,8 @@ export interface RoomsState {
   located: boolean;
   sessionId: string | null;
   candidates: Candidate[] | null;
+  /** the lookup hit its time box: the list is partial and more may arrive (kept polling, merged in) */
+  stillLooking: boolean;
   pickedEmpty: boolean;
   /** the candidate you picked: its photo is shown during the launch (you chose it), its handles mark your own profiles */
   picked: Candidate | null;
@@ -113,6 +116,19 @@ let answerId = 1;
 let readyWanted = false;
 
 export const useRooms = create<RoomsState>((set, get) => {
+  /**
+   * A list from the lookup, merged into what the visitor already sees: people already shown keep their place,
+   * new ones join before "None of these", which stays last. Only while the visitor is still choosing.
+   */
+  const mergeCandidates = (list: Candidate[], still: boolean) => {
+    const s = get();
+    if (s.phase !== 'candidates' || s.onboarding || s.picked) return;
+    const have = s.candidates;
+    if (!have) { set({ candidates: list, stillLooking: still }); return; }
+    const next = mergeCandidateList(have, list);
+    if (next === have) { if (s.stillLooking !== still) set({ stillLooking: still }); return; }
+    set({ candidates: next, stillLooking: still });
+  };
   const refetch = async () => {
     const id = get().sessionId;
     if (!id) return;
@@ -190,7 +206,7 @@ export const useRooms = create<RoomsState>((set, get) => {
         readySyncing = false;
       },
       candidates: (c) => {
-        if (c.status === 'ready' && get().sessionId === id && get().phase === 'candidates' && !get().candidates) set({ candidates: c.candidates });
+        if (c.status === 'ready' && get().sessionId === id) mergeCandidates(c.candidates, !!c.stillLooking);
       },
       status: (st) => {
         // the server's own ready beat (depth 0-1 done) wins; anything after it is a quiet addition
@@ -270,6 +286,7 @@ export const useRooms = create<RoomsState>((set, get) => {
     located: false,
     sessionId: null,
     candidates: null,
+    stillLooking: false,
     pickedEmpty: false,
     picked: null,
     pickedAt: null,
@@ -297,7 +314,7 @@ export const useRooms = create<RoomsState>((set, get) => {
     onboarding: false,
 
     async start(name, loc, located = true) {
-      set({ name: name.trim(), origin: loc, located, phase: 'candidates', candidates: null, error: null });
+      set({ name: name.trim(), origin: loc, located, phase: 'candidates', candidates: null, stillLooking: false, picked: null, error: null });
       try {
         const a = await api();
         const { sessionId } = await a.createSession({ name: name.trim(), ...(located ? { lat: loc.lat, lng: loc.lng } : {}), acceptedTerms: true });
@@ -309,9 +326,13 @@ export const useRooms = create<RoomsState>((set, get) => {
         // one look now (a cached name is ready at once); after that the stream delivers them. The
         // fixture has no candidates event, so it keeps polling.
         const poll = async () => {
-          if (get().phase !== 'candidates' || get().sessionId !== sessionId || get().candidates) return;
+          if (get().phase !== 'candidates' || get().sessionId !== sessionId || get().onboarding || (get().candidates && !get().stillLooking)) return;
           const r = await a.candidates(sessionId);
-          if (r.status === 'ready') { if (!get().candidates) set({ candidates: r.candidates }); }
+          if (r.status === 'ready') {
+            mergeCandidates(r.candidates, !!r.stillLooking);
+            // a partial list (the lookup's time box): keep asking, new people are added in place
+            if (r.stillLooking) clock.after(4, () => void poll().catch(fail));
+          }
           else if (isFixture()) clock.after(0.8, () => void poll().catch(fail));
           else clock.after(6, () => void poll().catch(fail)); // a slow safety net if the stream drops
         };
@@ -326,7 +347,9 @@ export const useRooms = create<RoomsState>((set, get) => {
       const id = get().sessionId;
       if (!id) return;
       const chosen = get().candidates?.find((c) => c.id === candidateId);
-      const empty = !!chosen?.empty;
+      // "Start with just my name" ('empty') can be picked before any list has arrived
+      const empty = candidateId === 'empty' || !!chosen?.empty;
+      set({ stillLooking: false, error: null });
       readyWanted = false;
       // the onboarding slides come first, once per session; the pick is sent and the stream opened right away either way
       const intro = !onboardingSeen(id);
@@ -341,9 +364,18 @@ export const useRooms = create<RoomsState>((set, get) => {
       const a = await api();
       // the stream starts at once; the pick reply can be slow while the server queues the first jobs
       // the graph comes with the server's ready beat (the stream's graph event), not by polling now
-      a.pick(id, candidateId)
+      // a pick the server did not take (tried twice) would leave an empty world building forever: back to the
+      // list, refreshed, with a line saying so
+      const send = () => a.pick(id, candidateId);
+      send().catch(() => new Promise((r) => setTimeout(r, 1500)).then(send))
         .then(() => (isFixture() ? refetch() : undefined))
-        .catch((e) => console.warn('pick failed', e));
+        .catch(async (e) => {
+          console.warn('pick failed', e);
+          if (get().sessionId !== id) return;
+          set({ onboarding: false, phase: 'candidates', picked: null, pickedEmpty: false, error: 'That pick did not go through. Pick again.' });
+          const r = await a.candidates(id).catch(() => null);
+          if (r?.status === 'ready' && get().sessionId === id) set({ candidates: r.candidates, stillLooking: !!r.stillLooking });
+        });
       openStream(a, id);
       if (!intro) watchBuild(empty);
     },

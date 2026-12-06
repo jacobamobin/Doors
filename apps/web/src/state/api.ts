@@ -50,7 +50,7 @@ export interface StreamHandlers {
   /** the build queue for this session; done when pending + running is 0 */
   status?(s: BuildStatus): void;
   /** the candidate search finished (sent once, while the session is choosing) */
-  candidates?(c: { status: 'ready' | 'pending'; candidates: Candidate[] }): void;
+  candidates?(c: { status: 'ready' | 'pending'; candidates: Candidate[]; stillLooking?: boolean }): void;
   /** the whole graph, sent once when `ready` first flips true */
   graph?(g: Graph): void;
 }
@@ -59,7 +59,7 @@ export interface RoomsApi {
   createSession(input: { name: string; lat?: number; lng?: number; acceptedTerms: boolean }): Promise<{ sessionId: string }>;
   /** location on ({lat, lng}) or off (coordinates and here-now forgotten for this session) */
   setLocation?(id: string, loc: { lat: number; lng: number } | null): Promise<void>;
-  candidates(sessionId: string): Promise<{ status: 'pending' | 'ready'; candidates: Candidate[] }>;
+  candidates(sessionId: string): Promise<{ status: 'pending' | 'ready'; candidates: Candidate[]; stillLooking?: boolean }>;
   pick(sessionId: string, candidateId: string): Promise<void>;
   graph(sessionId: string): Promise<Graph>;
   stream(sessionId: string, after: number, h: StreamHandlers): () => void;

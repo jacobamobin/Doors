@@ -14,7 +14,7 @@ import { AnswerPanel } from './AnswerPanel';
 import { AskBar } from './AskBar';
 import { Elapsed } from './Panels';
 import { useSwarm } from './swarm/data';
-import { AgentsPill, COLLAPSE_MS, SwarmView } from './swarm/Swarm';
+import { AgentsPill, COLLAPSE_MS } from './swarm/Swarm';
 import { SwarmDock, SwarmStage } from './swarm/Stage';
 import { BuildPanel } from './swarm/BuildPanel';
 import { SheetHandle } from './Sheet';
@@ -168,7 +168,7 @@ function DoorTile({ d, n, active, arrived = false, onOpen }: { d: BriefDoor; n: 
         <span className="dt-top"><b className="dt-title">{d.title}</b>{d.when && <span className="dt-when">{d.when}</span>}{d.sample && <span className="sp-tag">sample</span>}</span>
         {d.why && <span className="dt-why one" title={d.why}>{d.why}</span>}
         <DoorFaces d={d} />
-        {d.action && <span className="dt-act">{d.action}<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden><path d="M3 2l3 3-3 3" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" /></svg></span>}
+        {d.action && <span className="dt-act" title={d.action}><span className="dt-act-t">{d.action}</span><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden><path d="M3 2l3 3-3 3" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" /></svg></span>}
       </span>
       <span className="dt-tier" aria-hidden>{d.kind === 'pass' ? 'StreetPass' : TIER_LABEL[d.tier]}</span>
     </button>
@@ -475,8 +475,7 @@ export function Companion() {
           <div className="cp-brief" key={brief ? 'brief' : 'wait'}>
             {brief ? <div className="cp-say"><p className="cp-lead">{brief.lead}</p><StatChips swarm={swarm} text={brief.stats} /></div> : (
               <div className="cp-finding" role="status">
-                <p className="cp-lead">Finding your doors<span className="cp-ell" aria-hidden /></p>
-                {swarm && swarm.agents.length > 0 && <SwarmView swarm={swarm} height={150} />}
+                {swarm && swarm.agents.length > 0 ? <BuildPanel swarm={swarm} title="Finding your doors" /> : <p className="cp-lead">Finding your doors<span className="cp-ell" aria-hidden /></p>}
               </div>
             )}
             {brief && brief.doors.length > 0 && (

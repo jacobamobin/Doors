@@ -2537,3 +2537,14 @@ html.presenter-hold .pr-hint.held i { animation-play-state: running !important; 
 .swd-n.big small { font-size: 11.5px; color: var(--faint); }
 .swd-k.calm b { color: var(--muted); }
 @media (max-width: 640px) { .sw-dock.ring .swd-live { display: none; } }
+
+/* a door's action button never runs past its card: the words end in an ellipsis, the arrow stays */
+.dt-act-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-act svg { flex: none; }
+/* the launch on a short desktop screen: the cloud gives up height so the legend, counts and footer never overlap */
+.ln-cloud { height: clamp(200px, calc(100svh - 590px), 470px); }
+.ln-stage { flex: none; }
+.ln-body { overflow-y: auto; overscroll-behavior: contain; }
+@media (max-width: 1000px) { .ln-cloud { height: clamp(220px, 40vh, 470px); } }
+@media (max-width: 700px) { .ln-cloud { height: 36svh; } }
+.who p.cand-err { margin: 10px auto 0; color: #a0463a; }

@@ -29,7 +29,7 @@ function SiteIcon({ host, name }: { host: string | null; name: string }) {
 
 const Ico = ({ d }: { d: string }) => <svg width="14" height="14" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" aria-hidden><path d={d} /></svg>;
 
-export function BuildPanel({ swarm, onSkip, leaving = false }: { swarm: Swarm | null; onSkip?: () => void; leaving?: boolean }) {
+export function BuildPanel({ swarm, onSkip, leaving = false, title = 'Building your world' }: { swarm: Swarm | null; onSkip?: () => void; leaving?: boolean; title?: string }) {
   const picked = useRooms((s) => s.picked);
   const graph = useRooms((s) => s.graph);
   const me = graph ? graph.people[graph.meId] : null;
@@ -99,7 +99,7 @@ export function BuildPanel({ swarm, onSkip, leaving = false }: { swarm: Swarm | 
   const st = () => ({ ['--i' as string]: i++ });
   return (
     <div className={`bp ${leaving ? 'leaving' : ''}`}>
-      <h2 className="bp-t" style={st()}>Building your world</h2>
+      <h2 className="bp-t" style={st()}>{title}</h2>
       {chips.length > 0 && (
         <ul className="cp-chipstats bp-chips" style={st()} aria-label="This run so far">
           {chips.map((c) => <li key={c.k}><Ico d={c.d} /><b className="tnum"><Counter value={c.v} /></b><span>{c.label}{c.small ? ` · ${c.small}` : ''}</span></li>)}

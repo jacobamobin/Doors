@@ -1,12 +1,13 @@
 /**
- * One queue for every portrait and icon the page loads through the image proxy. A browser opens
- * only six connections per origin over HTTP/1.1, and one is held by the event stream: unthrottled,
- * two hundred portraits would queue API calls (a pick, a chat) behind them. Three at a time leaves
- * room for the API, and things on screen in a panel jump ahead of the map's atlas.
+ * One queue for every portrait and icon the page loads through the image proxy. The site is served over
+ * HTTP/2 (one connection, many streams), so the old limit of three (sized for HTTP/1.1's six connections)
+ * only made a cold load of ~170 portraits take 8-15 s. Ten at a time keeps a burst from crowding out API
+ * calls (a pick, a chat) while loading a cold world several times faster; things on screen (a panel, the
+ * faces the world asks for first) still jump ahead of the rest of the atlas.
  */
 import { afterChunk, chunkLoaded } from '@/state/chunk';
 
-const LIMIT = 3;
+const LIMIT = 10;
 type Job = { src: string; urgent: boolean; resolve: (img: HTMLImageElement | null) => void };
 const waiting: Job[] = [];
 const done = new Map<string, Promise<HTMLImageElement | null>>();
