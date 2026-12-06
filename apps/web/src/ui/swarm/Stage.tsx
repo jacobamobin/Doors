@@ -166,21 +166,20 @@ export function SwarmDock({ swarm }: { swarm: Swarm }) {
     <>
       {live && typeof document !== 'undefined' && createPortal(
         fleet ? (
-          <button type="button" className="sw-dock" onClick={() => setOpen(true)} aria-label="Open the live agents">
-            <span className="sw-pdot live" />
-            <span className="swd-c"><b className="tnum"><Counter value={fleet.totals.active} />/{fleet.width}</b> agents on TELUS GPUs</span>
-            <span className="swd-c"><b className="tnum"><Counter value={fleet.totals.searches} /></b> searches</span>
+          <button type="button" className="sw-dock big" onClick={() => setOpen(true)} aria-label="Open the live agents">
+            <span className="swd-live"><span className="sw-pdot live" />{fleet.totals.active > 0 ? 'Still reading' : 'Finishing'}</span>
+            <span className="swd-main"><b className="tnum"><Counter value={fleet.totals.active} /></b><span>of <b className="tnum">{run?.width ?? fleet.width}</b> agents working<small>on {run?.gpuLabel ?? 'TELUS GPUs'}</small></span></span>
+            <span className="swd-c"><b className="tnum">{fmtTokens(run?.tokens ?? fleet.totals.tokens)}</b> tokens</span>
             <span className="swd-c"><b className="tnum"><Counter value={fleet.totals.fetches} /></b> pages</span>
-            <span className="swd-c"><b className="tnum">{fmtTokens(fleet.totals.tokens)}</b> tokens</span>
             <span className="swd-c"><b className="tnum"><Counter value={fleet.totals.verified} /></b> verified ties</span>
             {fleet.endsAt != null && <span className="swd-c"><b className="tnum">{fmtLeft(fleet.endsAt - now)}</b> left</span>}
           </button>
         ) :
-        <button type="button" className="sw-dock" onClick={() => setOpen(true)} aria-label="Open the live agents">
-          <span className="sw-pdot live" />
-          <span className="swd-c"><b className="tnum"><Counter value={t.agents} /></b> agents</span>
+        <button type="button" className="sw-dock big" onClick={() => setOpen(true)} aria-label="Open the live agents">
+          <span className="swd-live"><span className="sw-pdot live" />{t.running > 0 ? 'Still reading' : 'Finishing'}</span>
+          <span className="swd-main"><b className="tnum"><Counter value={t.running} /></b><span>of <b className="tnum"><Counter value={t.agents} /></b> agents working</span></span>
           <span className="swd-c"><b className="tnum"><Counter value={pages} /></b> pages</span>
-          {run?.tokens != null && <span className="swd-c"><b className="tnum">{fmtTokens(run.tokens)}</b> tokens on TELUS GPUs</span>}
+          {run?.tokens != null && <span className="swd-c"><b className="tnum">{fmtTokens(run.tokens)}</b> tokens</span>}
           {graph && <span className="swd-c"><b className="tnum"><Counter value={graph.edges.length} /></b> ties</span>}
           {run?.endsAt != null && <span className="swd-c"><b className="tnum">{fmtLeft(run.endsAt - now)}</b> left</span>}
         </button>,

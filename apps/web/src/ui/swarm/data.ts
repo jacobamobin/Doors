@@ -267,21 +267,32 @@ export function useSwarm(): Swarm | null {
     if (!sessionId || !live || missing || isFixture()) return;
     let stop = false;
     let t: ReturnType<typeof setTimeout> | null = null;
-    const tick = async () => {
+    // while the world builds, one read can take several seconds; more reads start alongside it so the stored
+    // pages show as soon as any answers (an older answer never replaces a newer one)
+    let sent = 0, applied = 0, inFlight = 0;
+    const read = async (followUp: boolean) => {
+      const n = ++sent;
+      inFlight++;
       try {
         const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/swarm`);
         if (res.status === 404) { if (!stop) setMissing(true); return; }
         const s = res.ok ? normalize(await res.json()) : null;
         if (stop) return;
-        if (s) setServer(s);
+        if (s && n > applied) { applied = n; setServer(s); }
+        if (!followUp) return;
         const busy = !s || !s.settled || s.totals.running > 0 || useRooms.getState().phase === 'building';
         t = setTimeout(tick, busy ? 400 : 3000);
       } catch {
-        if (!stop) t = setTimeout(tick, 2000);
-      }
+        if (!stop && followUp) t = setTimeout(tick, 2000);
+      } finally { inFlight--; }
     };
-    void tick();
-    return () => { stop = true; if (t) clearTimeout(t); };
+    const tick = () => { void read(true); };
+    // a slow read is joined by another each second (at most three at once, only while building)
+    const extra = setInterval(() => {
+      if (!stop && inFlight > 0 && inFlight < 3 && sent < 60 && useRooms.getState().phase === 'building') void read(false);
+    }, 1000);
+    tick();
+    return () => { stop = true; clearInterval(extra); if (t) clearTimeout(t); };
   }, [sessionId, live, missing]);
   const derived = useMemo(() => (live ? fromStream(evs, graph, phase === 'ready') : null), [evs, graph, phase, live]);
   // both are real. The server's job table is the truth (it knows what was recalled from an earlier
@@ -289,7 +300,13 @@ export function useSwarm(): Swarm | null {
   // so the stream is shown only while the table is clearly behind, with the table's recalled rows marked.
   const out = useMemo(() => {
     if (!live) return null;
-    if (server && derived && server.agents.length < derived.agents.length * 0.8) return markRecalled(derived, server);
+    if (server && derived && server.agents.length < derived.agents.length * 0.8) {
+      // the stream's rows, but the server's run and the larger of each total (a count never steps back)
+      const m = markRecalled(derived, server);
+      const most = (a: number | null | undefined, b: number | null | undefined) => (a == null ? b ?? null : b == null ? a : Math.max(a, b));
+      return { ...m, run: server.run ?? m.run, revision: server.revision ?? m.revision,
+        totals: { ...m.totals, people: most(m.totals.people, server.totals.people), events: most(m.totals.events, server.totals.events), projects: most(m.totals.projects, server.totals.projects) } };
+    }
     return server ? joinPages(server, derived) : derived;
   }, [live, server, derived]);
   useEffect(() => { share(out); }, [out]);
