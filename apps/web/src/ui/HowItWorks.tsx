@@ -37,7 +37,12 @@ export function HowItWorks() {
   const touch = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
-    if (!on) return;
+    if (!on) {
+      // onboarding ended some other way (finished elsewhere, a fresh start, a resume): close, with the same fade
+      setLeaving(true);
+      const id = setTimeout(() => setShown(false), LEAVE_MS);
+      return () => clearTimeout(id);
+    }
     setShown(true);
     setLeaving(false);
     setAt(0);
