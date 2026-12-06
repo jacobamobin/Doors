@@ -2,7 +2,7 @@
 /** Renderer for the `passes` block (StreetPass answers): one row per pass (where, when, how long), and an optional short follow-up. */
 import { useState } from 'react';
 import type { Block } from './blocks';
-import { PassRow } from '@/ui/StreetPass';
+import { PassFace, PassRow } from '@/ui/StreetPass';
 import { More } from './cards';
 
 /** A pass from today shows its time only (the row stays one line). */
@@ -16,6 +16,7 @@ export function PassesBlock({ block, cap = 6 }: { block: Extract<Block, { type: 
   const f = block.followUp;
   return (
     <div className="comp c-passes">
+      {block.passes.length > 1 && <div className="sp-strip sp-faces">{block.passes.slice(0, 8).map((p) => <PassFace key={`f${p.personId}${p.firstAt}`} p={p} size={38} />)}</div>}
       {block.title && <div className="sect" style={{ marginTop: 6 }}>{block.title}</div>}
       {shown.map((p) => <PassRow key={`${p.personId}${p.firstAt}`} p={p} withDay={!isToday(p.firstAt)} />)}
       {block.passes.length > cap && <More n={block.passes.length - cap} open={all} onClick={() => setAll(!all)} />}

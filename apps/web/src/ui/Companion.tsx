@@ -158,16 +158,18 @@ function DoorFaces({ d }: { d: BriefDoor }) {
 
 function DoorTile({ d, n, active, arrived = false, onOpen }: { d: BriefDoor; n: number; active: boolean; arrived?: boolean; onOpen: (d: BriefDoor) => void }) {
   return (
-    <button type="button" className={`door-tile t-${d.tier} ${active ? 'on' : ''} ${arrived ? 'arrived' : ''}`} style={{ animationDelay: `${120 + n * 70}ms` }} onClick={() => onOpen(d)}
-      aria-label={`Door ${n + 1}: ${d.title}. ${TIER_LABEL[d.tier]}. ${d.why}${d.action ? `. ${d.action}` : ''}`}>
-      <span className="dt-door" aria-hidden><i /></span>
+    <button type="button" className={`door-tile t-${d.tier} ${d.kind === 'pass' ? 'k-pass' : ''} ${active ? 'on' : ''} ${arrived ? 'arrived' : ''}`} style={{ animationDelay: `${120 + n * 70}ms` }} onClick={() => onOpen(d)}
+      aria-label={`Door ${n + 1}: ${d.title}. ${d.kind === 'pass' ? 'StreetPass' : TIER_LABEL[d.tier]}. ${d.why}${d.action ? `. ${d.action}` : ''}`}>
+      {d.kind === 'pass'
+        ? <span className="dt-door dt-pass" aria-hidden><svg viewBox="0 0 18 18" fill="none"><circle cx="6" cy="9" r="3.6" stroke="currentColor" strokeWidth="1.5" /><circle cx="12" cy="9" r="3.6" stroke="currentColor" strokeWidth="1.5" /></svg></span>
+        : <span className="dt-door" aria-hidden><i /></span>}
       <span className="dt-bd" aria-hidden>
         <span className="dt-top"><b className="dt-title">{d.title}</b>{d.when && <span className="dt-when">{d.when}</span>}{d.sample && <span className="sp-tag">sample</span>}</span>
         {d.why && <span className="dt-why one" title={d.why}>{d.why}</span>}
         <DoorFaces d={d} />
         {d.action && <span className="dt-act">{d.action}<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden><path d="M3 2l3 3-3 3" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" /></svg></span>}
       </span>
-      <span className="dt-tier" aria-hidden>{TIER_LABEL[d.tier]}</span>
+      <span className="dt-tier" aria-hidden>{d.kind === 'pass' ? 'StreetPass' : TIER_LABEL[d.tier]}</span>
     </button>
   );
 }
