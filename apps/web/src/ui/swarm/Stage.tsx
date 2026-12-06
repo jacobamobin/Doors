@@ -17,8 +17,10 @@ import { Counter } from '../Panels';
 import { cleanMsg } from '../format';
 import { COLLAPSE_MS, useLaunches, type Track } from './Swarm';
 import type { Swarm, SwarmAgent } from './data';
-import { FleetBoard, FleetMeters, fleetWorking, useFleet } from './Fleet';
+import { FleetBoard, FleetMeters, fleetWorking, fmtRate, useFleet } from './Fleet';
 import { SourceRings } from './SourceRings';
+import { useImg } from '../useImg';
+import { initials, portraitSrc } from '@/world/atlas';
 
 const reduced = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const plural = (v: number, one: string, many = one + 's') => `${v} ${v === 1 ? one : many}`;
@@ -31,13 +33,32 @@ export const outcome = (a: SwarmAgent) => {
   return bits.length ? bits.join(', ') : 'no new names';
 };
 /** the page's own name: the server's title, else its label without the verb */
-export const pageTitle = (a: SwarmAgent) => a.title ?? (cleanMsg(a.label).replace(/^(Reading|Read|Searching for)\s+/i, '').replace(/^[A-Za-z]+:\s*/, '') || a.label);
+export const pageTitle = (a: SwarmAgent) => a.shortTitle ?? a.title ?? (cleanMsg(a.label).replace(/^(Reading|Read|Searching for)\s+/i, '').replace(/^[A-Za-z]+:\s*/, '') || a.label);
 
-const fmtTokens = (v: number) => (v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e4 ? `${Math.round(v / 1e3)}k` : v.toLocaleString('en-CA'));
 const fmtLeft = (ms: number) => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
 /** the dock says "Finishing" only this close to the run's deadline (or once the server says it is ending) */
 const FINISHING_MS = 15_000;
+
+/** The launch picture in small: your photo, the run's slots as a ring of ticks, the working ones lit. */
+function DockRing({ photo, name, slots, working }: { photo: string | null; name: string; slots: number; working: number }) {
+  const src = useImg(portraitSrc(photo, 96));
+  const n = Math.max(1, Math.min(128, slots));
+  const lit = Math.min(n, working);
+  return (
+    <svg className="swd-ring" viewBox="0 0 56 56" aria-hidden>
+      {Array.from({ length: n }, (_, i) => {
+        const a = -Math.PI / 2 + (2 * Math.PI * i) / n;
+        const on = i < lit;
+        return <line key={i} x1={28 + Math.cos(a) * 21} y1={28 + Math.sin(a) * 21} x2={28 + Math.cos(a) * 26} y2={28 + Math.sin(a) * 26} className={on ? 'on' : ''} style={on ? { animationDelay: `${-((i * 97) % 1200)}ms` } : undefined} />;
+      })}
+      <clipPath id="swdyou"><circle cx="28" cy="28" r="16" /></clipPath>
+      <circle cx="28" cy="28" r="17.5" className="swd-rim" />
+      {src ? <image href={src} x="12" y="12" width="32" height="32" clipPath="url(#swdyou)" preserveAspectRatio="xMidYMid slice" />
+        : <text x="28" y="32.5" textAnchor="middle" className="swd-ini">{initials(name || 'You')}</text>}
+    </svg>
+  );
+}
 
 /** After the map opens the run keeps going: a docked strip with its live counters; a click opens the stage. */
 export function SwarmDock({ swarm }: { swarm: Swarm }) {
@@ -45,6 +66,7 @@ export function SwarmDock({ swarm }: { swarm: Swarm }) {
   const [now, setNow] = useState(() => Date.now());
   const worked = useRef<number | string | null>(null);
   const graph = useRooms((s) => s.graph);
+  const picked = useRooms((s) => s.picked);
   const run = swarm.run;
   const t = swarm.totals;
   const fleet = useFleet(swarm);
@@ -76,27 +98,20 @@ export function SwarmDock({ swarm }: { swarm: Swarm }) {
   const hasWorked = worked.current === runKey;
   const state: 'start' | 'read' | 'gap' | 'end' = ending || (endsAt != null && endsAt - now < FINISHING_MS) ? 'end' : working > 0 ? 'read' : hasWorked ? 'gap' : 'start';
   const label = state === 'end' ? 'Finishing' : state === 'read' ? 'Still reading' : state === 'gap' ? 'Between pages' : width != null ? `Dispatching ${width} agents` : 'Dispatching agents';
-  const pages = swarm.agents.filter((a) => a.status === 'done' || a.status === 'cached').length;
+  const total = width ?? (fleet ? Math.max(fleet.width, working) : Math.max(t.agents, working));
+  const me = graph ? graph.people[graph.meId] : null;
+  const you = picked?.photoUrl ?? me?.photoUrl ?? null;
   return (
     <>
       {live && typeof document !== 'undefined' && createPortal(
-        fleet ? (
-          <button type="button" className="sw-dock big" onClick={() => setOpen(true)} aria-label="Open the live agents">
-            <span className={`swd-live s-${state}`}><span className="sw-pdot live" />{label}</span>
-            <span className="swd-main"><b className="tnum"><Counter value={working} /></b><span>of <b className="tnum">{width ?? Math.max(fleet.width, working)}</b> agents working<small>on {run?.gpuLabel ?? 'TELUS GPUs'}</small></span></span>
-            <span className="swd-c"><b className="tnum">{fmtTokens(run?.tokens ?? fleet.totals.tokens)}</b> tokens</span>
-            <span className="swd-c"><b className="tnum"><Counter value={fleet.totals.fetches} /></b> pages</span>
-            <span className="swd-c"><b className="tnum"><Counter value={fleet.totals.verified} /></b> verified ties</span>
-            {fleet.endsAt != null && <span className="swd-c"><b className="tnum">{fmtLeft(fleet.endsAt - now)}</b> left</span>}
-          </button>
-        ) :
-        <button type="button" className="sw-dock big" onClick={() => setOpen(true)} aria-label="Open the live agents">
-          <span className={`swd-live s-${state}`}><span className="sw-pdot live" />{label}</span>
-          <span className="swd-main"><b className="tnum"><Counter value={working} /></b><span>of <b className="tnum"><Counter value={width ?? t.agents} /></b> agents working</span></span>
-          <span className="swd-c"><b className="tnum"><Counter value={pages} /></b> pages</span>
-          {run?.tokens != null && <span className="swd-c"><b className="tnum">{fmtTokens(run.tokens)}</b> tokens</span>}
-          {graph && <span className="swd-c"><b className="tnum"><Counter value={graph.edges.length} /></b> ties</span>}
-          {run?.endsAt != null && <span className="swd-c"><b className="tnum">{fmtLeft(run.endsAt - now)}</b> left</span>}
+        <button type="button" className="sw-dock ring" onClick={() => setOpen(true)} aria-label={`${label}: ${working} of ${total} agents working${run?.modelCalls != null ? `, ${run.modelCalls} calls` : ''}. Open the live agents`}>
+          <DockRing photo={you} name={me?.name ?? ''} slots={total} working={working} />
+          <span className="swd-tx">
+            <span className={`swd-live s-${state}`}>{label}</span>
+            <span className="swd-main"><b className="tnum"><Counter value={working} /></b><span>of <b className="tnum">{total}</b> working</span></span>
+          </span>
+          {run?.modelCalls != null && <span className="swd-calls"><b className="tnum"><Counter value={run.modelCalls} /></b><span>calls{run.callsPerSecond != null ? ` · ${fmtRate(run.callsPerSecond)}/s` : ''}</span></span>}
+          {endsAt != null && endsAt > now && <span className="swd-left"><b className="tnum">{fmtLeft(endsAt - now)}</b><span>left</span></span>}
         </button>,
         document.body,
       )}
@@ -151,7 +166,7 @@ export function SwarmStage({ swarm, folding = false, onClose, onSkip, replay = f
           <b>{fleetWorking(fleet, swarm.run?.inUse) ? `${fleetWorking(fleet, swarm.run?.inUse)} agents working for you` : `${fleet.width} agents searched and read for you`}</b>
           {fleet.mock && <span className="flt-mock">mock data</span>}
         </div>
-        <FleetMeters fleet={fleet} now={wall} inUse={swarm.run?.inUse} />
+        <FleetMeters fleet={fleet} now={wall} inUse={swarm.run?.inUse} run={swarm.run} />
         {onSkip && <button type="button" className="btn sm sws-btn" onClick={onSkip}>Skip ahead</button>}
         {onClose && <button type="button" className="sws-x" onClick={onClose} aria-label="Close the swarm"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>}
       </header>
@@ -171,7 +186,7 @@ export function SwarmStage({ swarm, folding = false, onClose, onSkip, replay = f
         {onClose && <button type="button" className="sws-x" onClick={onClose} aria-label="Close the swarm"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>}
       </header>
       <div className="sws-body rings">
-        <SourceRings agents={agents} tracks={tracks} now={at} />
+        <SourceRings agents={agents} tracks={tracks} now={at} profiles={swarm.profiles} />
       </div>
     </section>,
     document.body,

@@ -67,10 +67,12 @@ const fmtMs = (ms: number | null) => (ms == null ? '' : ms >= 1000 ? `${(ms / 10
 const TOOL_ICON: Record<Tool | 'done' | 'failed' | 'recalled' | 'idle', string> = { search: '⌕', fetch: '↓', read: '▤', save: '✦', verify: '✓', think: '…', other: '·', done: '■', failed: '×', recalled: '◷', idle: '' };
 
 /** The live meters across the fleet: five, one number each. Agents working is the server's own count when it sends one. */
-export function FleetMeters({ fleet, now, inUse }: { fleet: Fleet; now: number; inUse?: number | null }) {
+export function FleetMeters({ fleet, now, inUse, run }: { fleet: Fleet; now: number; inUse?: number | null; run?: Swarm['run'] }) {
   const t = fleet.totals;
   const working = fleetWorking(fleet, inUse);
   const cells: [string, React.ReactNode][] = [
+    // core's own cumulative count of model calls this run, first and biggest when it sends one (never computed here)
+    ...(run?.modelCalls != null ? [['calls', <><Counter value={run.modelCalls} />{run.callsPerSecond != null && <small>{fmtRate(run.callsPerSecond)}/s</small>}</>] as [string, React.ReactNode]] : []),
     ['agents working', <><Counter value={working} /><small>/{Math.max(fleet.width, working)}</small></>],
     ['pages', <Counter value={t.fetches} />],
     ['findings', <Counter value={t.findings} />],
@@ -79,10 +81,12 @@ export function FleetMeters({ fleet, now, inUse }: { fleet: Fleet; now: number; 
   if (fleet.endsAt != null && fleet.endsAt > now) cells.push(['left', fmtLeft(fleet.endsAt - now)]);
   return (
     <div className="sw-totals flt-meters">
-      {cells.map(([k, v]) => <div key={k} className="swt"><b className="tnum">{v}</b><span>{k}</span></div>)}
+      {cells.map(([k, v]) => <div key={k} className={`swt ${k === 'calls' ? 'swt-calls' : ''}`}><b className="tnum">{v}</b><span>{k}</span></div>)}
     </div>
   );
 }
+/** calls per second, to one decimal under 10 */
+export const fmtRate = (v: number) => (v < 10 ? v.toFixed(1) : Math.round(v).toLocaleString('en-CA'));
 /** one number for agents working everywhere it is shown: the server's slots in use, else (while it reports none
  * but the stream shows lanes at work) the lanes seen working */
 export const fleetWorking = (fleet: Fleet, inUse?: number | null) => (inUse != null && (inUse > 0 || fleet.totals.active === 0) ? inUse : fleet.totals.active);

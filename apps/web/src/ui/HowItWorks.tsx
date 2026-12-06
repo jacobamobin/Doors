@@ -227,7 +227,7 @@ function GpuFig() {
               <span className="tnum">64 slots</span>
             </div>
             <ol className="hw-cells">
-              {CELL_DELAY.map((d, i) => <li key={i} style={{ ['--d' as string]: `${(d * 3.2 + g * 0.4).toFixed(2)}s`, ['--w' as string]: `${(i % 8) * 0.035 + Math.floor(i / 8) * 0.03}s` }} />)}
+              {CELL_DELAY.map((d, i) => <li key={i} style={{ ['--d' as string]: `${(d * 3.2 + g * 0.4).toFixed(2)}s`, ['--w' as string]: `${(0.5 + Math.floor(i / 8) * 0.22 + (i % 8) * 0.04 + g * 0.35).toFixed(2)}s` }} />)}
             </ol>
           </div>
         ))}
@@ -264,10 +264,10 @@ function SwarmFig() {
       <figure className="hw-panel">
         <svg className="hw-svg" viewBox="0 0 320 260" role="img" aria-label="One agent with four tools: search the web, fetch a page, read stored, save a finding">
           {TOOLS.map((tl, i) => (
-            <path key={`s${i}`} className="hw-spoke" style={{ ['--d' as string]: `${i * 0.7}s` }} d={`M160 130 L${tl.x} ${tl.y}`} />
+            <path key={`s${i}`} className="hw-spoke" style={{ ['--d' as string]: `${i * 0.7}s`, ['--i' as string]: i }} d={`M160 130 L${tl.x} ${tl.y}`} />
           ))}
           {TOOLS.map((tl, i) => (
-            <g key={tl.t} className="hw-tool" style={{ ['--d' as string]: `${i * 0.7}s` }} transform={`translate(${tl.x} ${tl.y})`}>
+            <g key={tl.t} className="hw-tool" style={{ ['--d' as string]: `${i * 0.7}s`, ['--i' as string]: i }} transform={`translate(${tl.x} ${tl.y})`}>
               <rect x="-68" y={tl.s ? -24 : -18} width="136" height={tl.s ? 48 : 36} rx="12" />
               <g transform={`translate(-50 ${tl.s ? -7 : 0})`} className="hw-tool-ic"><ToolIcon i={i} /></g>
               <text x="-38" y={tl.s ? -3 : 4.5} className="hw-tool-t">{tl.t}</text>
@@ -289,7 +289,7 @@ function SwarmFig() {
           {Array.from({ length: 12 }, (_, i) => {
             const cx = 26 + (i % 3) * 18, cy = 64 + Math.floor(i / 3) * 40;
             return (
-              <g key={i}>
+              <g key={i} className="hw-agent" style={{ ['--i' as string]: i }}>
                 <path className="hw-feed" style={{ ['--d' as string]: `${(i * 0.29) % 2.4}s` }} d={`M${cx + 6} ${cy} C 92 ${cy}, 100 130, 124 130`} />
                 <circle cx={cx} cy={cy} r="6" className="hw-ag" style={{ ['--d' as string]: `${(i * 0.29) % 2.4}s` }} />
               </g>
@@ -373,6 +373,7 @@ function SpeedFig({ active, sessionId }: { active: boolean; sessionId: string | 
     ['tokens / s', live?.tps],
   ];
   const shown = cells.filter(([, v]) => v != null && (v as number) >= 0);
+  const allTime = useAllTimeCalls(active);
   return (
     <div className="hw-speed">
       <div className="hw-chart" role="img" aria-label="Measured: 16 agents 12,151 tokens per second, 32 agents 19,403, 64 agents 29,142">
@@ -385,6 +386,7 @@ function SpeedFig({ active, sessionId }: { active: boolean; sessionId: string | 
         ))}
       </div>
       <p className="hw-note">Measured on this setup · tokens per second</p>
+      {allTime != null && <p className="hw-all"><b className="tnum">{fmt(allTime)}</b> model calls made by Doors agents so far</p>}
       {shown.length > 0 && (
         <div className="hw-live" aria-live="polite">
           <span className="hw-live-tag"><i />live</span>
@@ -393,4 +395,16 @@ function SpeedFig({ active, sessionId }: { active: boolean; sessionId: string | 
       )}
     </div>
   );
+}
+
+/** core's all-time count of model calls (GET /api/stats/world modelCalls), read once the slide opens; null when it is not sent. */
+function useAllTimeCalls(active: boolean): number | null {
+  const [v, setV] = useState<number | null>(null);
+  useEffect(() => {
+    if (!active || v != null) return;
+    let stop = false;
+    fetch('/api/stats/world').then((r) => (r.ok ? r.json() : null)).then((j) => { if (!stop && j && typeof j.modelCalls === 'number' && Number.isFinite(j.modelCalls)) setV(j.modelCalls); }).catch(() => {});
+    return () => { stop = true; };
+  }, [active, v]);
+  return v;
 }

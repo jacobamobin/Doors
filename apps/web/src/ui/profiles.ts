@@ -3,7 +3,7 @@
  * plain-language lines for an agent row. Pure, so it can be tested.
  */
 
-export type ProfileState = 'read' | 'recalled' | 'reading' | 'blocked' | 'failed' | 'none';
+export type ProfileState = 'read' | 'recalled' | 'reading' | 'blocked' | 'failed' | 'unread' | 'notlinked' | 'none';
 export interface ProfileRow { kind: string; label: string; status: string; url?: string | null; title?: string | null; depth?: number }
 export interface Profile { site: 'Devpost' | 'GitHub' | 'LinkedIn' | 'Instagram' | 'TikTok'; host: string; state: ProfileState; url: string | null }
 
@@ -45,7 +45,23 @@ export function ownProfiles(rows: ProfileRow[], handles: Partial<Record<Profile[
   });
 }
 
-export const PROFILE_WORDS: Record<ProfileState, string> = { read: 'Read', recalled: 'In memory', reading: 'Reading', blocked: 'Behind sign-in', failed: 'Could not read', none: 'Not found yet' };
+export const PROFILE_WORDS: Record<ProfileState, string> = { read: 'Read', recalled: 'In memory', reading: 'Reading', blocked: 'Behind sign-in', failed: 'Could not read', unread: 'Not read yet', notlinked: 'Not linked', none: 'Not found yet' };
+
+/** core's profile statuses (Swarm.profiles) in this row's words */
+const SERVER_STATE: Record<string, ProfileState> = { read: 'read', recalled: 'recalled', reading: 'reading', blocked: 'blocked', unread: 'unread', 'not linked': 'notlinked', 'not attached': 'notlinked' };
+const RANK: ProfileState[] = ['read', 'recalled', 'reading', 'blocked', 'failed', 'unread', 'notlinked', 'none'];
+
+/**
+ * The same five profiles from core's own statuses (the source of truth once /swarm sends `profiles`). A
+ * network core lists twice keeps its most telling status; one it does not list is 'none'.
+ */
+export function profilesFromServer(list: { platform: string; url: string | null; status: string }[]): Profile[] {
+  return SITES.map(({ site, host }) => {
+    const mine = list.filter((p) => p.platform.toLowerCase() === site.toLowerCase()).map((p) => ({ p, st: SERVER_STATE[p.status] ?? 'none' }));
+    const best = mine.sort((a, b) => RANK.indexOf(a.st) - RANK.indexOf(b.st))[0];
+    return { site, host, state: best?.st ?? 'none', url: best?.p.url ?? null };
+  });
+}
 
 const SITE_NAMES: Record<string, string> = { linkedin: 'LinkedIn', github: 'GitHub', devpost: 'Devpost', luma: 'Luma', instagram: 'Instagram', x: 'X', twitter: 'X', web: 'the web', google: 'the web' };
 /** "faris-abuain" -> "Faris A." */
