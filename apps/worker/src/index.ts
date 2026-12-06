@@ -1,4 +1,4 @@
-import { PgJobStore, gpu, gpuStats, gpuConfigured, runJob, sessionsNeedingRun, sql, startLiveRun, SWARM_SECONDS, SWARM_WIDTH } from '@rooms/core';
+import { PgJobStore, readExternalInflight, gpu, gpuStats, gpuConfigured, runJob, sessionsNeedingRun, sql, startLiveRun, SWARM_SECONDS, SWARM_WIDTH } from '@rooms/core';
 import { handlers } from './handlers/index';
 
 const db = sql();
@@ -33,6 +33,8 @@ const reaper = setInterval(async () => {
 // The GPU swarm (docs/swarm.md): every picked session gets one live run (SWARM_WIDTH lanes for SWARM_SECONDS) on the TELUS GPU,
 // outside the job loop's slots. Ready never waits on it: its rows sit at depth 3.
 const liveRuns = new Set<string>();
+// The collector's calls in flight count against the same GPU ceiling (it publishes them every second; it also pauses for live runs).
+setInterval(async () => { try { gpu.external = await readExternalInflight(db as never); } catch { gpu.external = 0; } }, 1000);
 const swarmLoop = gpuConfigured() && process.env.SWARM_OFF !== '1' ? setInterval(async () => {
   if (stopping) return;
   try {

@@ -6,6 +6,7 @@ import { SpendGuard, LIVE_CAPS } from './toolagent';
 import type { Page } from './fetch';
 import { SOURCE_CAPS } from './personsources';
 import { BrightBudget } from './brightdata';
+import { RunMeter, type MeterSnapshot } from './meter';
 import { flushAgentWrites, pageTasks, personTasks, sourcesTask, runTask, answerOverPages, type SwarmFinding } from './agents';
 import type { StoredPage } from './agentroles';
 
@@ -15,6 +16,9 @@ export const SWARM_WIDTH = Number(process.env.SWARM_WIDTH ?? 128);
 /** How far out a run may go (rings of people), and how many people one neighbourhood read covers. */
 const MAX_HOP = Number(process.env.SWARM_MAX_HOP ?? 6);
 const RING_CHUNK = 60;
+/** Lanes per GPU slot: a lane spends part of each task in tools (DB reads, fetches), so a few more lanes than GPU slots keep every slot busy.
+ * GPU calls in flight stay under the limiter's width and ceiling whatever this is (extra lanes queue for a slot). */
+const LANE_FACTOR = Math.max(1, Number(process.env.SWARM_LANE_FACTOR ?? 1.5));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Keys from `tasks` that an agent already finished in any earlier run. */
@@ -71,7 +75,9 @@ async function around(personIds: string[], hop: number, seen: Set<string>): Prom
   return { tasks, people };
 }
 
-export interface RunStats { tasks: number; failed: number; tokens: number; ties: number; roles: number; toolCalls?: number; pages?: number; searches?: number; scrapes?: number; endedBy: string }
+export interface RunStats { tasks: number; failed: number; tokens: number; ties: number; roles: number; toolCalls?: number; pages?: number; searches?: number; scrapes?: number; endedBy: string;
+  /** The run's live counters at its end (model calls, tool calls by kind, steps, pages read, findings). */
+  counters?: MeterSnapshot }
 
 /**
  * Runs a swarm: `width` lanes pull from the frontier until the deadline or until it is empty at the widest hop.
@@ -81,6 +87,10 @@ export interface RunStats { tasks: number; failed: number; tokens: number; ties:
 export interface RunWidth { maxWidth: number; width: number; inUse: number; peak: number; limiterWidth: number; inflightAll: number; clampedFor: string | null; at: string;
   /** Why the limiter last narrowed (e.g. 'p95 24.1 s over 20 s', 'HTTP 429', 'timed out'), with when. */
   lastTrouble?: string | null;
+  /** Hub refusals and timeouts this process has seen, by kind (e.g. { '429': 2, '503': 1 }); the ceiling; calls another process holds. */
+  errors?: Record<string, number>; ceiling?: number; external?: number;
+  /** This run's counters so far (real, cumulative): model calls, tool calls by kind, steps, pages read, findings, calls/s over 10 s. */
+  counters?: MeterSnapshot;
   /** The model id exactly as the endpoint reports it in its responses; tokens of this run's finished agents. */
   model: string; gpuLabel: string; tokens: number }
 
@@ -90,6 +100,7 @@ export async function runSwarm(o: { runId: string; sessionId: string | null; per
   // Personal sources: at most SOURCE_CREDITS Firecrawl credits per run (a child of the run's own guard).
   const sourcesSpend = new SpendGuard(SOURCE_CAPS, spend);
   const bright = new BrightBudget();
+  const meter = new RunMeter();
   const claims = new Map<string, Promise<Page | null>>();
   const deadline = Date.now() + o.seconds * 1000;
   const seen = new Set<string>([o.personId]);
@@ -122,8 +133,9 @@ export async function runSwarm(o: { runId: string; sessionId: string | null; per
   void widen();
   if (o.lane !== 'batch') gpu.live(1);
   let peak = 0;
-  const report = () => o.onWidth?.({ maxWidth: o.width, width: Math.min(o.width, o.lane === 'batch' ? gpu.width : gpu.runWidth(o.width)), inUse: busy, peak, limiterWidth: gpu.width,
-    inflightAll: gpu.inflight, clampedFor: gpu.clampedFor, lastTrouble: gpu.lastTroubleReason, at: new Date().toISOString(), model: gpuStats.model ?? gpuModel(), gpuLabel: gpuLabel(), tokens: stats.tokens });
+  const lanesNow = () => Math.min(o.width, Math.round(LANE_FACTOR * (o.lane === 'batch' ? gpu.width : gpu.runWidth(o.width))));
+  const report = () => o.onWidth?.({ maxWidth: o.width, width: lanesNow(), inUse: busy, peak, limiterWidth: gpu.width,
+    inflightAll: gpu.inflight, clampedFor: gpu.clampedFor, lastTrouble: gpu.lastTroubleReason, errors: { ...gpu.errors }, ceiling: gpu.ceiling, external: gpu.external, counters: meter.snapshot(), at: new Date().toISOString(), model: gpuStats.model ?? gpuModel(), gpuLabel: gpuLabel(), tokens: stats.tokens });
   const ticker = setInterval(report, 2000);
   report();
   try {
@@ -131,7 +143,7 @@ export async function runSwarm(o: { runId: string; sessionId: string | null; per
       const slot = i + 1;
       while (!down && Date.now() < deadline) {
         // Fair share and the fallback ladder: lanes above the current width wait.
-        if (slot > (o.lane === 'batch' ? gpu.width : gpu.runWidth(o.width))) { await sleep(250); continue; }
+        if (slot > lanesNow()) { await sleep(250); continue; }
         const t = f.pop();
         // Keep a backlog: load the next chunk of the ring while lanes still have work.
         if (f.size < lowWater && more() && !widening) void widen();
@@ -144,7 +156,7 @@ export async function runSwarm(o: { runId: string; sessionId: string | null; per
         busy++; if (busy > peak) peak = busy;
         if (busy === 1 || busy === 8 || busy === 32) trace(`${busy} lanes busy (${t.role} ${t.target.slice(0, 40)})`);
         try {
-          const r = await runTask(t, { runId: o.runId, sessionId: o.sessionId, slot, lane: o.lane, spend, sourcesSpend, bright, claims, deadline });
+          const r = await runTask(t, { runId: o.runId, sessionId: o.sessionId, slot, lane: o.lane, spend, sourcesSpend, bright, claims, deadline, meter });
           stats.tasks++; stats.tokens += r.tokens;
           stats.ties += Number(r.found.ties ?? 0); stats.roles += Number(r.found.roles ?? 0);
           stats.toolCalls = (stats.toolCalls ?? 0) + Number(r.found.toolCalls ?? 0); stats.pages = (stats.pages ?? 0) + Number(r.found.pages ?? 0);
@@ -162,7 +174,8 @@ export async function runSwarm(o: { runId: string; sessionId: string | null; per
     await flushAgentWrites();
   }
   if (!down && Date.now() < deadline) stats.endedBy = 'frontier empty';
-  stats.searches = spend.searches; stats.scrapes = spend.scrapes;
+  stats.searches = spend.searches; stats.scrapes = spend.scrapes; stats.counters = meter.snapshot();
+  report();
   return { ...stats, peak };
 }
 
@@ -333,7 +346,13 @@ async function loadTotals(sessionId?: string) {
       count(distinct j.result->'data'->>'url') filter (where j.status = 'done' and j.kind <> 'agent_verifier')::int as pages,
       coalesce(sum(coalesce((j.result->'data'->>'promptTokens')::bigint, 0) + coalesce((j.result->'data'->>'completionTokens')::bigint, 0)), 0)::bigint as tokens,
       count(*) filter (where j.kind = 'agent_verifier' and j.status = 'done')::int as checked,
-      count(*) filter (where j.kind = 'agent_verifier' and j.result->'data'->'found'->>'supported' = '0')::int as rejected
+      count(*) filter (where j.kind = 'agent_verifier' and j.result->'data'->'found'->>'supported' = '0')::int as rejected,
+      -- Model calls: counted on each row since they were recorded; an older row with tokens counts as one call (a lower bound).
+      coalesce(sum(coalesce((j.result->'data'->>'modelCalls')::bigint,
+        case when coalesce((j.result->'data'->>'promptTokens')::bigint, 0) > 0 then 1 else 0 end)), 0)::bigint as model_calls,
+      -- Tool calls: each tool agent's own count, plus one verify per verifier run.
+      (coalesce(sum((j.result->'data'->'found'->>'toolCalls')::bigint) filter (where j.result->'data'->'found'->>'toolCalls' ~ '^[0-9]+$'), 0)
+        + count(*) filter (where j.kind = 'agent_verifier'))::bigint as tool_calls
     from jobs j where j.kind like 'agent\\_%' and (${sid}::uuid is null or j.id in (select job_id from session_jobs where session_id = ${sid}::uuid))`,
   db`select substr(j.kind, 7) as role, count(*)::int n from jobs j where j.kind like 'agent\\_%' and j.status = 'done' and (${sid}::uuid is null or j.id in (select job_id from session_jobs where session_id = ${sid}::uuid)) group by 1`,
   db`select f->>'kind' as kind, count(*) filter (where (f->>'written')::boolean)::int as written
@@ -343,6 +362,7 @@ async function loadTotals(sessionId?: string) {
   const w = (k: string) => (facts.find((x) => x.kind === k)?.written as number) ?? 0;
   return {
     agentRuns: r.runs as number, running: r.running as number, failed: r.failed as number, pagesRead: r.pages as number, tokensOnTelus: Number(r.tokens),
+    modelCalls: Number(r.model_calls), toolCalls: Number(r.tool_calls), steps: Number(r.model_calls) + Number(r.tool_calls),
     byRole: Object.fromEntries(byRole.map((x) => [x.role as string, x.n as number])) as Record<string, number>,
     tiesAdded: w('tie'), rolesAdded: w('role'), eventRolesAdded: w('event_person'), sponsorsAdded: w('sponsor'),
     verifierChecked: r.checked as number, verifierRejected: r.rejected as number,
@@ -356,7 +376,9 @@ export { taskKey };
 let WORLD: { at: number; p: Promise<WorldCounts> } | null = null;
 /** ties: person-to-person ties (teammate edges: built together, same team, co-founders, colleagues...); edges: every evidence-backed link of any kind
  * (attended, hosted, role at, works at, teammate), each with its source page. Hidden ones are not counted. */
-export interface WorldCounts { people: number; projects: number; events: number; ties: number; edges: number; sourcePages: number; agentRuns: number; tokensOnTelus: number; at: string }
+export interface WorldCounts { people: number; projects: number; events: number; ties: number; edges: number; sourcePages: number; agentRuns: number; tokensOnTelus: number;
+  /** All time: GPU chat completions (older rows without a count give one per row with tokens: a lower bound), tool calls, and their sum. */
+  modelCalls: number; toolCalls: number; steps: number; at: string }
 /** Real global counts for the landing page, cached 60 s per process. People are the ones an API would show (not hidden, confidence >= 0.6). */
 export function worldCounts(): Promise<WorldCounts> {
   if (WORLD && Date.now() - WORLD.at < 60_000) return WORLD.p;
@@ -370,7 +392,7 @@ export function worldCounts(): Promise<WorldCounts> {
       (select count(*)::int from sources) as pages`;
     const a = await agentTotals();
     return { people: r.people as number, projects: r.projects as number, events: r.events as number, ties: r.ties as number, edges: r.edges as number, sourcePages: r.pages as number,
-      agentRuns: a.agentRuns, tokensOnTelus: a.tokensOnTelus, at: new Date().toISOString() };
+      agentRuns: a.agentRuns, tokensOnTelus: a.tokensOnTelus, modelCalls: a.modelCalls, toolCalls: a.toolCalls, steps: a.steps, at: new Date().toISOString() };
   })();
   WORLD = { at: Date.now(), p };
   p.catch(() => { WORLD = null; });

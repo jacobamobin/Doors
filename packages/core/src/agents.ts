@@ -7,6 +7,7 @@ import { addEdge, upsertPerson } from './db';
 import { normName } from './candidates';
 import { normCompany, NOT_A_COMPANY, roleFromTitle } from './companies';
 import { gpuCall, GpuDown, RAN_ON, gpuModel, type Lane } from './gpu';
+import type { RunMeter } from './meter';
 import {
   namedIn, cleanQuote, EVENT_DATA_SEP, scoutable, ANSWER_PROMPT, EXTRACTOR, READER_PROMPT, VERIFIER_PROMPT, answerSchema, handleOf, linksIn, pageText, quoteInPage, readerSchema, tieClaim, tieEvidence, TIE_IS_KNOWN, verifierSchema,
   type AgentRole, type StoredPage,
@@ -23,6 +24,8 @@ export interface AgentData {
   role: AgentRole; slot: number | null; runId: string | null; model: string | null; ranOn: string | null;
   promptTokens: number; completionTokens: number; url: string | null; title: string | null; domain: string | null; recalled: boolean;
   found: Record<string, unknown>; facts: Record<string, unknown>[];
+  /** GPU chat completions this agent made. */
+  modelCalls?: number;
 }
 type RunRow = { id: string; kind: string; dedupe_key: string; payload: Record<string, unknown>; status: string; locked_at: string; finished_at: string | null; result: unknown; error: string | null; session_id: string | null };
 type EventRow = { session_id: string; agent: string; status: string; message: string; url: string | null };
@@ -76,6 +79,8 @@ export interface AgentCtx {
   sourcesSpend?: SpendGuard;
   /** The run's Bright Data budget (BRIGHTDATA_SESSION_REQUESTS). */
   bright?: BrightBudget;
+  /** The run's live counters (model calls, tool calls, pages, findings). */
+  meter?: RunMeter;
 }
 export interface TaskOutcome { followUps: Task[]; found: Record<string, number>; tokens: number }
 
@@ -95,7 +100,7 @@ class Recorder {
     Object.assign(this.data, { url, title: title.slice(0, 200), domain: hostOf(url), recalled });
     this.row.payload = { ...this.row.payload, url, title: title.slice(0, 120) }; putRun(this.row);
   }
-  tokens(p: number, c: number) { this.data.promptTokens += p; this.data.completionTokens += c; this.data.model = gpuModel(); this.data.ranOn = RAN_ON; }
+  tokens(p: number, c: number) { this.ctx.meter?.model(); this.data.modelCalls = (this.data.modelCalls ?? 0) + 1; this.data.promptTokens += p; this.data.completionTokens += c; this.data.model = gpuModel(); this.data.ranOn = RAN_ON; }
   fact(f: Record<string, unknown>) { this.data.facts.push(f); }
   private base(): Record<string, unknown> {
     return { slot: this.ctx.slot, role: this.data.role, runId: this.ctx.runId, fromSlot: this.ctx.fromSlot ?? null, gpu: null };
@@ -112,6 +117,7 @@ class Recorder {
   }
   /** One tool call ended: kept on the row (last 8, compact) and streamed with its time, tokens and any finding. */
   step(st: ToolStep, goal: string, finding?: FindingEvent) {
+    this.ctx.meter?.tool(st.tool, st.ok, st.arg);
     const steps = [...((this.row.payload.steps as ToolStep[] | undefined) ?? []), st].slice(-8);
     this.row.payload = { ...this.row.payload, goal: goal.slice(0, 160), steps };
     putRun(this.row);
@@ -201,6 +207,7 @@ export async function resolveOnPage(name: string, profileUrl: string | null, pag
 
 async function verify(rec: Recorder, ctx: AgentCtx, claim: string, quote: string, context?: string | null): Promise<boolean> {
   const v = new Recorder(ctx, 'verifier', rec.target, true);
+  ctx.meter?.tool('verify');
   if (rec.data.url) v.page(rec.data.url, rec.data.title ?? '', true);
   v.fact({ claim, quote });
   try {
@@ -475,6 +482,7 @@ async function toolRole(t: Task, ctx: AgentCtx, rec: Recorder, out: TaskOutcome)
       const kept = rec.data.facts[before] as { claim?: unknown; verified?: boolean | null } | undefined;
       lastFinding = { claim: findingClaim(f), quote: f.quote ? cleanQuote(f.quote) : null, source: page.url,
         verified: kept ? (kept.verified ?? null) : verdict.startsWith('Saved') ? true : verdict.startsWith('Rejected') ? false : null, newPerson: !!meta.created };
+      if (verdict.startsWith('Saved')) ctx.meter?.finding(lastFinding.verified);
       return verdict;
     },
     readStored,

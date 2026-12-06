@@ -1,4 +1,4 @@
-import { gpu, gpuModel, gpuStats, GpuBusy, GpuDown, RAN_ON, type GpuLimiter, type Lane } from './gpu';
+import { gpu, gpuModel, gpuStats, GpuBusy, GpuDown, RAN_ON, retryAfterMs, type GpuLimiter, type Lane } from './gpu';
 import { createFetcher, searchWeb, type Page, type PageCache, type SearchHit } from './fetch';
 import { sql } from './sql';
 import { BrightBudget, brightPlatformOf, brightProfile } from './brightdata';
@@ -125,6 +125,9 @@ const SYSTEM = 'You are one of many small research agents. Work only from public
 
 type Msg = { role: 'system' | 'user' | 'assistant' | 'tool'; content: string | null; tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[]; tool_call_id?: string };
 
+/** Page text one tool result carries: tight prompts keep each call short (more calls inside the same GPU ceiling). */
+const PAGE_CHARS = Number(process.env.SWARM_PAGE_CHARS ?? 4000);
+
 async function chat(env: AgentEnv, messages: Msg[], maxTokens = 600): Promise<Msg & { usage?: { in: number; out: number } }> {
   const base = process.env.QWEN_BASE_URL;
   if (!base) throw new GpuDown('QWEN_BASE_URL is not set');
@@ -148,7 +151,7 @@ async function chat(env: AgentEnv, messages: Msg[], maxTokens = 600): Promise<Ms
     const body = await res.text().catch(() => '');
     release();
     if (/model_in_use|model.*in use/i.test(body)) lim.clamp(16, 'model_in_use from the endpoint');
-    else lim.trouble(`HTTP ${res.status}`);
+    else lim.trouble(`HTTP ${res.status}`, retryAfterMs(res.headers.get('retry-after')));
     gpuStats.busy++;
     throw new GpuBusy(`HTTP ${res.status}`);
   }
@@ -237,21 +240,21 @@ export async function runToolAgent(goal: string, context: string, env: AgentEnv,
                 pg = { url: canon, title: r.page.title, markdown: r.page.markdown };
               }
               read.set(canon, pg); read.set(url, pg);
-              out = `${pg.title}\n${canon}\n\n${clip(pg.markdown, 6000)}`;
+              out = `${pg.title}\n${canon}\n\n${clip(pg.markdown, PAGE_CHARS)}`;
               break;
             }
             if (!/^https?:\/\//.test(url) || (!scoutable(url) && !/devpost\.com|github\.com|luma\.com|lu\.ma/.test(url))) { out = 'Not allowed: social networks, login walls and non-public pages are off limits.'; ok = false; break; }
             const p = await fetchOne(url);
             if (!p) { out = 'Could not read that page.'; ok = false; break; }
             read.set(p.url, { url: p.url, title: p.title, markdown: p.markdown }); read.set(url, read.get(p.url)!);
-            out = `${p.title}\n${p.url}\n\n${clip(p.markdown, 6000)}`;
+            out = `${p.title}\n${p.url}\n\n${clip(p.markdown, PAGE_CHARS)}`;
             break;
           }
           case 'read_stored': {
             const id = String(args.id ?? '');
             if (/^https?:\/\//.test(id)) {
               const [r] = await sql()`select title, markdown from sources where url = ${id}`;
-              if (r) { read.set(id, { url: id, title: r.title ?? '', markdown: r.markdown ?? '' }); out = `${r.title}\n${id}\n\n${clip(r.markdown ?? '', 6000)}`; } else { out = 'Not stored.'; ok = false; }
+              if (r) { read.set(id, { url: id, title: r.title ?? '', markdown: r.markdown ?? '' }); out = `${r.title}\n${id}\n\n${clip(r.markdown ?? '', PAGE_CHARS)}`; } else { out = 'Not stored.'; ok = false; }
             } else out = await env.readStored(id);
             break;
           }
