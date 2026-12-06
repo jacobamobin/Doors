@@ -5,7 +5,7 @@ import './swarm/agents.css';
 import { useEffect, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
 import { Avatar, hostOf } from './Avatar';
-import { plain } from './format';
+import { plain, cardText } from './format';
 import { brandIconSrc } from './brandIcons';
 
 const SITES = [
@@ -67,10 +67,11 @@ export function Candidates() {
     return (
       <div className={`who ${show ? '' : 'gone'}`}>
         <div ref={box}>
-          <h2>Nothing public turned up for “{nm}”</h2>
-          <p>Doors looked on Devpost and GitHub and found no profile with that name. You can still start from your name and paste an event link after.</p>
+          <h2>No public profile found for “{nm}”</h2>
+          {error && show && <p className="cand-err" role="alert">{error}</p>}
+          <p>Doors looked on Devpost and GitHub and in the people it already holds, and found no one with that name. Start from the name alone and paste an event link after.</p>
           <div style={{ display: 'flex', justifyContent: 'center', marginTop: 22 }}>
-            <button className="btn primary go-btn" style={{ width: 'auto', padding: '0 26px' }} disabled={!!picked} onClick={() => { setPicked(empty.id); pick(empty.id); }}>{picked ? 'Starting…' : 'Start with just my name'}</button>
+            <button className="btn primary go-btn" style={{ width: 'auto', padding: '0 26px' }} disabled={!!picked} onClick={() => { setPicked(empty.id); pick(empty.id); }}>{picked ? 'Starting…' : 'Start from just my name'}</button>
           </div>
         </div>
       </div>
@@ -108,7 +109,7 @@ export function Candidates() {
             <button key={c.id} className={`cand glass resolve ${picked === c.id ? 'chosen' : ''}`} style={{ animationDelay: `${i * 70}ms`, opacity: picked && picked !== c.id ? 0.4 : 1 }} disabled={!!picked} onClick={() => { setPicked(c.id); pick(c.id); }}>
               <Avatar name={c.name} photoUrl={c.photoUrl} size={52} />
               <b>{c.name}</b>
-              <span>{plain(c.headline)}</span>
+              <span>{plain(cardText(c.headline))}</span>
               <em className="cand-links" aria-label="Connected profiles">{profileChips(c.sources).map((p) => <span key={p.site} className="cand-link"><SiteLogo site={p.site} host={p.host} size={14} className="cand-ic" />{p.site}</span>)}</em>
             </button>
           ))}

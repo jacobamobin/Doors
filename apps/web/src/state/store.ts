@@ -244,7 +244,7 @@ export const useRooms = create<RoomsState>((set, get) => {
         if (c.status === 'ready' && get().sessionId === id) {
           mergeCandidates(c.candidates, !!c.stillLooking);
           // the stream's list is the lookup's own; the cards' linked profiles come with one look at the API
-          a.candidates(id).then((r) => { if (r.status === 'ready' && get().sessionId === id) mergeCandidates(r.candidates, !!r.stillLooking || get().stillLooking); }).catch(() => {});
+          a.candidates(id).then((r) => { if (r.status === 'ready' && get().sessionId === id) mergeCandidates(r.candidates, !!r.stillLooking); }).catch(() => {});
         }
       },
       status: (st) => {
@@ -433,10 +433,12 @@ export const useRooms = create<RoomsState>((set, get) => {
       const a = await api();
       // the stream starts at once; the pick reply can be slow while the server queues the first jobs
       // the graph comes with the server's ready beat (the stream's graph event), not by polling now
-      // a pick the server did not take (tried twice) would leave an empty world building forever: back to the
+      // a pick the server did not take (tried three times) would leave an empty world building forever: back to the
       // list, refreshed, with a line saying so
+      // a pick is safe to send again (the server takes the same pick once), so a dropped or 5xx reply is retried twice before the line shows
       const send = () => a.pick(id, candidateId);
-      send().catch(() => new Promise((r) => setTimeout(r, 1500)).then(send))
+      const again = (ms: number) => () => new Promise((r) => setTimeout(r, ms)).then(send);
+      send().catch(again(1200)).catch(again(2500))
         .then(() => (isFixture() ? refetch() : undefined))
         .catch(async (e) => {
           console.warn('pick failed', e);

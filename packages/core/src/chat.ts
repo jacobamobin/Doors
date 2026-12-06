@@ -30,7 +30,8 @@ import { POST_PRESENCE } from './social';
 import { composeAnswer, composeLayout, compareTwo, doorStats, insertAfter, passStats, rankBars, sanitizeBlocks, sharedTimeline, teamUpChips } from './genui';
 import { topTech } from './genfacts';
 import { attendeeOthers, companyLead, doorLead } from './answerparts';
-import { briefingFor, cachedBriefing, nextDoorChips } from './briefing';
+import { atEventCached, briefingFor, cachedBriefing, nextDoorChips, type AtEvent } from './briefing';
+import { eventEnd, eventEnded, eventIsOn, type Timed } from './eventtime';
 import { askSwarm } from './swarmrun';
 import { mentionsOf } from './mentions';
 import { contextOf, followUpAnswer, resolveFollowUp, tiesBetween, type ChatContext, type ViewRef } from './chatfollow';
@@ -90,12 +91,18 @@ function fn(name: string, description: string, properties: Record<string, unknow
 
 const nameOf = (g: Graph, r: NodeRef) => (r.kind === 'person' ? g.people[r.id]?.name : r.kind === 'event' ? g.events[r.id]?.name : g.places[r.id]?.name) ?? 'this';
 
-function isOn(e: { startsAt: string | null; endsAt: string | null; kind: string }): boolean {
-  const st = Date.parse(e.startsAt ?? ''), now = Date.now();
-  return st <= now && now <= (e.endsAt ? Date.parse(e.endsAt) : st + (e.kind === 'hackathon' ? 48 : 4) * 3600_000);
+/** On now: the same rule as the home card (eventtime.ts). */
+const isOn = (e: Timed): boolean => eventIsOn(e);
+
+/** The line about the event this deployment runs at, in the same words the home card uses ("On now"), whether or not it is in this graph. */
+export function homeEventLine(ev: Pick<AtEvent, 'name' | 'startsAt' | 'endsAt' | 'kind' | 'place'> | null, now = Date.now()): string {
+  if (!ev || !ev.startsAt) return '';
+  const range = torontoRange(ev.startsAt, ev.endsAt) ?? '';
+  const state = eventIsOn(ev, now) ? 'is ON NOW (it has not ended; never say it is over)' : eventEnded(ev, now) ? 'has ended' : 'is coming up';
+  return `The event this app runs at: ${ev.name}${range ? `, ${range}` : ''}${ev.place ? ` at ${ev.place}` : ''}. It ${state}.`;
 }
 
-function systemPrompt(g: Graph, chips: NodeRef[]): string {
+function systemPrompt(g: Graph, chips: NodeRef[], home: AtEvent | null = null): string {
   const me = g.people[g.meId];
   const evs = Object.values(g.events).sort((a, b) => (b.startsAt ?? '').localeCompare(a.startsAt ?? '')).slice(0, 14)
     .map((e) => `${e.id} | ${e.name} | ${torontoRange(e.startsAt, e.endsAt) ?? 'undated'} | ${g.places[e.placeId ?? '']?.name ?? 'no place'}${isOn(e) ? ' | ON NOW' : ''}`);
@@ -104,6 +111,7 @@ function systemPrompt(g: Graph, chips: NodeRef[]): string {
     'You are Doors, a companion that opens doors, working over one person\'s graph of events and people built only from public pages.',
     `The user is ${me?.name ?? 'the user'} (id ${g.meId}). Today is ${torontoDate(new Date().toISOString())} (Toronto time; all dates are Toronto dates; when you write a date use the startsLocal text of the event, never the UTC date). Their network has ${networkSize(g)} people (not counting the user), ${Object.keys(g.events).length} events, ${Object.keys(g.places).length} places; use these exact numbers for the size of their network.`,
     `Events (id | name | when, Toronto time | place):\n${evs.join('\n')}\nPlaces (id | name | kind):\n${pls.join('\n')}`,
+    homeEventLine(home),
     chips.length ? `The user is asking about: ${chips.map((c) => `${c.kind} ${c.id} (${nameOf(g, c)})`).join(', ')}.` : '',
     'How to work: first decide what you need, then call ALL the tools for it in ONE step (parallel calls: graph tools, search_sources over the pages already read, and ask_swarm when a fact needs fresh reading); use a second step only for follow-up lookups the first results point to; then answer. Every claim (name, company, number, date, relationship) must come from a tool result; anything you cannot find, say so in one plain line and offer the next step (show on the map, draft a message, research it). No apologies, no comments on your own answer.',
     'Rules: use tools to look things up, then finish by calling `answer`. Use only ids returned by tools or listed above. Prefer components over prose: any prose is at most two sentences. Never invent facts: every reason must come from tool results. If the graph has little to say, say so honestly in one sentence.',
@@ -266,8 +274,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   if (COMING_UP_RE.test(text)) {
     step({ tool: 'upcoming_events', label: 'Looking at what is on now and coming up', nodes: [] });
     const now = Date.now();
-    const endOf = (e: { startsAt: string | null; endsAt: string | null; kind: string }) => e.endsAt ? Date.parse(e.endsAt) : Date.parse(e.startsAt ?? '') + (e.kind === 'hackathon' ? 48 : 4) * 3600_000;
-    const mine = Object.values(g.events).filter((e) => e.startsAt && endOf(e) >= now).sort((x, y) => Number(isOn(y)) - Number(isOn(x)) || Date.parse(x.startsAt!) - Date.parse(y.startsAt!)).slice(0, 8);
+    const mine = Object.values(g.events).filter((e) => e.startsAt && eventEnd(e) >= now).sort((x, y) => Number(isOn(y)) - Number(isOn(x)) || Date.parse(x.startsAt!) - Date.parse(y.startsAt!)).slice(0, 8);
     const mineIds = new Set(mine.map((e) => e.id));
     const city = (await listCityEvents({ from: new Date(now).toISOString(), to: new Date(now + 120 * 86400_000).toISOString(), sessionId: a.sessionId }).catch(() => [])).filter((e) => e.hackathon && !e.mine && !mineIds.has(e.id) && inPersonUpcoming(e, now)).sort((x, y) => Date.parse(x.startsAt!) - Date.parse(y.startsAt!)).slice(0, 5);
     const lines = mine.map((e) => `${e.name}${isOn(e) ? ' (on now)' : ` (${(torontoDateTime(e.startsAt, e.endsAt) ?? '').replace(/, \d{4}/, '')})`}`);
@@ -473,7 +480,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   const drafts = new Map<string, Draft>();
   const ctx = { g, sessionId: a.sessionId, drafts };
   const messages: OpenAI.Chat.ChatCompletionMessageParam[] = [
-    { role: 'system', content: systemPrompt(g, a.chips) },
+    { role: 'system', content: systemPrompt(g, a.chips, await atEventCached().catch(() => null)) },
     { role: 'user', content: text || (a.chips.length === 2 ? 'How do these two connect?' : 'Tell me about this.') },
   ];
   // A fast model answers; Sonnet is the automatic fallback (and the whole chat's model once the fast one returns a bad step).
@@ -600,11 +607,8 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
       const words = String(a.query).toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1);
       const hit = (name: string) => words.length > 0 && words.every((w) => name.toLowerCase().includes(w));
       const now = Date.now();
-      const onNow = (e: { startsAt: string | null; endsAt: string | null; kind: string }) => {
-        const st = Date.parse(e.startsAt ?? ''); if (!(st <= now)) return false;
-        return now <= (e.endsAt ? Date.parse(e.endsAt) : st + (e.kind === 'hackathon' ? 48 : 4) * 3600_000);
-      };
-      const inGraphHits = Object.values(g.events).filter((e) => hit(e.name)).map((e) => ({ id: e.id, name: e.name, when: torontoRange(e.startsAt, e.endsAt), onNow: onNow(e), ended: !!e.endsAt && Date.parse(e.endsAt) < now, inGraph: true, place: g.places[e.placeId ?? '']?.name ?? null, registeredCount: e.attendeeCount ?? null }));
+      const onNow = (e: Timed) => eventIsOn(e, now);
+      const inGraphHits = Object.values(g.events).filter((e) => hit(e.name)).map((e) => ({ id: e.id, name: e.name, when: torontoRange(e.startsAt, e.endsAt), onNow: onNow(e), ended: eventEnded(e, now), inGraph: true, place: g.places[e.placeId ?? '']?.name ?? null, registeredCount: e.attendeeCount ?? null }));
       // only ended editions on your map: the current one (not on your map yet) is looked up too and listed first
       if (inGraphHits.some((e) => !e.ended)) return { out: inGraphHits, label: `Looking for ${a.query}`, nodes: inGraphHits.map((e) => ({ kind: 'event' as const, id: e.id })) };
       const rows = await sql()`select name, url, starts_at, ends_at, kind from events where merged_into is null and name ilike ${'%' + words.join('%') + '%'} order by starts_at desc nulls last limit 3`;

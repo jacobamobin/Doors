@@ -8,6 +8,14 @@ const singular = (m: string) => m.replace(/\b1 (\w+ )?(\w+)\b/g, (all, mid: stri
 export const cleanMsg = (m: string) =>
   singular(m).replace(/\s*\((?:already [^)]*|cached[^)]*|skipp[^)]*|depth[^)]*|retry[^)]*|dedup[^)]*)\)/gi, '').replace(/\s{2,}/g, ' ').trim();
 
+/** Markdown taken out of a profile line ("# Hi, I'm Omid 👋" -> "Hi, I'm Omid 👋"); the same rule as core's cardText. */
+export function cardText(s: string | null | undefined): string | null {
+  if (!s) return null;
+  const t = s.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/<[^>]+>/g, ' ')
+    .replace(/^\s{0,3}(?:#{1,6}|>|[-*+]|\d+\.)\s+/gm, '').replace(/(\*\*|__|~~|`{1,3})/g, '').replace(/\s+/g, ' ').trim();
+  return t || null;
+}
+
 /** A headline or role only when it is plain text: never a raw array, JSON or a row of emoji. */
 export function plain(s: string | null | undefined): string | null {
   if (!s) return null;

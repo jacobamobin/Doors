@@ -11,6 +11,9 @@ import { listCityEvents, type CityEvent } from './citydb';
 import { torontoDate, torontoDateTime } from './cityq';
 import type { Block } from './blocks';
 import type { Graph, NodeRef, Event } from './types';
+import { eventEnd, eventIsOn } from './eventtime';
+import { bestRoute } from './connect';
+import { companyRoutes, currentCompanyRows, type CompanyRow } from './companydb';
 
 export type DoorKind = 'event' | 'person' | 'company' | 'niche' | 'pass';
 /** 'met': a StreetPass pass (you crossed paths in person); its own label, "You met". */
@@ -94,8 +97,9 @@ export function briefingOf(doors: Door[], stats: string | null = null, settled =
 
 // ---------------------------------------------------------------- the slots (pure, from the graph)
 
-const endOf = (e: Event) => (e.endsAt ? Date.parse(e.endsAt) : Date.parse(e.startsAt ?? '') + (e.kind === 'hackathon' ? 48 : 4) * 3600_000);
-const isOn = (e: Event, now: number) => !!e.startsAt && Date.parse(e.startsAt) <= now && now <= endOf(e);
+// the one on-now rule (eventtime.ts), shared with every chat answer
+const endOf = (e: Event) => eventEnd(e);
+const isOn = (e: Event, now: number) => eventIsOn(e, now);
 const myEdge = (g: Graph, evId: string) => g.edges.find((x) => x.src.id === g.meId && x.dst.id === evId);
 
 function nowDoor(g: Graph, now: number): Door | null {
@@ -128,7 +132,10 @@ function introDoor(g: Graph): Door | null {
   const score = (id: string) => cands.get(id)!.bridges.length * 10 + (ROLEISH.test(g.people[id].headline ?? g.people[id].publicRole ?? '') ? 5 : 0);
   const pick = [...cands.keys()].sort((a, b) => score(b) - score(a) || g.people[a].name.localeCompare(g.people[b].name))[0];
   if (!pick) return null;
-  const t = g.people[pick], b = cands.get(pick)!.bridges[0], bp = g.people[b.id];
+  // the bridge is the first step of the best route (bestRoute), the same one "How do I know X?" and the intro answer give
+  const route = bestRoute(g, pick);
+  const bridges = cands.get(pick)!.bridges;
+  const t = g.people[pick], b = bridges.find((x) => route && route.steps.length === 2 && x.id === route.steps[0].personId) ?? bridges[0], bp = g.people[b.id];
   const t1 = titleOf(b.mine), t2 = titleOf(b.theirs);
   const role = t.headline && ROLEISH.test(t.headline) ? ` (${t.headline.split(' · ')[0]})` : '';
   return { id: `intro:${pick}`, slot: 'intro', kind: 'person', title: t.name, tier: 'oneHop', ref: { kind: 'person', id: pick }, via: { personId: bp.id, name: bp.name },
@@ -183,15 +190,12 @@ function upcomingDoor(g: Graph, now: number, skip: string | null): Door | null {
 // ---------------------------------------------------------------- the company slot (one query)
 
 /** A company with a real route in: someone you know, or a teammate's teammate, works there. Never a company with only outside people. */
-type CompanyRow = { id: string; name: string; person_id: string; title: string | null };
-const companyRowsOf = (ids: string[]) => sql()<CompanyRow[]>`
-    select c.id, c.name, cp.person_id, cp.title from company_people cp join companies c on c.id = cp.company_id
-    where cp.person_id = any(${ids}::uuid[]) and not c.hidden`;
+// The people and the routes are the chat's company answer's own (companydb: currentCompanyRows, companyRoutes), so the card and the chat agree.
+const companyRowsOf = currentCompanyRows;
 async function companyDoor(g: Graph, skipPlaceNames: string[], rowsOf: (ids: string[]) => Promise<CompanyRow[]> = companyRowsOf): Promise<Door | null> {
-  const known = knows(g);
-  const mates = (id: string) => g.edges.filter((x) => x.kind === 'teammate' && (x.src.id === id || x.dst.id === id)).map((x) => ({ other: x.src.id === id ? x.dst.id : x.src.id, evidence: x.evidence }));
-  const bridgeOf = new Map<string, { id: string; evidence: string }>();
-  for (const k of known) for (const t of mates(k)) if (t.other !== g.meId && !known.has(t.other) && !bridgeOf.has(t.other)) bridgeOf.set(t.other, { id: k, evidence: t.evidence });
+  const { why, viaOf } = companyRoutes(g);
+  const known = new Set(why.keys());
+  const bridgeOf = new Map([...viaOf].map(([id, v]) => [id, { id: v.via, evidence: v.evidence }] as const));
   const ids = [...known, ...bridgeOf.keys()];
   if (!ids.length) return null;
   const rows = await rowsOf(ids);
@@ -226,7 +230,8 @@ export const HOME_EVENT = process.env.SWARM_EVENT_ID ?? '2ea644e0-23f8-49e1-876c
 async function loadAtEvent(): Promise<AtEvent | null> {
   const db = sql();
   const [e] = await db`select e.id, e.name, e.starts_at, e.ends_at, e.kind, coalesce(pl.name, e.place_name) as place,
-      (select count(distinct x.src_id) from edges x where x.dst_id in (select id from events where id = e.id or merged_into = e.id) and x.src_kind = 'person' and not x.hidden)::int as people
+      (select count(distinct x.src_id) from edges x join people p on p.id = x.src_id where x.dst_id in (select id from events where id = e.id or merged_into = e.id) and x.src_kind = 'person' and not x.hidden
+        and not p.hidden and not (x.evidence in ('You added this event', ${HERE_NOW}) and p.source_url like 'rooms:session:%' and p.devpost is null and p.github is null))::int as people
     from events e left join places pl on pl.id = e.place_id where e.id = ${HOME_EVENT}`;
   if (!e) return null;
   const hosts = await db`select distinct p.id, p.name from edges x join people p on p.id = x.src_id where x.kind = 'hosted' and not x.hidden and not p.hidden
@@ -236,7 +241,8 @@ async function loadAtEvent(): Promise<AtEvent | null> {
 }
 function cityNext(now: number) { return listCityEvents({ from: new Date(now).toISOString(), to: new Date(now + 60 * 86400_000).toISOString() }); }
 let AT: { at: number; p: Promise<AtEvent | null> } | null = null;
-const atEventCached = () => { if (!AT || Date.now() - AT.at > 60_000) AT = { at: Date.now(), p: loadAtEvent().catch(() => null) }; return AT.p; };
+/** The event this deployment runs at, as the home card reads it (kept a minute). The chat reads the same one. */
+export const atEventCached = () => { if (!AT || Date.now() - AT.at > 60_000) AT = { at: Date.now(), p: loadAtEvent().catch(() => null) }; return AT.p; };
 
 /**
  * Event-based doors for a viewer with none of their own: the event on now (you are at it, not people you know), one of its hosts, and the

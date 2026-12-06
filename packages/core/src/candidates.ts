@@ -37,29 +37,123 @@ export function profileLinks(devpost: string | null, github: string | null, link
   return out.slice(0, 8);
 }
 
-/** People we already hold whose name matches (one indexed query, no network), the most connected first. Never throws. */
-export async function heldCandidates(name: string): Promise<Candidate[]> {
+/**
+ * Card text from a profile: markdown taken out (a GitHub bio or README line such as "# Hi, I'm Omid 👋" reads "Hi, I'm Omid 👋"),
+ * whitespace collapsed, cut at a word near `max` characters. Empty gives null.
+ */
+export function cardText(s: string | null | undefined, max = 140): string | null {
+  if (!s) return null;
+  const t = String(s)
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')            // images
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')          // links keep their text
+    .replace(/<[^>]+>/g, ' ')                         // html tags
+    .replace(/^\s{0,3}(?:#{1,6}|>|[-*+]|\d+\.)\s+/gm, '') // headings, quotes, list markers
+    .replace(/(\*\*|__|~~|`{1,3})/g, '')              // bold, strike, code
+    .replace(/(^|\s)[*_](\S[^*_]*\S|\S)[*_](?=\s|$|[.,!?])/g, '$1$2') // *italic* / _italic_
+    .replace(/^[\s\-=*_]{3,}$/gm, ' ')                // rules
+    .replace(/\s+/g, ' ').trim();
+  if (!t) return null;
+  if ([...t].length <= max) return t;
+  const cut = [...t].slice(0, max).join('');
+  return `${cut.replace(/\s+\S*$/, '') || cut}…`;
+}
+
+/** The event a deployment runs at (HackAI Toronto @ StanHQ): people tied to it come first in the picker. Same id as briefing HOME_EVENT. */
+/** Evidence a session writes for its own visitor (same as sessions.ts SESSION_EVIDENCE; kept here so this file has no import cycle). */
+const SESSION_EVIDENCE = ['You added this event', "You're here now"];
+const HOME_EVENT_ID = process.env.SWARM_EVENT_ID ?? '2ea644e0-23f8-49e1-876c-5641d199fbf1';
+/** "HackAI Toronto @ StanHQ" -> "HackAI Toronto"; "Toronto Dinner with Stan Engineers | Stan" -> "Toronto Dinner with Stan Engineers". */
+export const shortEventName = (n: string): string => {
+  const cut = n.split(/\s+(?:@|\||·|–|—|-)\s+/)[0].trim();
+  return cut.length >= 6 ? cut : n.trim();
+};
+/** A held person's card line: their stated role, then the event they are tied to ("Head of Engineering @ Stan · HackAI Toronto"). */
+export function heldSubtitle(headline: string | null | undefined, eventName: string | null | undefined, eventStart: Date | string | null = null, home = false, now = Date.now()): string | null {
+  // an earlier edition says its year, so "HackAI Toronto" alone always means the one on now
+  const yr = eventStart ? new Date(eventStart).getUTCFullYear() : NaN;
+  const ev = eventName ? `${shortEventName(eventName)}${!home && Number.isFinite(yr) && yr < new Date(now).getUTCFullYear() && !/\b(?:19|20)\d\d\b/.test(shortEventName(eventName)) ? ` ${yr}` : ''}` : null;
+  let h = cardText(headline, 90);
+  // a bare place ("toronto") says less than the event they were at
+  if (h && ev && isPlaceOnly(h)) h = null;
+  return [h, ev].filter(Boolean).join(' · ') || null;
+}
+const isPlaceOnly = (s: string) => /^[\p{L}\s,.'-]+$/u.test(s) && s.split(/\s+/).length <= 5 && /\b(?:toronto|ontario|canada|waterloo|markham|mississauga|brampton|scarborough|ottawa|montr[eé]al|vancouver|gta|usa|united states|new york|san francisco|bay area)\b/i.test(s);
+
+export interface HeldRow { id: string; name: string; devpost: string | null; github: string | null; photo_url: string | null; headline: string | null; source_url: string | null; links: string[] | null; ties: number; ev_name: string | null; ev_home: boolean; ev_start?: Date | string | null }
+/** Order of held people for a name: tied to the home event first, then tied to any event, then the most connected. Pure. */
+export function rankHeld<T extends Pick<HeldRow, 'ties' | 'ev_name' | 'ev_home'>>(rows: T[]): T[] {
+  return [...rows].sort((a, b) => Number(b.ev_home) - Number(a.ev_home) || Number(!!b.ev_name) - Number(!!a.ev_name) || b.ties - a.ties);
+}
+/** Held rows as cards: one card per person row (same-name people stay separate cards; nothing is merged by name). Pure. */
+export function heldCards(name: string, rows: HeldRow[]): Candidate[] {
   const out: Candidate[] = [];
+  for (const r of rankHeld(rows)) {
+    if (!nameMatches(name, r.name)) continue;
+    const links = profileLinks(r.devpost, r.github, r.links);
+    const sources = links.length ? links : /^https?:/.test(String(r.source_url)) ? [String(r.source_url)] : [];
+    const id = r.devpost ? `devpost:${String(r.devpost).toLowerCase()}` : `person:${r.id}`;
+    if (out.some((c) => c.id === id)) continue;
+    out.push({ id, personId: r.id, name: r.name, photoUrl: r.photo_url, headline: heldSubtitle(r.headline, r.ev_name, r.ev_start ?? null, r.ev_home), devpost: r.devpost, github: r.github, sources });
+  }
+  return out;
+}
+
+/**
+ * People we already hold whose name matches (one indexed query, no network): those tied to the home event (HackAI) first, then anyone
+ * tied to an event, then the most connected. Every token of the typed name must be in theirs ("Ricky Patel" never lists every Patel).
+ * Never throws.
+ */
+export async function heldCandidates(name: string): Promise<Candidate[]> {
   try {
     const toks = tokens(name).slice(0, 4);
-    if (!toks.length) return out;
+    if (!toks.length) return [];
     // Anyone we hold with a public profile or a tie (not only Devpost people).
-    const rows = await sql()`select p.id, p.name, p.devpost, p.github, p.photo_url, p.headline, p.source_url,
+    const rows = await sql()<HeldRow[]>`select p.id, p.name, p.devpost, p.github, p.photo_url, p.headline, p.source_url,
         (select coalesce(array_agg(l.url order by l.created_at), '{}') from person_links l where l.person_id = p.id and l.url is not null) as links,
-        (select count(*) from edges e where e.src_id = p.id or e.dst_id = p.id)::int as ties
-      from people p where not p.hidden and p.confidence >= 0.6 and lower(p.name) like any(${toks.map((t) => `%${t.replace(/[%_\\]/g, '')}%`)}::text[])
-        and (p.devpost is not null or p.github is not null or exists (select 1 from person_links l where l.person_id = p.id) or exists (select 1 from edges e where e.src_id = p.id))
-      order by ties desc limit 40`;
-    for (const r of rows) {
-      if (!nameMatches(name, r.name)) continue;
-      const links = profileLinks(r.devpost, r.github, r.links as string[] | null);
-      const sources = links.length ? links : /^https?:/.test(String(r.source_url)) ? [String(r.source_url)] : [];
-      const id = r.devpost ? `devpost:${String(r.devpost).toLowerCase()}` : `person:${r.id}`;
-      if (out.some((c) => c.id === id)) continue;
-      out.push({ id, personId: r.id as string, name: r.name, photoUrl: r.photo_url, headline: r.headline, devpost: r.devpost, github: r.github, sources });
-    }
-  } catch { /* the table lookup is a bonus */ }
-  return out;
+        (select count(*) from edges e where e.src_id = p.id or e.dst_id = p.id)::int as ties,
+        ev.name as ev_name, ev.starts_at as ev_start, coalesce(ev.home, false) as ev_home
+      from people p
+      left join lateral (
+        select coalesce(w.name, x.name) as name, coalesce(w.starts_at, x.starts_at) as starts_at, (coalesce(x.merged_into, x.id) = ${HOME_EVENT_ID}::uuid) as home
+        from edges e join events x on x.id = e.dst_id left join events w on w.id = x.merged_into
+        where e.src_id = p.id and e.dst_kind = 'event' and not e.hidden and e.kind in ('hosted', 'attended', 'role_at') and e.evidence <> all(${SESSION_EVIDENCE}::text[])
+        order by (coalesce(x.merged_into, x.id) = ${HOME_EVENT_ID}::uuid) desc, (e.kind = 'hosted') desc, coalesce(w.starts_at, x.starts_at) desc nulls last limit 1) ev on true
+      where not p.hidden and p.confidence >= 0.6 and lower(p.name) like all(${toks.map((t) => `%${t.replace(/[%_\\]/g, '')}%`)}::text[])
+        -- a public profile or a public tie: a name typed into an earlier session (its only edges "You added this event" / "You're here now") is never offered
+        and (p.devpost is not null or p.github is not null or exists (select 1 from person_links l where l.person_id = p.id)
+          or exists (select 1 from edges e where e.src_id = p.id and not e.hidden and e.evidence <> all(${SESSION_EVIDENCE}::text[])))
+      order by coalesce(ev.home, false) desc, (ev.name is not null) desc, ties desc limit 40`;
+    return heldCards(name, rows.map((r) => ({ ...r, ties: Number(r.ties) })));
+  } catch { return []; /* the table lookup is a bonus */ }
+}
+
+/** heldCandidates, kept a few seconds per name: the picker's polls, the stream and the pick all ask for the same name. */
+const HELD_TTL_MS = 4000;
+const heldCache = new Map<string, { at: number; p: Promise<Candidate[]> }>();
+export function heldCandidatesSoon(name: string): Promise<Candidate[]> {
+  const k = normName(name);
+  const hit = heldCache.get(k);
+  if (hit && Date.now() - hit.at < HELD_TTL_MS) return hit.p;
+  const p = heldCandidates(name);
+  heldCache.set(k, { at: Date.now(), p });
+  if (heldCache.size > 300) for (const key of heldCache.keys()) { heldCache.delete(key); if (heldCache.size <= 150) break; }
+  return p;
+}
+
+/**
+ * The picker's list: people we hold first (in their own order), then the web lookup's cards that are not one of them (same Devpost or
+ * GitHub login, or the same id), at most `max` people, then "None of these". Card text is plain (no markdown). Pure.
+ */
+export function mergeHeld(name: string, held: Candidate[], found: Candidate[], max = 6): Candidate[] {
+  const out: Candidate[] = [];
+  const same = (a: Candidate, b: Candidate) => a.id === b.id || (!!a.personId && a.personId === b.personId)
+    || (!!a.devpost && a.devpost.toLowerCase() === b.devpost?.toLowerCase()) || (!!a.github && a.github.toLowerCase() === b.github?.toLowerCase());
+  for (const c of [...held, ...found]) {
+    if (c.empty || out.some((o) => same(o, c))) continue;
+    out.push({ ...c, headline: cardText(c.headline) });
+    if (out.length >= max) break;
+  }
+  return [...out, emptyCandidate(found.find((c) => c.empty)?.name ?? name)];
 }
 
 export async function resolveCandidates(
@@ -161,5 +255,5 @@ export async function resolveCandidatesTimed(
     partial = await Promise.race([all.then(() => false), new Promise<boolean>((r) => { timer = setTimeout(() => r(true), budgetMs); })]);
     clearTimeout(timer);
   } else await all;
-  return { partial, candidates: [...found.slice(0, 6), emptyCandidate(name)] };
+  return { partial, candidates: [...found.slice(0, 6).map((c) => ({ ...c, headline: cardText(c.headline) })), emptyCandidate(name)] };
 }

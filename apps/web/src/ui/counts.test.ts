@@ -34,6 +34,18 @@ test('counts: one set of numbers, with agents as the run width', () => {
   assert.equal(runCounts({ swarm: { ...swarm, run: null } as Swarm, sites }).agents, null);
 });
 
+test('counts: never fewer people or pages than the server reported', () => {
+  const rows = [page('a', 'https://devpost.com/ada')];
+  const sites = readSites(rows, [], false);
+  const swarm = { agents: rows, totals: { agents: 10, running: 3, done: 1, failed: 0, people: 81, events: 2, sources: 4, pages: 40 }, settled: false, run: null } as unknown as Swarm;
+  const c = runCounts({ swarm, sites, graph: { people: 0, events: 0 }, server: { pagesRead: 52, peopleFound: 256, eventsFound: 5 } });
+  assert.equal(c.pages, 52);
+  assert.equal(c.people, 256);
+  assert.equal(c.events, 5);
+  // before the graph or the stream arrives, the swarm's own totals stand
+  assert.equal(runCounts({ swarm, sites }).people, 81);
+});
+
 test('words: a page and a tool call read as plain words, never a raw lane line or url', () => {
   assert.equal(pageWords('https://devpost.com/kaitlyn-chit'), "Kaitlyn Chit's Devpost");
   assert.equal(pageWords('https://x.com/lucashjin'), 'lucashjin on X');

@@ -9,7 +9,7 @@ export const maxDuration = 300;
  * Every event's id is a combined cursor "<agent seq>.<item seq>", so one id resumes both streams.
  *   event: agent       data: AgentEvent {seq, at, agent, status, message, url}
  *   event: item        data: {seq, kind, nodeId, addedAt}
- *   event: candidates  data: {status:'ready', candidates}   (once, while the session is still choosing who it is; same shape as GET /candidates)
+ *   event: candidates  data: {status:'ready', candidates, stillLooking?}   (while the session is still choosing who it is, each time the list changes; same shape as GET /candidates)
  *   event: status      data: {status, pending, running, done, dead, ready, settled, pagesRead, sourcesSearched, peopleFound, eventsFound, linksFound} (sent when it changes)
  *   event: graph       data: Graph   (once, the first time `ready` flips true; same shape as GET /graph, so no extra fetch is needed)
  * ready = depth 0-1 jobs are done; settled = everything drained (the final status event, after which the stream ends with `retry: 20000` if nothing changes for 60 s).
@@ -37,7 +37,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       let lastStatus = '';
       let lastBeat = Date.now();
       let lastChange = Date.now();
-      let sentCandidates = false;
+      let sentCandidates = '';
+      let candAt = 0;
+      const openedAt = Date.now();
       let sentGraph = false;
       const mono: Record<string, number> = {};
       const tick = async () => {
@@ -46,9 +48,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
           for (const e of await agentEventsAfter(id, afterAgent)) { afterAgent = e.seq; msg('agent', e); lastChange = Date.now(); }
           for (const it of await itemsAfter(id, afterItem)) { afterItem = it.seq; msg('item', it); lastChange = Date.now(); }
           const stObj = await sessionStatus(id);
-          if (!sentCandidates && stObj.status === 'candidates') {
+          // The list again whenever it changes while the visitor is choosing (a lookup that finishes after the cap still lands), checked every 2.5 s.
+          if (stObj.status === 'candidates' && Date.now() - candAt > 2500 && Date.now() - openedAt < 120_000) {
+            candAt = Date.now();
             const c = await getCandidates(id);
-            if (c?.status === 'ready') { sentCandidates = true; send(`event: candidates\ndata: ${JSON.stringify(c)}\n\n`); }
+            const key = c?.status === 'ready' ? JSON.stringify([c.candidates.map((x) => x.id), !!c.stillLooking]) : '';
+            if (c?.status === 'ready' && key !== sentCandidates) { sentCandidates = key; send(`event: candidates\ndata: ${JSON.stringify(c)}\n\n`); }
+            if (c?.status !== 'ready') candAt = 0; // still pending: ask again on the next tick
           }
           if (stObj.ready && !sentGraph) {
             sentGraph = true;

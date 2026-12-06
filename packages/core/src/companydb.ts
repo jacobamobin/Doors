@@ -55,6 +55,35 @@ export async function findCompany(name: string): Promise<{ id: string; name: str
 export const tieStrength = (why: string) => (/^Built\b/.test(why) ? 3 : /^Both at|Registered|confirm/i.test(why) ? 2 : 1);
 
 /**
+ * Routes into any company from a graph: the people you know (knowsWhy) and, for each person one hop out, the person you know who built
+ * with them (a teammate edge), the strongest tie first. The home card's company door and the chat's company answer both use this.
+ */
+export function companyRoutes(g: Graph): { why: Map<string, string>; viaOf: Map<string, { via: string; evidence: string; url: string }> } {
+  const why = knowsWhy(g);
+  const viaOf = new Map<string, { via: string; evidence: string; url: string }>();
+  const better = (k: string, prev: string) => tieStrength(why.get(k) ?? '') - tieStrength(why.get(prev) ?? '') || (g.people[prev]?.name ?? '').localeCompare(g.people[k]?.name ?? '');
+  for (const e of g.edges) {
+    if (e.kind !== 'teammate' || e.src.kind !== 'person' || e.dst.kind !== 'person') continue;
+    for (const [k, o] of [[e.src.id, e.dst.id], [e.dst.id, e.src.id]] as const) {
+      if (!why.has(k) || o === g.meId || why.has(o)) continue;
+      const prev = viaOf.get(o);
+      if (!prev || better(k, prev.via) > 0) viaOf.set(o, { via: k, evidence: e.evidence, url: e.sourceUrl });
+    }
+  }
+  return { why, viaOf };
+}
+
+/** One row per (company, person) for people who work there NOW by their own stated job: the company door and the home card read this. */
+export type CompanyRow = { id: string; name: string; person_id: string; title: string | null };
+export async function currentCompanyRows(personIds: string[], now = Date.now()): Promise<CompanyRow[]> {
+  if (!personIds.length) return [];
+  const rows = await sql()`select c.id, c.name, cp.person_id, cp.title, cp.evidence from company_people cp join companies c on c.id = cp.company_id join people p on p.id = cp.person_id
+    where cp.person_id = any(${personIds}::uuid[]) and not c.hidden and not p.hidden and p.confidence >= 0.6`;
+  return rows.filter((r) => employmentOf(String(r.evidence ?? ''), r.title ?? null, String(r.name), now) === 'current')
+    .map((r) => ({ id: r.id as string, name: r.name as string, person_id: r.person_id as string, title: (r.title as string | null) ?? null }));
+}
+
+/**
  * Door for a company, same shape as a place or event door. Known: people who work there and whom the asker knows (teammate first).
  * One hop: people who work there and are linked by a teammate edge to someone the asker knows (the via is that person).
  * Outside: everyone else who works there, recruiters and managers first. Employment comes only from the person's own stated company.
@@ -70,7 +99,8 @@ export async function companyDoor(sessionId: string, companyId: string, now = Da
   const [co] = await db`select id, name from companies where id = ${companyId} and not hidden`;
   if (!co) return null;
   const g = await loadGraph(sessionId);
-  const why = knowsWhy(g);
+  // the same routes the home card's company door uses (companyRoutes)
+  const { why, viaOf: graphVia } = companyRoutes(g);
   // cp_source: the page that states the job (people.source_url is only where the person was first found)
   const rows = await db`select cp.person_id, cp.title as cp_title, cp.role as cp_role, cp.evidence as cp_evidence, cp.source_url as cp_source, p.* from company_people cp join people p on p.id = cp.person_id where cp.company_id = ${companyId} and not p.hidden and p.confidence >= 0.6 and p.id <> ${g.meId || '00000000-0000-0000-0000-000000000000'}`;
   const persons = new Map<string, Person>();
@@ -98,8 +128,10 @@ export async function companyDoor(sessionId: string, companyId: string, now = Da
     ? await db`select src_id, dst_id, evidence, source_url from edges where kind = 'teammate' and not hidden and ((src_id = any(${unknownIds}::uuid[]) and dst_id = any(${knownIds}::uuid[])) or (dst_id = any(${unknownIds}::uuid[]) and src_id = any(${knownIds}::uuid[])))`
     : [];
   const viaOf = new Map<string, { via: string; evidence: string; url: string }>();
+  for (const [id, v] of graphVia) if (unknownIds.includes(id)) viaOf.set(id, v);
   for (const b of bridges) {
     const person = unknownIds.includes(b.src_id) ? b.src_id : b.dst_id, via = person === b.src_id ? b.dst_id : b.src_id;
+    if (graphVia.has(person)) continue; // the graph's route (the card's) wins
     const prev = viaOf.get(person);
     if (!prev || tieStrength(why.get(via) ?? '') > tieStrength(why.get(prev.via) ?? '')) viaOf.set(person, { via, evidence: b.evidence, url: b.source_url });
   }

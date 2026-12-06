@@ -26,6 +26,16 @@ export function findPersonLoose(g: Graph, phrase: string): Person | null {
 export interface Connection { text: string; steps: PathStep[]; strength: PathStrength }
 
 /** The real route between two named people, as a short plain sentence plus its steps (from a to b). */
+/**
+ * The best route from the owner to a person (teammate chains first, then close ties, then a shared big event): the one route the home
+ * card's intro door names, "How do I know X?" and "How do I get introduced to X?" all give.
+ */
+export function bestRoute(g: Graph, toId: string): { steps: PathStep[]; strength: PathStrength } | null {
+  if (!g.meId || toId === g.meId || !g.people[toId]) return null;
+  const r = strongPathBetween(g, g.meId, toId);
+  return r && r.steps.length ? r : null;
+}
+
 export function describeConnection(g: Graph, aId: string, bId: string): Connection | null {
   const a = g.people[aId], b = g.people[bId];
   if (!a || !b || aId === bId) return null;
