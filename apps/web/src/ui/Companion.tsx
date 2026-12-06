@@ -16,6 +16,8 @@ import { useSwarm } from './swarm/data';
 import { AgentsPill, COLLAPSE_MS, SwarmView } from './swarm/Swarm';
 import { SwarmDock, SwarmStage } from './swarm/Stage';
 import { SheetHandle } from './Sheet';
+import { PersonView } from './PersonView';
+import { usePersonView } from '@/state/person';
 import { StreetPassPanel } from './StreetPass';
 import { turnLocationOn } from './location';
 import { buildBriefing, doorIds, fetchBriefing, type BriefDoor, type Briefing } from './briefing';
@@ -314,6 +316,33 @@ export function Companion() {
   const [active, setActive] = useState<string | null>(null);
   const newest = answers[0]?.id ?? null;
   useEffect(() => { setShowAnswer(newest != null); }, [newest]);
+  // a person's page: opening one sets the answer aside; asking from it shows the answer, and back returns to the page
+  const personId = usePersonView((s) => s.id);
+  const trail = usePersonView((s) => s.trail.length);
+  const fromAnswer = useRef(false);
+  const showRef = useRef(false);
+  showRef.current = showAnswer && answers.length > 0;
+  useEffect(() => {
+    if (personId) { if (showRef.current) fromAnswer.current = true; setShowAnswer(false); return; }
+    // closing a page opened from an answer goes back to that answer
+    if (fromAnswer.current) { fromAnswer.current = false; setShowAnswer(true); }
+  }, [personId]);
+  // a deep link (?p=<id>) opens that person once the world is up
+  useEffect(() => {
+    if (phase !== 'ready') return;
+    const p = new URLSearchParams(window.location.search).get('p');
+    if (p && !usePersonView.getState().id) usePersonView.getState().open(p);
+  }, [phase]);
+  // Esc walks back out of a person's page (dialogs and the ask box keep their own Esc)
+  useEffect(() => {
+    if (!personId) return;
+    const k = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('.su-veil') || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      usePersonView.getState().back();
+    };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, [personId]);
   useViewKeys();
   const live = phase === 'building' || phase === 'ready';
   const answering = showAnswer && answers.length > 0;
@@ -321,25 +350,29 @@ export function Companion() {
 
   const openDoor = (d: BriefDoor) => {
     setActive(d.id);
+    // a person's door opens their page, led by the door's own action
+    if (d.ref?.kind === 'person') { usePersonView.getState().open(d.ref.id, { label: d.action ?? 'Ask about this door', ask: d.ask }); return; }
     const s = useRooms.getState();
     // light it now; the answer frames the map (framing one ref on its own dove into a single building)
-    if (d.ref && view === 'map' && (d.ref.kind === 'person' || d.ref.kind === 'event' || d.ref.kind === 'place')) s.setHighlight({ nodes: [d.ref], edges: [] });
+    if (d.ref && view === 'map' && (d.ref.kind === 'event' || d.ref.kind === 'place')) s.setHighlight({ nodes: [d.ref], edges: [] });
     ask(d.ask);
   };
   const back = () => {
     setShowAnswer(false);
+    if (usePersonView.getState().id) return; // back to the person's page
     const s = useRooms.getState();
     s.setHighlight(null);
   };
+  const person = !!personId && !answering;
 
   return (
-    <aside className={`companion reveal ${live ? '' : 'off'} ${answering ? 'answering' : ''}`} aria-label="Doors companion">
+    <aside className={`companion reveal ${live ? '' : 'off'} ${answering || person ? 'answering' : ''}`} aria-label="Doors companion">
       <SheetHandle />
       <header className="cp-hd">
-        {answering ? (
-          <button type="button" className="cp-back" onClick={back} aria-label="Back to your doors">
+        {answering || person ? (
+          <button type="button" className="cp-back" onClick={answering ? back : () => usePersonView.getState().back()} aria-label={answering ? (personId ? 'Back to their page' : 'Back to your doors') : trail ? 'Back to the last person' : fromAnswer.current ? 'Back to the answer' : 'Back to your doors'}>
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden><path d="M8.5 3 4.5 7l4 4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
-            Your doors
+            {answering ? (personId ? 'Back' : 'Your doors') : trail || fromAnswer.current ? 'Back' : 'Your doors'}
           </button>
         ) : (
           <div className="cp-brand"><DoorMark />Doors</div>
@@ -372,7 +405,8 @@ export function Companion() {
           </div>
         )}
         {phase === 'ready' && !folding && answering && <AnswerPanel />}
-        {phase === 'ready' && !folding && !answering && (
+        {phase === 'ready' && !folding && person && <PersonView />}
+        {phase === 'ready' && !folding && !answering && !person && (
           <div className="cp-brief" key={brief ? 'brief' : 'wait'}>
             {brief ? <div className="cp-say"><p className="cp-lead">{brief.lead}</p>{brief.stats && <p className="cp-stats">{brief.stats}</p>}</div> : (
               <div className="cp-finding" role="status">

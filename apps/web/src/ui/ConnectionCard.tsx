@@ -13,6 +13,7 @@ import { LinkIcons, metaLine } from './PersonMeta';
 import { CardTabs, details, HackathonSection, richEnough, useDetails, type CardTab } from './Hackathon';
 import { useLatestSwarm, type Swarm } from './swarm/data';
 import { EvidenceQuote, type Quoted } from './Evidence';
+import { usePersonView } from '@/state/person';
 
 /** rows per group before "+N more"; tighter when several groups share the card */
 const capFor = (groups: number) => (groups > 1 ? 4 : 6);
@@ -82,6 +83,7 @@ export function ConnectionCard() {
   const select = useRooms((s) => s.select);
   const ask = useRooms((s) => s.ask);
   const swarm = useLatestSwarm();
+  const pv = usePersonView((s) => s.id);
   const [open, setOpen] = useState<string | null>(null);
   const last = useRef<NodeRef | null>(null);
   if (sel) last.current = sel;
@@ -120,6 +122,8 @@ export function ConnectionCard() {
   }, [g, ix, n]);
 
   if (!g || !n || !data) return <div className="conn-card glass off" />;
+  // a person with their page open in the companion has no floating card
+  if (n.kind === 'person' && pv === n.id) return <div className="conn-card glass off" />;
   const pick = (r: NodeRef) => { select(r); if (r.kind !== 'person') world()?.flyTo(r); };
   const sub = (() => {
     if (n.kind === 'person') {
