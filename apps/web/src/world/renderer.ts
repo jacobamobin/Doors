@@ -471,6 +471,27 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   const STACK_STEP = 0.58;
   /** a stack fanned out by a click on its chip; it folds again when the zoom moves on */
   let fanned: { id: string; d: number } | null = null;
+  /**
+   * Coming in on a group, its faces fan out round their place into a honeycomb, as far as the room to
+   * the next group allows (so no two fans touch): partly mid-zoom, fully close in, names under the faces
+   * once there is room. Eased per stack, so nothing pops. FAN_MAX faces (two rings) until the group's
+   * "+N more" chip opens it to FAN_OPEN.
+   */
+  const FAN_MAX = 19;
+  /** honeycomb slots, unit spacing: the centre, then each ring of 6r */
+  const HEX: [number, number][] = [[0, 0]];
+  for (let r = 1; r <= 4; r++) for (let i = 0; i < 6 * r; i++) {
+    const c = Math.floor(i / r), t = (i % r) / r;
+    const a0 = (c * Math.PI) / 3 - Math.PI / 2, a1 = ((c + 1) * Math.PI) / 3 - Math.PI / 2;
+    HEX.push([(Math.cos(a0) * (1 - t) + Math.cos(a1) * t) * r, (Math.sin(a0) * (1 - t) + Math.sin(a1) * t) * r]);
+  }
+  const ringsFor = (n: number) => (n <= 1 ? 0 : n <= 7 ? 1 : n <= 19 ? 2 : n <= 37 ? 3 : 4);
+  /** per stack head: how far it is fanned (f) and how far its names are in (n), eased */
+  const fanEase = new Map<string, { f: number; n: number }>();
+  /** this frame's fans: their place on screen and who is in them */
+  const fans: { head: string; ax: number; ay: number; fe: number; ne: number; ids: string[] }[] = [];
+  /** people standing in a fan this frame (by id): their ties start from their own face */
+  const fanK = new Map<string, number>();
   // event labels hang from their door on a thin leader with a small pin at the foot of the label's line
   const leaderSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   Object.assign(leaderSvg.style, { position: 'absolute', left: '0', top: '0', width: '100%', height: '100%', pointerEvents: 'none', overflow: 'visible' } as Partial<CSSStyleDeclaration>);
@@ -478,7 +499,10 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   Object.assign(leaderPath.style, { fill: 'none', stroke: 'rgba(38,38,44,0.45)', strokeWidth: '1', strokeLinecap: 'round' } as Partial<CSSStyleDeclaration>);
   const leaderPins = document.createElementNS('http://www.w3.org/2000/svg', 'path');
   Object.assign(leaderPins.style, { fill: '#d4552a', stroke: '#fff', strokeWidth: '1.5' } as Partial<CSSStyleDeclaration>);
-  leaderSvg.append(leaderPath, leaderPins);
+  // a fan's faces hang off their shared place on thin leaders
+  const fanPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  Object.assign(fanPath.style, { fill: 'none', stroke: 'rgba(38,38,44,0.32)', strokeWidth: '1', strokeLinecap: 'round' } as Partial<CSSStyleDeclaration>);
+  leaderSvg.append(fanPath, leaderPath, leaderPins);
   dom.labels.prepend(leaderSvg);
   const chipPool: HTMLButtonElement[] = [];
   const namePool: HTMLDivElement[] = [];
@@ -489,7 +513,17 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       b.type = 'button';
       Object.assign(b.style, { position: 'absolute', left: '0', top: '0', height: '20px', padding: '0 7px', borderRadius: '999px', border: 'none', font: '600 11px/20px Inter, system-ui, sans-serif', color: '#3c3c44', background: 'rgba(255,255,255,0.94)', boxShadow: '0 1px 3px rgba(20,20,30,0.18), inset 0 0 0 1px rgba(20,20,30,0.08)', cursor: 'pointer', opacity: '0', transition: 'opacity 0.25s', fontVariantNumeric: 'tabular-nums', willChange: 'transform' } as Partial<CSSStyleDeclaration>);
       b.addEventListener('pointerdown', (e) => e.stopPropagation());
-      b.addEventListener('click', (e) => { e.stopPropagation(); const id = b!.dataset.head; if (id) fanned = fanned?.id === id ? null : { id, d: rig.current().distance }; });
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = b!.dataset.head;
+        if (!id) return;
+        if (fanned?.id === id) { fanned = null; return; }
+        // fly in on the group (no further than it needs) and open it
+        const h = sprites.get(id), cur = rig.destination();
+        const distance = Math.min(cur.distance, Math.max(260, cur.distance * 0.45));
+        fanned = { id, d: distance };
+        if (h) { camNote('fan: fly to group'); rig.glide({ ...cur, target: new THREE.Vector3(h.x, 0, h.z), distance }, 0.9); }
+      });
       dom.labels.appendChild(b);
       chipPool[i] = b;
     }
@@ -517,7 +551,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   function stackPeople(dt: number) {
     const d = rig.current().distance;
     faceBase = Math.min(36, Math.max(24, 36 - Math.log2(Math.max(1, d / 1200)) * 3.2));
-    if (fanned && Math.abs(Math.log(d / fanned.d)) > 0.4) fanned = null;
+    // judged on where the camera is going, so the fly-in that opens a group does not close it
+    if (fanned && Math.abs(Math.log(rig.destination().distance / fanned.d)) > 0.4) fanned = null;
     camRight.setFromMatrixColumn(camera.matrixWorld, 0);
     camUp.setFromMatrixColumn(camera.matrixWorld, 1);
     stackCells.clear();
@@ -569,50 +604,140 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     for (const o of kept) { o.c.members.sort(byPri); stacks.push(o.c); }
     const k = Math.min(1, dt * 7);
     let chips = 0;
-    for (const c of stacks) {
-      const n = c.members.length, fan = fanned?.id === c.head.id && n > 1;
+    fans.length = 0;
+    fanK.clear();
+    // fans open as you come in: none far out, and fully from about 1.2 km
+    const gate = Math.min(1, Math.max(0, (2400 - d) / 1200));
+    // coming in, a crowd split over neighbouring stacks fans as one group: the bigger stack takes in
+    // the smaller ones inside its fan (never yours: you stay apart, your own face)
+    if (gate > 0) {
+      const order = [...stacks].sort((a, b) => b.members.length - a.members.length);
+      const gone = new Set<(typeof stacks)[number]>();
+      for (const c of order) {
+        if (gone.has(c) || c.head.tier === 3 || c.members.length < 2) continue;
+        for (const o of order) {
+          if (o === c || gone.has(o) || o.head.tier === 3 || o.members.length > c.members.length) continue;
+          const reach = ringsFor(Math.min(c.members.length + o.members.length, FAN_MAX)) * faceBase * 1.3 + faceBase * 0.6;
+          if (Math.hypot(o.x - c.x, o.y - c.y) < reach) { c.members.push(...o.members); gone.add(o); }
+        }
+        c.members.sort(byPri);
+      }
+      if (gone.size) { const keep = stacks.filter((c) => !gone.has(c)); stacks.length = 0; stacks.push(...keep); }
+    }
+    // fans pack without overlap: each group's faces take honeycomb slots round its place, skipping any
+    // slot that would touch a face already placed (you first) or a label; what does not fit is "+N more"
+    const occ: [number, number, number][] = [];
+    const labelRects: [number, number, number, number][] = [];
+    for (const m of markers.values()) if (m.lr) labelRects.push(m.lr);
+    const free = (x: number, y: number, r: number) =>
+      !occ.some(([ox, oy, or]) => Math.hypot(ox - x, oy - y) < or + r + 3) &&
+      !labelRects.some(([rx, ry, rw, rh]) => x + r > rx && x - r < rx + rw && y + r > ry && y - r < ry + rh);
+    // names under the faces once close in
+    const nameRoom = Math.min(1, Math.max(0, (900 - d) / 300));
+    let settling = false;
+    const ordered = [...stacks].sort((a, b) => stackPri(a.head) - stackPri(b.head) || b.members.length - a.members.length);
+    for (const c of ordered) {
+      const n = c.members.length, open = fanned?.id === c.head.id && n > 1;
       // never a "+1": one more face is cleaner than a chip
       const shown = n === STACK + 1 ? n : STACK;
       const sz = faceBase;
+      const fanning = n > 1 && (gate > 0 || open);
+      const prev = fanEase.get(c.head.id) ?? { f: 0, n: 0 };
+      const fe = prev.f + ((fanning ? 1 : 0) - prev.f) * k, ne = prev.n + ((fanning || n === 1 ? nameRoom : 0) - prev.n) * k;
+      fanEase.set(c.head.id, { f: fe, n: ne });
+      // one ring mid-zoom, two close in, four once opened; spaced for the largest face so none touch
+      const maxRing = open ? 4 : gate >= 0.5 ? 2 : 1;
+      const slots = 1 + 3 * maxRing * (maxRing + 1);
+      const big = c.members.reduce((m, p) => Math.max(m, TIER_PX[p.tier]), 1);
+      const sp = nameRoom > 0.5 && fanning ? Math.max(sz * big * 1.3, 64) : sz * big * 1.1;
+      const sy = nameRoom > 0.5 && fanning ? 1.25 : 1;
+      const at: ([number, number] | null)[] = [];
+      // a face standing alone keeps its place on the map (and its room)
+      if (n === 1) { const p = c.members[0]; occ.push([c.x, c.y, (sz * TIER_PX[p.tier]) / 2]); }
+      let placed = 0, low = 0;
       c.members.forEach((p, i) => {
-        let ox = 0, oy = 0, show = 1;
-        if (fan) {
-          // a compact ring (then a second) just wide enough to see each face
-          if (i > 0) { const ring = i <= 6 ? 1 : 2, slots = ring === 1 ? 6 : 12, j = ring === 1 ? i - 1 : i - 7, a = (j / slots) * Math.PI * 2 + (ring === 2 ? Math.PI / 12 : 0); ox = Math.cos(a) * sz * 1.08 * ring; oy = Math.sin(a) * sz * 1.08 * ring; }
-          if (i > 18) show = 0;
-        } else {
-          // fanned enough that each of the top faces reads as a photo, not a sliver
-          ox = Math.min(i, shown - 1) * sz * STACK_STEP;
-          show = i < shown ? 1 : 0;
-        }
+        const r = (sz * TIER_PX[p.tier]) / 2;
+        let slot: [number, number] | null = null;
+        if (fanning) {
+          for (let j = 0; j < slots && !slot; j++) {
+            const x = c.x + HEX[j][0] * sp, y = c.y + HEX[j][1] * sp * sy;
+            if (free(x, y, r + (nameRoom > 0.5 ? 2 : 0))) slot = [HEX[j][0] * sp, HEX[j][1] * sp * sy];
+          }
+          if (slot) { occ.push([c.x + slot[0], c.y + slot[1], r]); placed++; low = Math.max(low, slot[1] + r); }
+        } else if (i < shown) occ.push([c.x + Math.min(i, shown - 1) * sz * STACK_STEP, c.y, r]);
+        at.push(slot);
+      });
+      c.members.forEach((p, i) => {
+        // collapsed: fanned enough that each of the top faces reads as a photo, not a sliver
+        const cx = Math.min(i, shown - 1) * sz * STACK_STEP;
+        const slot = at[i];
+        let ox = cx, oy = 0;
+        if (slot) { ox = cx + (slot[0] - cx) * fe; oy = slot[1] * fe; }
+        const show = fanning ? (slot ? 1 : 0) : i < shown ? 1 : 0;
         // offsets are from the stack's head as drawn: every member sits at a fixed step from it
-        const at = stackAt.get(p);
-        if (at) { ox += c.x - at[0]; oy += c.y - at[1]; }
+        const st = stackAt.get(p);
+        if (st) { ox += c.x - st[0]; oy += c.y - st[1]; }
         const wpp = camera.position.distanceTo(stackV.set(p.x, p.y, p.z)) * (fov() / H);
         const tx = (camRight.x * ox - camUp.x * oy) * wpp, ty = (camRight.y * ox - camUp.y * oy) * wpp, tz = (camRight.z * ox - camUp.z * oy) * wpp;
+        // still on its way: the map stays awake until it has landed (it renders on demand)
+        if (Math.abs(tx - p.ox) + Math.abs(ty - p.oy) + Math.abs(tz - p.oz) > wpp * 0.5 || Math.abs(show - p.so) > 0.02) settling = true;
         p.ox += (tx - p.ox) * k; p.oy += (ty - p.oy) * k; p.oz += (tz - p.oz) * k;
         p.so += (show - p.so) * k;
         // a face drawn on screen gets its photo first (the portrait queue is three at a time)
         if (show && p.onScreen) atlas.promote(p.id);
         p.rank = i;
         p.head = c.head.id;
+        if (fanning && slot) fanK.set(p.id, fe);
       });
-      if (!fan && n > shown) {
+      // close in, everyone placed is named, a face standing alone too
+      if (placed > 1 || (n === 1 && nameRoom > 0.5)) fans.push({ head: c.head.id, ax: c.x, ay: c.y, fe, ne, ids: c.members.filter((_, i) => at[i]).map((p) => p.id) });
+      const more = fanning ? n - placed : n - shown;
+      if (more > 0) {
         const b = chipFor(chips++);
         b.dataset.head = c.head.id;
-        b.dataset.last = c.members[Math.min(n, shown) - 1].id;
-        b.textContent = `+${n - STACK}`;
-        b.title = `${n} people here: show them`;
-        b.style.transform = `translate3d(${(c.x + (STACK - 1) * sz * STACK_STEP + sz * TIER_PX[c.members[Math.min(n, STACK) - 1].tier] * 0.5 + 3).toFixed(1)}px, ${(c.y - 10).toFixed(1)}px, 0)`;
+        if (fanning) {
+          // in the first free spot round the fan (under it if it can): the rest of the group, opened by a click
+          b.dataset.last = '';
+          b.textContent = `+${more} more`;
+          b.title = `${n} people here: show more`;
+          let cx = c.x, cy = c.y + low + 16 + (ne > 0.5 ? 16 : 0);
+          if (!free(cx, cy, 22)) for (let j = 1; j < HEX.length; j++) { const x = c.x + HEX[j][0] * sp, y = c.y + HEX[j][1] * sp * sy; if (free(x, y, 22)) { cx = x; cy = y; break; } }
+          occ.push([cx, cy, 22]);
+          b.style.transform = `translate3d(${cx.toFixed(1)}px, ${cy.toFixed(1)}px, 0) translate(-50%, -50%)`;
+        } else {
+          b.dataset.last = c.members[Math.min(n, shown) - 1].id;
+          b.textContent = `+${n - STACK}`;
+          b.title = `${n} people here: show them`;
+          b.style.transform = `translate3d(${(c.x + (STACK - 1) * sz * STACK_STEP + sz * TIER_PX[c.members[Math.min(n, STACK) - 1].tier] * 0.5 + 3).toFixed(1)}px, ${(c.y - 10).toFixed(1)}px, 0)`;
+        }
         // the chip waits for its faces: none before the stack has landed
         const landed = c.head.born < 0 || dotClock() > c.head.born + 0.5;
         b.style.opacity = landed ? String(Math.min(1, c.head.da)) : '0';
         b.style.pointerEvents = 'auto';
       }
     }
+    for (const id of fanEase.keys()) if (!stacks.some((c) => c.head.id === id)) fanEase.delete(id);
+    if (settling) wake(300);
     for (let i = chips; i < chipPool.length; i++) { chipPool[i].style.opacity = '0'; chipPool[i].style.pointerEvents = 'none'; }
   }
-  /** the answer's people get their names under their faces */
+  /** leaders from each fanned face to the group's place (under the faces, fading in with the fan) */
+  function fanLeaders() {
+    let d = '';
+    if (dotsOn()) for (const f of fans) {
+      if (f.fe < 0.2) continue;
+      for (const id of f.ids.slice(1)) {
+        const p = sprites.get(id);
+        if (!p || !p.onScreen || p.so < 0.4) continue;
+        const dx = p.sx - f.ax, dy = p.sy - f.ay, L = Math.hypot(dx, dy), r = dotPx(p) / 2;
+        if (L < r + 4) continue;
+        d += `M${f.ax.toFixed(1)} ${f.ay.toFixed(1)}L${(p.sx - (dx / L) * r).toFixed(1)} ${(p.sy - (dy / L) * r).toFixed(1)}`;
+      }
+    }
+    if (fanPath.getAttribute('d') !== d) fanPath.setAttribute('d', d);
+    const a = fans.reduce((m, f) => Math.max(m, f.fe), 0);
+    fanPath.style.opacity = String(Math.min(1, Math.max(0, (a - 0.2) / 0.5)));
+  }
+  /** the answer's people get their names under their faces; so does everyone in a fan with room for it */
   function nameFaces() {
     let n = 0;
     const hl = rooms().highlight;
@@ -653,6 +778,31 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         Object.assign(el.style, { color: '#26262c', background: 'none', padding: '0', borderRadius: '0', textShadow: '0 0 4px #fff, 0 0 2px #fff, 0 0 1px #fff', boxShadow: 'none' });
         el.style.transform = `translate3d(${p.sx.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, 0)`;
         el.style.opacity = '1';
+      }
+    }
+    if (dotsOn()) {
+      const g = rooms().graph;
+      // the fans' faces first, so no name lands on one
+      for (const f of fans) if (f.ne >= 0.8) for (const id of f.ids) { const p = sprites.get(id); if (p?.onScreen) { const r = dotPx(p) / 2; taken.push([p.sx - r, p.sy - r, r * 2, r * 2]); } }
+      for (const f of fans) {
+        if (f.ne < 0.8) continue;
+        for (const id of f.ids) {
+          const p = sprites.get(id);
+          if (!p || !p.onScreen || p.so < 0.5 || chipped.has(id) || id === mine?.id) continue;
+          const full = g?.people[id]?.name ?? '';
+          const name = full.split(/\s+/)[0];
+          if (!name) continue;
+          const w = name.length * 6.6 + 4, y = p.sy + dotPx(p) / 2 + 3;
+          const r: [number, number, number, number] = [p.sx - w / 2, y, w, 15];
+          if (taken.some((t) => r[0] < t[0] + t[2] && t[0] < r[0] + r[2] && r[1] < t[1] + t[3] && t[1] < r[1] + r[3]) || y + 15 > H - 2) continue;
+          taken.push(r);
+          const el = nameFor(n++);
+          if (el.textContent !== name) el.textContent = name;
+          el.title = full;
+          Object.assign(el.style, { color: '#26262c', background: 'none', padding: '0', borderRadius: '0', textShadow: '0 0 4px #fff, 0 0 2px #fff, 0 0 1px #fff', boxShadow: 'none', font: '600 11px Inter, system-ui, sans-serif' });
+          el.style.transform = `translate3d(${p.sx.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, 0)`;
+          el.style.opacity = String(Math.min(1, (f.ne - 0.8) / 0.15) * Math.min(1, p.so));
+        }
       }
     }
     for (let i = n; i < namePool.length; i++) namePool[i].style.opacity = '0';
@@ -859,6 +1009,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   /** a person's tie end on the city map, at the top face of their stack: ties into one stack draw once */
   function stackPos(n: NodeRef): THREE.Vector3 | null {
     const p = n.kind === 'person' ? sprites.get(n.id) : null;
+    // in a fan each face has its own ties; in a stack they are drawn once, from its top face
+    if (p && (fanK.get(p.id) ?? 0) > 0.35) return posOf(n);
     const h = p && dotsOn() && p.head ? sprites.get(p.head) : null;
     return h && h.da > 0.05 ? new THREE.Vector3(h.x + h.ox, Math.max(4, h.y + 6 + h.oy), h.z + h.oz) : posOf(n);
   }
@@ -2128,6 +2280,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       p.a += (p.ta - p.a) * Math.min(1, dt * 7);
       p.lift += ((hoverId === p.id ? 1 : 0) - p.lift) * Math.min(1, dt * 12);
       p.hidden = dragging?.kind === 'person' && dragging.id === p.id;
+      if (Math.abs(p.tda - p.da) > 0.01) wake(300);
       p.da += (p.tda - p.da) * Math.min(1, dt * 5);
       p.em += (p.tem - p.em) * Math.min(1, dt * 6);
       if (dotsOn() && p.born === -1 && p.tda > 0.05) bear(p, births++);
@@ -2137,6 +2290,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     const pinScale = cityView ? 1 + Math.max(0, rig.current().distance - 12000) / 2600 : 1;
     for (const m of markers.values()) {
       for (let i = 0; i < sub; i++) [m.rise, m.vr] = spring(m.rise, m.vr, m.tr, 34, 0.55, h);
+      if (Math.abs(m.ta - m.alpha) > 0.01) wake(300);
       m.alpha += (m.ta - m.alpha) * Math.min(1, dt * 6);
       { const gp = m.group.position, f = Math.min(1, dt * 5); gp.x += (m.spot.x - gp.x) * f; gp.z += (m.spot.z - gp.z) * f; }
       // from the whole-GTA height a room is a small accent pin: it grows with the camera's distance
@@ -2283,6 +2437,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       b.style.transform = `translate3d(${(p.sx + dotPx(p) / 2 + 5).toFixed(1)}px, ${(p.sy - 10).toFixed(1)}px, 0)`;
     }
     nameFaces();
+    fanLeaders();
     const s = rooms();
     const sel = s.selected;
     const focusLabels = new Set<string>();
