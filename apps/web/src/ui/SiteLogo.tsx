@@ -1,6 +1,6 @@
 'use client';
 /**
- * A site's logo for any tile or chip: the brand mark for the sites that have one (ui/brands), else the site's
+ * A site's logo for any tile or chip: the official brand icon for the sites that have one (ui/brands), else the site's
  * own favicon through the /portrait proxy, else its first letter (only when both fail).
  */
 import { brandPaths } from './brands';

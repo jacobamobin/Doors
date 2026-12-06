@@ -11,6 +11,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { loadImage } from '../images';
+import { brandIconSrc } from '../brandIcons';
 import { portraitSrc } from '@/world/atlas';
 
 export type CloudState = 'live' | 'save' | 'mem' | 'done' | 'failed' | 'open' | 'idle';
@@ -32,7 +33,8 @@ export interface CloudNode {
 const ACC = '212, 85, 42';
 const MEM = '#b9b4d6';
 const reduced = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-export const iconSrc = (host: string) => `/portrait?u=${encodeURIComponent(`https://${host}/favicon.ico`)}&s=64`;
+/** a site's icon: its official brand icon when it has one, else its own favicon through the proxy */
+export const iconSrc = (host: string) => brandIconSrc(host) ?? `/portrait?u=${encodeURIComponent(`https://${host}/favicon.ico`)}&s=64`;
 
 /** images for the canvas, loaded through the shared queue; null while loading or when there is none */
 const imgs = new Map<string, HTMLImageElement | null | 'wait'>();
