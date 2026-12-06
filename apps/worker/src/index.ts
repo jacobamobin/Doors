@@ -1,4 +1,4 @@
-import { PgJobStore, readExternalInflight, gpu, gpuStats, gpuConfigured, runJob, sessionsNeedingRun, sql, startLiveRun, SWARM_SECONDS, SWARM_WIDTH } from '@rooms/core';
+import { PgJobStore, readExternalInflight, gpu, gpuStats, gpuConfigured, runJob, sessionsNeedingRun, sql, startLiveRun, SWARM_SECONDS, SWARM_WIDTH, withDbPriority } from '@rooms/core';
 import { handlers } from './handlers/index';
 
 const db = sql();
@@ -74,10 +74,12 @@ while (!stopping) {
 }
 
 /** Starts one job without waiting for it. Returns false when the queue was empty. */
+const PRIORITY = new Set(['resolve_candidates']);
 async function runOneDetached(): Promise<boolean> {
-  const job = await store.claim();
+  // Claims and name lookups never wait behind a live run's queued queries.
+  const job = await withDbPriority(() => store.claim());
   if (!job) { running--; return false; }
-  void runJob(store, handlers, job)
+  void (PRIORITY.has(job.kind) ? withDbPriority(() => runJob(store, handlers, job)) : runJob(store, handlers, job))
     .catch((e) => console.error('job crashed', job.kind, String(e)))
     .finally(() => { running--; ran++; });
   return true;

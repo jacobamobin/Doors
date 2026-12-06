@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import postgres from 'postgres';
 
 type Client = ReturnType<typeof postgres>;
@@ -14,10 +15,16 @@ const IS_SCRIPT = /[\\/]scripts[\\/]/.test(process.argv[1] ?? '');
 const LIMIT = Number(process.env.DB_INFLIGHT ?? (IS_SCRIPT ? 2 : 8));
 let active = 0;
 const waiting: (() => void)[] = [];
+// Interactive work (the worker's job claims, a name lookup a person is waiting on) jumps the queue: a live swarm run can hold hundreds of
+// queued queries, and a claim behind them waited 85-130 s (Dec 6). Priority queries still share the same LIMIT.
+const urgent: (() => void)[] = [];
+const prio = new AsyncLocalStorage<boolean>();
+/** Runs `fn` with every query it makes ahead of normal queries waiting for a database slot. */
+export function withDbPriority<T>(fn: () => Promise<T>): Promise<T> { return prio.run(true, fn); }
 async function slot<T>(fn: () => PromiseLike<T>): Promise<T> {
-  if (active >= LIMIT) await new Promise<void>((r) => waiting.push(r));
+  if (active >= LIMIT) await new Promise<void>((r) => (prio.getStore() ? urgent : waiting).push(r));
   active++;
-  try { return await fn(); } finally { active--; waiting.shift()?.(); }
+  try { return await fn(); } finally { active--; (urgent.shift() ?? waiting.shift())?.(); }
 }
 
 function limited(real: Client): Client {
