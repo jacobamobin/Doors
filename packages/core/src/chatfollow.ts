@@ -272,12 +272,14 @@ export function strongestTies(input: Graph, limit = 6): { personId: string; scor
 // ---------------------------------------------------------------- the answers
 
 const SHOW_MAP_RE = /\b(?:show|put|pin|highlight|light up|point out|find|see|display|plot)\b[^?]*\b(?:on|in)\s+(?:the|my)\s+map\b|\bmap (?:them|those|these|him|her)\b|^\s*where are (?:they|those people|these people)\b/i;
+const MOST_CONNECTED_RE = /\bwho (?:knows|is connected to|is tied to|has) the most (?:people|connections|ties)\b|\bmost[- ]connected (?:people|person)\b|\bwho(?:'s| is) the most connected\b/i;
+const COUNT_WHERE_RE = /^\s*how many (?:people|of my connections|of my contacts|people i know|folks)\s+(?:(?:in|on) my (?:network|graph|world|map)\s+)?(?:go to|went to|study at|studied at|are at|attend|attended|are from|work at|work for|worked at|are in)\s+(.+?)\s*[?.!]*$|^\s*who (?:in my network|on my map|do i know who) (?:goes to|went to|studies at|studied at|works at|is at|attends)\s+(.+?)\s*[?.!]*$/i;
 const STRONGEST_RE = /\b(?:strongest|closest|best|tightest|most important|top)\s+(?:connections?|ties|relationships|contacts|people|friends)\b|\bwho (?:am i|i am) closest (?:to|with)\b|\bwho do i know (?:best|the best|most)\b/i;
-const NETWORK_RE = /\bhow (?:big|large) is my (?:network|graph|world|map)\b|\bhow many (?:people|connections|contacts) (?:are )?(?:in|on) my (?:network|graph|world|map)\b|\bhow many (?:people|connections) do i (?:have|know)\b|\bsize of my network\b/i;
+const NETWORK_RE = /\bhow (?:big|large) is my (?:network|graph|world|map)\b|\bhow many (?:people|connections|contacts) (?:are )?(?:in|on) my (?:network|graph|world|map)\s*(?:in total|total|altogether)?\s*[?.!]*$|\bhow many (?:people|connections) do i (?:have|know)\b|\bsize of my network\b/i;
 const MY_EVENTS_RE = /\bwhat (?:events?|hackathons?|meetups?)?\s*(?:am i|i'm|are we)\s+(?:going|signed up|registered|attending|heading)\b|\b(?:my|which) (?:upcoming )?(?:events|agenda|schedule|calendar)\b(?!.*\b(?:sync|connect|import|export|link|add|google|outlook|ical)\b)|\bwhat(?:'s| is) on my (?:agenda|calendar|schedule)\b|\bwhere am i going\b/i;
 const CALENDAR_RE = /\b(?:sync|connect|link|import|export|add|integrate|hook up|subscribe)\b[^?]*\bcalendar\b|\b(?:google|outlook|apple|ical|icloud)\s+calendar\b|\bcalendar (?:sync|integration|feed)\b/i;
 const WHEN_RE = /^\s*(?:so\s+)?when\s+(?:is|was|does|did|will)\s+(.+?)(?:\s+(?:start|end|finish|happen|run|over|on))?\s*[?.!]*$/i;
-const ABOUT_RE = /^\s*(?:(?:so|and|ok|okay|hey)[,\s]+)?(?:who is|who's|tell me (?:more )?about|what does|what do|what is|what's)\s+(.+?)(?:\s+(?:do|does|doing|do for (?:work|a living)|work on|work as|up to))?\s*[?.!]*$/i;
+const ABOUT_RE = /^\s*(?:(?:so|and|ok|okay|hey)[,\s]+)?(?:who is|who's|tell me (?:more )?about|what does|what do|what is|what's)\s+(.+?)(?:\s+(?:do|does|doing(?: (?:right )?now| these days| lately)?|do for (?:work|a living)|work on|working on(?: (?:right )?now| these days| lately)?|work as|up to(?: (?:right )?now| these days| lately)?))?\s*[?.!]*$/i;
 const BUILT_RE = /^\s*(?:(?:so|and|ok|okay|hey)[,\s]+)?what (?:has|have|did|does|do)\s+(.+?)\s+(?:built|build|made|make|shipped|ship|worked on|work on|created|create)\b.*$|^\s*(?:show me\s+)?(.+?)'s (?:projects|builds|hackathon projects)\s*[?.!]*$/i;
 const KNOW_RE = /^\s*(?:so\s+)?(?:how (?:do|did) i (?:know|meet|connect (?:to|with))|how am i (?:connected|linked|tied) (?:to|with)|what(?:'s| is) my (?:connection|link|tie|relationship) (?:to|with)|why (?:do|did) i know)\s+(.+?)\s*[?.!]*$/i;
 const KNOW2_RE = /^\s*(?:so\s+)?how (?:do|are|did|does)\s+(.+?)\s+(?:and|&)\s+(?:i|me)\s+(?:connect|connected|know each other|meet|related|linked)\b/i;
@@ -422,6 +424,58 @@ function strongest(g: Graph, step: (s: Step) => void): Answer {
   };
 }
 
+/** "Who knows the most people in my network?": people on your map ranked by their own direct ties (teammates, public-data ties,
+ *  confirmed links) to other people on your map. You are left out; shared events alone do not count. */
+function mostConnected(input: Graph, step: (s: Step) => void): Answer {
+  step({ tool: 'graph', label: 'Counting ties between the people on your map', nodes: [] });
+  const g = visible(input);
+  const ties = new Map<string, Set<string>>();
+  const add = (a: string, b: string) => { if (a === g.meId || b === g.meId) return; (ties.get(a) ?? ties.set(a, new Set()).get(a)!).add(b); };
+  for (const e of g.edges) {
+    if (e.src.kind !== 'person' || e.dst.kind !== 'person' || e.src.id === e.dst.id) continue;
+    if (e.kind !== 'teammate' && !TIE_KINDS.has(e.kind) && !e.confirmed) continue;
+    if (!(e.src.id in g.people) || !(e.dst.id in g.people)) continue;
+    add(e.src.id, e.dst.id); add(e.dst.id, e.src.id);
+  }
+  const known = knowsWhy(g);
+  const top = [...ties].filter(([id]) => id in g.people).sort((a, b) => b[1].size - a[1].size || g.people[a[0]].name.localeCompare(g.people[b[0]].name)).slice(0, 6);
+  if (!top.length) return { blocks: [{ type: 'text', text: 'I have no ties between the other people on your map yet, so I cannot say who knows the most of them.' }], followUps: ['Who are my strongest connections?'] };
+  const [first0] = top;
+  const lead = `${g.people[first0[0]].name} is tied to the most people on your map: ${plural(first0[1].size, 'person', 'people')} through projects, GitHub or LinkedIn.`;
+  return {
+    blocks: [
+      { type: 'text', text: lead },
+      { type: 'people', title: 'Most connected on your map', people: top.map(([id, set]) => ({ personId: id, reason: `Tied to ${plural(set.size, 'person', 'people')} on your map${known.has(id) ? '; you know them' : ''}`, sourceUrl: null })) },
+    ],
+    followUps: [`How do I know ${g.people[first0[0]].name}?`, 'Who are my strongest connections?'],
+  };
+}
+
+/** "How many people in my network go to Waterloo?": people on your map whose own profile (school, company, title, headline) names it. */
+function peopleMatching(g: Graph, phraseIn: string, step: (s: Step) => void): Answer | null {
+  const phrase = phraseIn.replace(/^(?:the|a|an)\s+/i, '').replace(/\s+(?:university|uni)$/i, '').trim();
+  if (phrase.length < 2 || /^(?:it|there|here|events?|hackathons?)$/i.test(phrase)) return null;
+  step({ tool: 'graph', label: `Looking for ${phrase} on the profiles on your map`, nodes: [] });
+  const re = new RegExp(`\\b${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+  const known = knowsWhy(g);
+  const hits: { id: string; why: string }[] = [];
+  for (const p of Object.values(g.people)) {
+    if (p.id === g.meId || p.hidden) continue;
+    const f = [p.school, p.role, p.company && p.jobTitle ? `${p.jobTitle} at ${p.company}` : p.company, p.headline].find((x) => x && re.test(x));
+    if (f) hits.push({ id: p.id, why: f.length > 90 ? `${f.slice(0, 90).replace(/\s+\S*$/, '')}...` : f });
+  }
+  hits.sort((a, b) => Number(known.has(b.id)) - Number(known.has(a.id)) || g.people[a.id].name.localeCompare(g.people[b.id].name));
+  if (!hits.length) return { blocks: [{ type: 'text', text: `No one on your map names ${phrase} on their public profiles yet.` }], followUps: ['How big is my network?'] };
+  const k = hits.filter((h) => known.has(h.id)).length;
+  return {
+    blocks: [
+      { type: 'text', text: `${plural(hits.length, 'person', 'people')} on your map name ${phrase} on their public profiles${k ? `; you know ${k} of them` : ''}.` },
+      { type: 'people', title: `On your map: ${phrase}`, people: hits.slice(0, 12).map((h) => ({ personId: h.id, reason: h.why + (known.has(h.id) ? '; you know them' : ''), sourceUrl: null })) },
+    ],
+    followUps: hits[0] ? [`How do I know ${g.people[hits[0].id].name}?`, 'Who are my strongest connections?'] : [],
+  };
+}
+
 function networkAnswer(g: Graph, step: (s: Step) => void): Answer {
   step({ tool: 'graph', label: 'Counting the people on your map', nodes: [] });
   const n = networkSize(g);
@@ -472,9 +526,12 @@ export async function followUpAnswer(g: Graph, text: string, refs: NodeRef[], se
   if (SHOW_MAP_RE.test(t) && refs.length) return showOnMap(g, refs);
   if (CALENDAR_RE.test(t)) return myEvents(g, sessionId, step, true);
   if (MY_EVENTS_RE.test(t)) return myEvents(g, sessionId, step, false);
+  if (MOST_CONNECTED_RE.test(t)) return mostConnected(g, step);
+  let m = COUNT_WHERE_RE.exec(t);
+  if (m) { const r = peopleMatching(g, (m[1] ?? m[2]).trim(), step); if (r) return r; }
   if (NETWORK_RE.test(t)) return networkAnswer(g, step);
   if (STRONGEST_RE.test(t) && !/\b(?:at|in|for)\s+\S/i.test(t.replace(/\bin my (?:network|graph|world)\b/i, ''))) return strongest(g, step);
-  let m = MUTUAL_RE.exec(t);
+  m = MUTUAL_RE.exec(t);
   if (m) {
     const p = personIn(g, m[1], refs);
     if (p && p.id !== g.meId) {

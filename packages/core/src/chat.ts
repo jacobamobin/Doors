@@ -9,7 +9,7 @@ import { loadGraph, personOf, projectsOf, HERE_NOW } from './db';
 import { eventDetails, hackathonsOfPerson, techUsers, topJudges } from './hackq';
 import { companyById, companyDoor, findCompany } from './companydb';
 import { nicheQuestion, nicheSearch, nicheLead, nicheJsRegex, nicheEventMatch } from './niche';
-import { routeOf, JOB_RE, INTRO_RE, CONNECT_RE, DOOR_RE, TEAM_RE, COMING_UP_RE, BUILT_MOST_RE, companyPhrase } from './route';
+import { routeOf, JOB_RE, INTRO_RE, CONNECT_RE, DOOR_RE, TEAM_RE, COMING_UP_RE, BUILT_MOST_RE, companyPhrase, DRAFT_ASK_RE } from './route';
 import { parseCityQuestion, torontoDate, torontoDateTime, torontoRange, upcomingOnly } from './cityq';
 import { findEventsByWords, listAttendees, listCityEvents, listPosts } from './citydb';
 import { pickChannel, type Channel, type Draft } from './draft';
@@ -116,7 +116,7 @@ function systemPrompt(g: Graph, chips: NodeRef[]): string {
     'Never use gendered pronouns (he, she, him, her) unless a source says so: use the person\'s first name or "they". Never state that anyone has agreed to, accepted or is passing on an introduction.',
     'Message requests: call draft_message with the user\'s topic (e.g. topic "a job at Aucctus"), then answer with a draft block with the same toId, aboutId and topic. The draft is researched and checked: never describe, judge or criticise it, never say it is generic or missing something, and never add a callout about it. Your text only says who it is to and what it asks, in one sentence.',
     'Every number you state must be a count from a tool result (connectionCount, mutualWithYou, eventsTogether, registeredCount, publicCount, people listed): never estimate, never count a list you were not given whole. When an event has a start and an end, give both (the when text), never only "started".',
-    'Never mention tools, ids, nodes or how the graph is stored (no "not a place in the graph", "door lookups", "the graph tools"); if you have nothing on something, say "I have no one tied to it yet" in plain words.',
+    'Never mention tools, ids, nodes or how the graph is stored (no "not a place in the graph", "door lookups", "the graph tools", "the swarm", "stored pages"); if you have nothing on something, say so in one plain line ("I don\'t know what X is working on now") and give the one useful thing you do have (their latest public project, a tie, a next step). Keep answers to two or three short sentences.',
     'Always give up to 3 followUps that fit what you showed, written as the user would ask them (use "I", "my", "me"; never the user\'s name).',
   ].filter(Boolean).join('\n\n');
 }
@@ -128,6 +128,24 @@ const leaded = (d: unknown, g?: Graph): unknown => {
   const a = d as { blocks?: Block[] } | null;
   return a && Array.isArray(a.blocks) && a.blocks.length ? { ...a, blocks: ensureLead(a.blocks, g) } : d;
 };
+const NAME_STOP = new Set(['what', 'who', 'whos', 'how', 'tell', 'draft', 'write', 'show', 'find', 'is', 'does', 'did', 'can', 'could', 'should', 'when', 'where', 'why', 'which', 'introduce', 'intro', 'message', 'hey', 'so', 'and', 'the', 'i', 'my', 'me', 'hackai', 'toronto', 'waterloo', 'google', 'shopify', 'rbc', 'cohere', 'publicus']);
+/** One person row by exact full name for a capitalised two- or three-word name the graph does not have; null when none or ambiguous. */
+async function namedOutsider(g: Graph, text: string): Promise<Person | null> {
+  const known = Object.values(g.people).map((p) => p.name.toLowerCase());
+  for (const m of text.matchAll(/\b[A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){1,3}\b/gu)) {
+    let words = m[0].split(/\s+/);
+    while (words.length && NAME_STOP.has(words[0].toLowerCase().replace(/['’]/g, ''))) words = words.slice(1);
+    words = words.map((w) => w.replace(/['’]s$/, ''));
+    if (words.length < 2 || words.length > 3 || words.some((w) => NAME_STOP.has(w.toLowerCase()))) continue;
+    const nm = words.join(' ');
+    if (known.some((k) => k === nm.toLowerCase() || k.startsWith(nm.toLowerCase() + ' '))) return null;
+    const rows = await sql()`select * from people where lower(name) = ${nm.toLowerCase()} and not hidden and confidence >= 0.6 order by (devpost is not null) desc, (github is not null) desc, confidence desc limit 5`;
+    if (!rows.length) continue;
+    return personOf(rows[0]);
+  }
+  return null;
+}
+
 export async function runChat(a: { sessionId: string; text: string; chips: NodeRef[]; signal?: AbortSignal; demo?: boolean; context?: ChatContext | null; view?: ViewRef | null; viewFirst?: boolean }, emitRaw: Emit): Promise<void> {
   // Redacted placeholder titles never reach the user, whatever code or model wrote the text.
   let leadGraph: Graph | undefined;
@@ -154,7 +172,10 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   // A person page can be open on someone who is not on your map yet: they join this answer's graph (a copy) so "they" still means them.
   const viewId = a.view?.kind === 'person' && !(a.view.id in g0.people) ? a.view.id : null;
   const outsider = viewId ? await sql()`select * from people where id = ${viewId} and not hidden`.then((r) => (r[0] ? personOf(r[0]) : null)).catch(() => null) : null;
-  const g: Graph = outsider ? { ...g0, people: { ...g0.people, [outsider.id]: outsider } } : g0;
+  // A full name that is not on your map ("What is Braydon Wang working on?"): the public person row, when exactly one name matches.
+  const named = !outsider && !a.chips.length ? await namedOutsider(g0, a.text).catch(() => null) : null;
+  const extra = outsider ?? named;
+  const g: Graph = extra ? { ...g0, people: { ...g0.people, [extra.id]: extra } } : g0;
   leadGraph = g;
   let text = a.text.trim();
   // Follow-ups: "them", "he", "this event", "there" resolve, in code, to the last answer's people or what is open on screen.
@@ -372,7 +393,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   }
   // "Who can get me into / hired at / to X": resolve X from the graph and answer with a door block, no model round trips.
   // "Who can get me hired at <company>?" / "get me a job at <company>" / a company chip: the companies layer, no model.
-  const jobPhrase = (companyPhrase(text) ?? JOB_RE.exec(text)?.[1] ?? DOOR_RE.exec(text)?.[1] ?? '').trim().replace(/^(?:someone|anyone|somebody|anybody|people|a person|folks)\s+(?:who works\s+)?(?:at|from|in|inside)\s+/i, '');
+  const jobPhrase = (DRAFT_ASK_RE.test(text) ? '' : companyPhrase(text) ?? JOB_RE.exec(text)?.[1] ?? DOOR_RE.exec(text)?.[1] ?? '').trim().replace(/^(?:someone|anyone|somebody|anybody|people|a person|folks)\s+(?:who works\s+)?(?:at|from|in|inside)\s+/i, '');
   const chipCompany = a.chips.length === 1 && a.chips[0].kind === 'company' ? a.chips[0] : null;
   const phraseWords = jobPhrase.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !['the', 'a', 'an'].includes(w));
   const inGraphPlace = phraseWords.length > 0 && Object.values(g.places).some((p) => phraseWords.every((w) => p.name.toLowerCase().includes(w)));
@@ -935,7 +956,9 @@ async function hackFast(text: string, g: Graph, step: (s: { tool: string; label:
     const r = who ? await hackathonsOfPerson(who, inG?.id) : null;
     if (!r || !r.events.length) return null;
     step({ tool: 'person_hackathons', label: `Looking up ${r.person}'s hackathons`, nodes: [] });
-    return withList(`${r.person} has ${r.events.length} hackathon${r.events.length === 1 ? '' : 's'} on record.`, listBlock(`${r.person}'s hackathons`, r.events.map((e) => ({ title: e.name, subtitle: [e.startsAt ? torontoDate(e.startsAt)?.slice(0, 7) : null, e.how].filter(Boolean).join(' · ') }))), [`How could I meet ${r.person}?`]);
+    const self = /^(?:i|me)$/i.test(m[1]);
+    const nH = `${r.events.length} hackathon${r.events.length === 1 ? '' : 's'}`;
+    return withList(self ? `You have ${nH} on record; the latest is ${r.events[0].name}.` : `${r.person} has ${nH} on record.`, listBlock(self ? 'Your hackathons' : `${r.person}'s hackathons`, r.events.map((e) => ({ title: e.name, subtitle: [e.startsAt ? torontoDate(e.startsAt)?.slice(0, 7) : null, e.how].filter(Boolean).join(' · ') }))), self ? ['Who have I built the most with?', "What hackathons are coming up?"] : [`How could I meet ${r.person}?`]);
   }
   m = /\bwho (?:has|have|had)\s+(?:used|built with|worked with|shipped with)\s+(.+?)\s+(?:at|in|for)\s+(?:toronto |gta |city )?hackathons?\s*[?.!]*$/i.exec(t);
   if (m) {

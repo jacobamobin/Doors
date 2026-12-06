@@ -52,7 +52,7 @@ export function asYou(text: string, me: string | null | undefined): string {
 }
 
 /** Sentences about the plumbing ("not a place in the graph", "door lookups don't apply", tool names) never reach the user. */
-const JARGON = /\b(?:not a (?:place|node|person|event) in (?:the|your) graph|door lookups?|graph tools?|tool results?|the (?:get_node|find_people|door|people_at|search_sources|ask_swarm) tool|node ids?|(?:an?|the) id\b|in the graph as a (?:place|node))\b/i;
+const JARGON = /\b(?:not a (?:place|node|person|event) in (?:the|your) graph|door lookups?|graph tools?|tool results?|the (?:get_node|find_people|door|people_at|search_sources|ask_swarm) tool|node ids?|(?:an?|the) id\b|in the graph as a (?:place|node)|the swarm|swarm (?:agents?|did|returned|found)|stored pages?|GPU agents?)\b/i;
 export function dropJargon(text: string): string {
   if (!JARGON.test(text)) return text;
   const kept = text.split(/(?<=[.!?])\s+/).filter((s) => !JARGON.test(s));

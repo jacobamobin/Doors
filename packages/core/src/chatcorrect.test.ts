@@ -167,6 +167,8 @@ describe('company doors', () => {
     expect(companyPhrase('who works at RBC?')).toBe('RBC');
     expect(routeOf('Introduce me to someone at Shopify')).toBe('door');
     expect(routeOf('do I know anyone at Cohere')).toBe('door');
+    expect(companyPhrase('Draft an intro asking David Vu to introduce me to someone at Shopify')).toBeNull();
+    expect(routeOf('Draft an intro asking David Vu to introduce me to someone at Shopify')).not.toBe('door');
   });
 });
 
