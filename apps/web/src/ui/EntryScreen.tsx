@@ -14,18 +14,24 @@ export function Candidates() {
   const cands = useRooms((s) => s.candidates);
   const name = useRooms((s) => s.name);
   const pick = useRooms((s) => s.pick);
+  const still = useRooms((s) => s.stillLooking);
+  const error = useRooms((s) => s.error);
+  const storePicked = useRooms((s) => s.picked);
+  const onboarding = useRooms((s) => s.onboarding);
   const [picked, setPicked] = useState<string | null>(null);
-  // a slow lookup: after a few seconds say so, and offer to start from the name alone (picked the moment the
-  // server lets it, since it only accepts "None of these" once its lookup has answered)
+  // a slow lookup: after a few seconds say so, and offer to start from the name alone (the server takes
+  // "None of these" at once, list or no list)
   const [slow, setSlow] = useState(false);
-  const [wantName, setWantName] = useState(false);
-  const show = phase === 'candidates';
+  const show = phase === 'candidates' && !onboarding;
+  // a pick the server refused sends the visitor back here: the cards are live again
+  useEffect(() => { if (show && !storePicked) setPicked(null); }, [show, storePicked]);
   // hold the last words through the cross-fade out, so nothing flashes empty
   const held = useRef({ name, cands });
   if (show) held.current = { name, cands };
   const nm = show ? name : held.current.name;
   const list = show ? cands : held.current.cands;
-  const none = !!list && list.every((c) => c.empty);
+  const none = !!list && list.every((c) => c.empty) && !still;
+  const people = list?.filter((c) => !c.empty).length ?? 0;
   // keyboard: the first profile (or the one button) takes focus as soon as the list arrives
   const box = useRef<HTMLDivElement>(null);
   const arrived = show && !!cands;
@@ -36,11 +42,6 @@ export function Candidates() {
     const t = setTimeout(() => setSlow(true), 8000);
     return () => clearTimeout(t);
   }, [show, cands]);
-  useEffect(() => {
-    if (!wantName || !cands || picked) return;
-    const e = cands.find((c) => c.empty);
-    if (e) { setPicked(e.id); void pick(e.id); }
-  }, [wantName, cands, picked, pick]);
   if (none && list) {
     const empty = list[0];
     return (
@@ -59,10 +60,11 @@ export function Candidates() {
     <div className={`who ${show ? '' : 'gone'}`}>
       <div ref={box}>
         <h2>Which one is you?</h2>
-        <p>{list ? `We found ${list.length - 1} public profile${list.length === 2 ? '' : 's'} for “${nm}”. Pick yours so we only show your world.` : nm ? `Looking for “${nm}” in public profiles…` : 'Looking in public profiles…'}</p>
+        {error && show && <p className="cand-err" role="alert">{error}</p>}
+        <p>{list && people ? `We found ${people} public profile${people === 1 ? '' : 's'} for “${nm}”${still ? ' so far' : ''}. Pick yours so we only show your world.` : nm ? `Looking for “${nm}” in public profiles…` : 'Looking in public profiles…'}</p>
         <div className="probe">
           {SITES.map((site, i) => {
-            const n = list ? list.filter((c) => !c.empty && c.sources.some((u) => hostOf(u).endsWith(site.host))).length : null;
+            const n = list && !still ? list.filter((c) => !c.empty && c.sources.some((u) => hostOf(u).endsWith(site.host))).length : null;
             return (
               <span key={site.host} className={`pb ${n == null ? 'live' : n ? 'hit' : 'miss'}`} style={{ animationDelay: `${i * 90}ms` }}>
                 <img src={`/portrait?u=${encodeURIComponent(`https://${site.host}/favicon.ico`)}&s=32`} alt="" />
@@ -73,7 +75,7 @@ export function Candidates() {
           })}
         </div>
         <div className="cands">
-          {!list &&
+          {(!list || (still && !people)) &&
             [0, 1, 2].map((i) => (
               <div key={i} className="cand glass skelcard" style={{ animationDelay: `${i * 70}ms` }}>
                 <div className="skel" style={{ width: 52, height: 52, borderRadius: '50%' }} />
@@ -93,17 +95,17 @@ export function Candidates() {
         </div>
         {/* "None of these" sits outside the list, so it is always on screen however many profiles there are */}
         <div className="cand-foot">
-          {!list && slow && <p className="cand-slow" role="status">Still looking on Devpost and GitHub. Some names take a minute or two.</p>}
-          {list ? (
+          {((!list && slow) || still) && <p className="cand-slow" role="status">{still ? 'Still looking on Devpost and GitHub. More profiles may appear here.' : 'Still looking on Devpost and GitHub. Some names take a minute or two.'}</p>}
+          {list?.some((c) => c.empty) ? (
             list.filter((c) => c.empty).map((c) => (
               <button key={c.id} className={`cand-none ${picked === c.id ? 'chosen' : ''}`} disabled={!!picked} onClick={() => { setPicked(c.id); pick(c.id); }}>
                 <b>None of these</b><span>Start from just my name. You can paste an event link after.</span>
               </button>
             ))
-          ) : (slow || wantName) && (
-            <button className="cand-none" disabled={wantName} onClick={() => setWantName(true)}>
-              <b>{wantName ? 'Starting from your name…' : 'Start with just my name'}</b>
-              <span>{wantName ? 'As soon as the lookup answers.' : 'Skip the profile lookup. You can paste an event link after.'}</span>
+          ) : slow && (
+            <button className={`cand-none ${picked === 'empty' ? 'chosen' : ''}`} disabled={!!picked} onClick={() => { setPicked('empty'); void pick('empty'); }}>
+              <b>{picked === 'empty' ? 'Starting from your name…' : 'Start with just my name'}</b>
+              <span>Skip the profile lookup. You can paste an event link after.</span>
             </button>
           )}
         </div>
