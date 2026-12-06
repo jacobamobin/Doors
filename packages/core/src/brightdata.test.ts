@@ -1,3 +1,4 @@
+import { classifyLink } from './profiles';
 import { describe, expect, it } from 'vitest';
 import { brightPlatformOf, brightMarkdown, BrightBudget, brightPosts, brightSummary } from './brightdata';
 import { siteOf, shortTitle, profilesOf } from './swarm';
@@ -35,6 +36,24 @@ describe('source tiles', () => {
     const p = profilesOf({ devpost: 'jane', github: null, status: 'done', dp: true, gh: false,
       profiles: [{ platform: 'linkedin', url: 'https://www.linkedin.com/in/jane/', status: 'blocked', note: 'Bright Data timed out' }] });
     expect(p.map((x) => `${x.platform}:${x.status}`)).toEqual(['devpost:recalled', 'github:not linked', 'linkedin:blocked', 'instagram:not linked', 'tiktok:not linked']);
+  });
+});
+
+describe('profiles: only what is tied to the person', () => {
+  it('drops same-name search hits, untied profiles and LinkedIn directory pages', () => {
+    const p = profilesOf({ devpost: 'maya-singh6011', github: null, status: 'done', dp: true, gh: false,
+      links: [{ platform: 'linkedin', url: 'https://www.linkedin.com/in/maya-real/', stored: false }],
+      profiles: [
+        { platform: 'linkedin', url: 'https://www.linkedin.com/in/dir/', status: 'not attached' },
+        { platform: 'linkedin', url: 'https://www.linkedin.com/in/mayasingh-mpp/', status: 'blocked', note: 'could not read' },
+        { platform: 'linkedin', url: 'https://www.linkedin.com/in/maya-real/', status: 'blocked', note: 'Bright Data timed out' },
+      ] });
+    expect(p.filter((x) => x.url).map((x) => `${x.platform}:${x.url}:${x.status}`)).toEqual(['devpost:https://devpost.com/maya-singh6011:recalled', 'linkedin:https://www.linkedin.com/in/maya-real/:blocked']);
+  });
+  it('LinkedIn name-search pages are not profiles', () => {
+    expect(classifyLink('https://www.linkedin.com/pub/dir/Maya/Singh')).toBeNull();
+    expect(classifyLink('https://www.linkedin.com/in/dir/')).toBeNull();
+    expect(classifyLink('https://ca.linkedin.com/in/maya-singh-3488761a8')?.url).toBe('https://www.linkedin.com/in/maya-singh-3488761a8/');
   });
 });
 

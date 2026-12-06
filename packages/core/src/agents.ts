@@ -73,6 +73,8 @@ export interface AgentCtx {
   runId: string | null; sessionId: string | null; slot: number | null; lane: Lane;
   /** The slot whose finding put this task on the frontier (null for seeds). */
   fromSlot?: number | null;
+  /** 'event': this task works on the event's people, not the viewer's own world (written to the job payload as ring). */
+  ring?: 'event';
   /** Tool agents: the run's spend guard, its URL claims (one fetch per URL per run) and its deadline. */
   spend?: SpendGuard; claims?: Map<string, Promise<Page | null>>; deadline?: number;
   /** The run's personal-sources budget (SOURCE_CAPS, a child of spend). */
@@ -90,7 +92,7 @@ class Recorder {
   constructor(private ctx: AgentCtx, role: AgentRole, target: string, unique = false) {
     this.data = { role, slot: ctx.slot, runId: ctx.runId, model: null, ranOn: null, promptTokens: 0, completionTokens: 0, url: null, title: null, domain: null, recalled: true, found: {}, facts: [] };
     const id = randomUUID();
-    this.row = { id, kind: `agent_${role}`, dedupe_key: `agent_${role}:${unique ? id : target}`, payload: { role, target, slot: ctx.slot, runId: ctx.runId, fromSlot: ctx.fromSlot ?? null }, status: 'running',
+    this.row = { id, kind: `agent_${role}`, dedupe_key: `agent_${role}:${unique ? id : target}`, payload: { role, target, slot: ctx.slot, runId: ctx.runId, fromSlot: ctx.fromSlot ?? null, ...(ctx.ring ? { ring: ctx.ring } : {}) }, status: 'running',
       locked_at: new Date().toISOString(), finished_at: null, result: null, error: null, session_id: ctx.sessionId };
     putRun(this.row);
   }
@@ -254,7 +256,7 @@ export const personTasks = (personId: string, hop: number, ties = 0): Task[] =>
 
 /** Runs one task. Throws GpuDown when the endpoint is gone (the run then ends quietly). */
 export async function runTask(t: Task, ctx: AgentCtx): Promise<TaskOutcome> {
-  ctx = { ...ctx, fromSlot: t.fromSlot ?? null };
+  ctx = { ...ctx, fromSlot: t.fromSlot ?? null, ...(t.ring ? { ring: t.ring } : {}) };
   const rec = new Recorder(ctx, t.role, t.target);
   const out: TaskOutcome = { followUps: [], found: {}, tokens: 0 };
   try {

@@ -12,6 +12,9 @@ export interface ProfileFacts {
   hackathons?: number | null;
 }
 
+/** LinkedIn path segments after /in/ or /pub/ that are site pages, not a person's slug. */
+const LINKEDIN_NOT_PROFILES = new Set(['dir', 'directory', 'search', 'login', 'signup', 'feed', 'jobs', 'company', 'school', 'learning', 'pulse', 'posts', 'help']);
+
 /** What a link points at, with the handle or slug when it is a profile on a known platform. */
 export function classifyLink(raw: string): ProfileLink | null {
   let u: URL;
@@ -21,7 +24,9 @@ export function classifyLink(raw: string): ProfileLink | null {
   const parts = u.pathname.split('/').filter(Boolean);
   const url = u.href;
   if (host === 'linkedin.com') {
-    if ((parts[0] === 'in' || parts[0] === 'pub') && parts[1]) return { platform: 'linkedin', handle: decodeURIComponent(parts[1]).toLowerCase(), url: `https://www.linkedin.com/in/${decodeURIComponent(parts[1]).toLowerCase()}/` };
+    // A profile is /in/<slug> or /pub/<slug>/...; /pub/dir/<first>/<last> and /in/dir are LinkedIn's name-search pages, not anyone's profile.
+    const slug = parts[1] ? decodeURIComponent(parts[1]).toLowerCase() : '';
+    if ((parts[0] === 'in' || parts[0] === 'pub') && slug && !LINKEDIN_NOT_PROFILES.has(slug) && /^[\p{L}\p{N}_-]{2,100}$/u.test(slug)) return { platform: 'linkedin', handle: slug, url: `https://www.linkedin.com/in/${slug}/` };
     return null;
   }
   if (host === 'github.com') return parts[0] ? { platform: 'github', handle: normHandle(parts[0]), url: `https://github.com/${parts[0]}` } : null;
