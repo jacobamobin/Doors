@@ -15,8 +15,8 @@
  * reveal so it can be read.
  *
  * Ready early: the build is held (store.holdReady) through the sequence and the sources hold, then revealed.
- * Not ready by then: the sources view stays until the build is ready. On a phone there is no sources hold: the
- * sequence itself stays until ready.
+ * Not ready by then: the map opens anyway at the end of the hold (on a phone, at the end of the sequence) and
+ * the companion's building panel shows the run until the world is ready. "Open my map" does the same at once.
  * Your photo is carried across each step (the cloud's centre to the sources view's centre to your spot on the map).
  * Reveal: the map is uncovered (its entrance plays) with an orange ripple from you as the doors appear.
  * Esc or Skip jumps to the reveal at every step.
@@ -136,8 +136,8 @@ export function Launch() {
   const skip = () => { skipped.current = true; useRooms.getState().skip(); };
   const fadeOut = () => { setSeq((v) => (v === 'on' ? 'out' : v)); setTimeout(() => setSeq((v) => (v === 'out' ? null : v)), FADE_MS + 60); };
   const fadeBeat = () => { setBeat((b) => (b && !b.out ? { ...b, out: true } : b)); setTimeout(() => setBeat((b) => (b?.out ? null : b)), FADE_MS + 60); };
-  // "Open my map": ends the hold at once (and, if the build is not ready yet, opens what is there)
-  const openMap = () => { skipped.current = true; useRooms.getState().holdReady(false); if (useRooms.getState().phase === 'building') useRooms.getState().skip(); };
+  // "Open my map": ends the hold at once; a world still building opens as it is, with the building panel
+  const openMap = () => { skipped.current = true; reveal(); };
 
   // a fresh pick starts it (a reopened session goes straight to the app)
   useEffect(() => {
@@ -190,8 +190,8 @@ export function Launch() {
       const read = litSince != null && n - litSince >= LAUNCH_LIT_MS;
       const seqDone = el >= LAUNCH_MIN_MS && (read || el >= LAUNCH_MAX_MS);
       if (stage === 'seq' && seqDone) {
-        // on a phone the sequence itself is the compact view: it stays, with its progress line, until ready
-        if (phone()) { if (s.launchHold) s.holdReady(false); if (s.phase === 'ready') reveal(); return; }
+        // on a phone the sequence itself is the compact view: no sources hold, the map opens from it
+        if (phone()) { reveal(); return; }
         setStage('beat');
         setBeat({ t0: n, out: false });
         // once the sources view is drawn, your photo flies from the cloud's centre to its centre
@@ -199,10 +199,8 @@ export function Launch() {
         setTimeout(fadeOut, 120);
         return;
       }
-      if (stage === 'beat' && beat && n - beat.t0 >= SOURCES_HOLD_MS) {
-        if (s.launchHold) s.holdReady(false);
-        if (s.phase === 'ready') reveal();
-      }
+      // the hold is over: the map opens, ready or not (a world still building shows the building panel)
+      if (stage === 'beat' && beat && n - beat.t0 >= SOURCES_HOLD_MS) reveal();
     }, 200);
     return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -468,7 +466,6 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
               <li key={i} className={i === phase ? 'on' : i < phase ? 'done' : ''} aria-current={i === phase ? 'step' : undefined}><i />{c}</li>
             ))}
           </ol>
-          {el >= LAUNCH_MAX_MS && <p className="ln-hold">Your doors open as soon as the first results are in.</p>}
         </div>
         <ProfileRow rows={swarm?.agents ?? []} profiles={swarm?.profiles} shown={profilesShown} />
         <div className="ln-stage">
@@ -514,7 +511,6 @@ function SourcesBeat({ t0, out, onOpen, onSkip }: { t0: number; out: boolean; on
   const still = useMemo(reduced, []);
   const [now, setNow] = useState(() => vnow());
   useEffect(() => { const id = setInterval(() => setNow(vnow()), 160); return () => clearInterval(id); }, []);
-  const ready = useRooms((s) => s.phase === 'ready');
   const pages = agents.filter((a) => (a.url || a.title) && (a.status === 'done' || a.status === 'cached'));
   const sites = new Set(pages.map(siteLabel)).size;
   const p = Math.min(1, (now - t0) / SOURCES_HOLD_MS);
@@ -532,8 +528,7 @@ function SourcesBeat({ t0, out, onOpen, onSkip }: { t0: number; out: boolean; on
         <div className="lnb-rings"><SourceRings agents={agents} tracks={tracks} now={still ? Infinity : now} profiles={swarm?.profiles} /></div>
         <div className="lnb-go">
           <button type="button" className="lnb-open" onClick={onOpen}>Open my map<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden><path d="M3 7h8m-3-3 3 3-3 3" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg></button>
-          {p < 1 ? <span className="lnb-bar" aria-hidden><i style={{ transform: `scaleX(${p})` }} /></span>
-            : !ready && <span className="lnb-wait">Your doors open as soon as the first results are in.</span>}
+          {p < 1 && <span className="lnb-bar" aria-hidden><i style={{ transform: `scaleX(${p})` }} /></span>}
         </div>
       </div>
     </div>
