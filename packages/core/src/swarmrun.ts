@@ -125,6 +125,7 @@ export async function runSwarm(o: { runId: string; sessionId: string | null; per
   // A live run never runs dry while time is left: the session build keeps adding the person's links and ties (re-read every few seconds),
   // and past the last ring it goes on to the event's people (HackAI Toronto attendees and hosts) and their rings.
   let lastRefresh = 0, eventRing = false;
+  const eventSet = new Set<string>();
   const more = () => ring.length > 0 || (nextRing.length > 0 && hop < MAX_HOP) || (live && Date.now() < deadline - 3000);
   // Lanes start on the person's own tasks at once; their neighbourhood (pages, teammates, events) is loaded behind them.
   const t0 = Date.now(), trace = (m: string) => { if (process.env.SWARM_TRACE) console.log(`[swarm +${Date.now() - t0}ms] ${m}`); };
@@ -143,6 +144,7 @@ export async function runSwarm(o: { runId: string; sessionId: string | null; per
             eventRing = true;
             const evPeople = await eventPeople(seen);
             trace(`rings done: ${evPeople.length} event people next`);
+            for (const p of evPeople) eventSet.add(p);
             if (evPeople.length) { nextRing = evPeople; hop = 0; continue; }
           }
           // The person's own neighbourhood again (new links and ties from the session build), at most every 5 s.
@@ -158,10 +160,16 @@ export async function runSwarm(o: { runId: string; sessionId: string | null; per
         ring = nextRing; nextRing = []; hop++;
       }
       const chunk = ring.splice(0, RING_CHUNK);
-      const next = await around(chunk, hop, seen);
-      for (const p of next.people) { seen.add(p); nextRing.push(p); }
-      await pushAll(f, next.tasks, o.lane !== 'batch');
-      trace(`ring ${hop} chunk of ${chunk.length}: ${next.tasks.length} tasks, ${next.people.length} people, ${f.size} queued`);
+      // The event's people (and the people around them) are read apart from the viewer's own, and their tasks are marked ring 'event'.
+      for (const part of [chunk.filter((p) => !eventSet.has(p)), chunk.filter((p) => eventSet.has(p))]) {
+        if (!part.length) continue;
+        const ev = eventSet.has(part[0]);
+        const next = await around(part, hop, seen);
+        for (const p of next.people) { seen.add(p); nextRing.push(p); if (ev) eventSet.add(p); }
+        if (ev) for (const t of next.tasks) t.ring = 'event';
+        await pushAll(f, next.tasks, o.lane !== 'batch');
+      }
+      trace(`ring ${hop} chunk of ${chunk.length}: ${f.size} queued`);
     }
   })().catch(() => undefined).finally(() => { widening = null; });
   // Started now, not when the frontier runs dry: a person whose world earlier runs already covered starts on the next ring out.
@@ -196,6 +204,7 @@ export async function runSwarm(o: { runId: string; sessionId: string | null; per
           stats.ties += Number(r.found.ties ?? 0); stats.roles += Number(r.found.roles ?? 0);
           stats.toolCalls = (stats.toolCalls ?? 0) + Number(r.found.toolCalls ?? 0); stats.pages = (stats.pages ?? 0) + Number(r.found.pages ?? 0);
           const ups = r.followUps.filter((u) => u.hop <= MAX_HOP);
+          if (t.ring) for (const u of ups) u.ring = t.ring;
           if (ups.length) await pushAll(f, ups, o.lane !== 'batch');
         } catch (e) {
           stats.failed++;

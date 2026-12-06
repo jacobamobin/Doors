@@ -5,6 +5,8 @@ export interface Task {
   role: AgentRole;
   /** page url, `person:<id>` or `event:<id>` */
   target: string;
+  /** 'event': work on the event's people (HackAI attendees and hosts) after the viewer's own rings ran out, not the viewer's own world. */
+  ring?: 'event';
   hop: number;
   /** Ties to the user (more first within a hop). */
   ties?: number;

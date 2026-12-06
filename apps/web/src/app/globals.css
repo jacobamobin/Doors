@@ -2548,3 +2548,13 @@ html.presenter-hold .pr-hint.held i { animation-play-state: running !important; 
 @media (max-width: 1000px) { .ln-cloud { height: clamp(220px, 40vh, 470px); } }
 @media (max-width: 700px) { .ln-cloud { height: 36svh; } }
 .who p.cand-err { margin: 10px auto 0; color: #a0463a; }
+/* phones: while the world builds, the sheet's building panel over the map is the view (the full-screen agent
+   stage would cover both); the stage stays one tap away in the dock once ready */
+@media (max-width: 700px) { body:has(.companion.building) .sw-stage, body:has(.companion.building) .side.right { display: none; } }
+/* narrow panels: a profile's status sits under its name, so neither is cut */
+@media (max-width: 700px) {
+  .bp-tile:has(.bp-st) { grid-template-columns: 24px minmax(0, 1fr); row-gap: 0; }
+  .bp-tile:has(.bp-st) .bp-ic { grid-row: span 2; }
+  .bp-tile .bp-st { grid-column: 2; line-height: 1.25; }
+}
+.lp-unconfirmed, .lp-notlinked { opacity: 0.6; }

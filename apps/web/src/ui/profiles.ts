@@ -3,7 +3,7 @@
  * plain-language lines for an agent row. Pure, so it can be tested.
  */
 
-export type ProfileState = 'read' | 'recalled' | 'reading' | 'blocked' | 'failed' | 'unread' | 'notlinked' | 'none';
+export type ProfileState = 'read' | 'recalled' | 'reading' | 'blocked' | 'failed' | 'unread' | 'unconfirmed' | 'notlinked' | 'none';
 export interface ProfileRow { kind: string; label: string; status: string; url?: string | null; title?: string | null; depth?: number }
 export interface Profile { site: 'Devpost' | 'GitHub' | 'LinkedIn' | 'Instagram' | 'TikTok' | 'X'; host: string; state: ProfileState; url: string | null }
 
@@ -23,7 +23,8 @@ const handleOf = (v: string | null | undefined) => (v ? v.replace(/^https?:\/\/(
 
 /**
  * A profile row is one whose kind says profile (or which reads the site's root page for a handle) on that site,
- * at depth 0 or 1. When a handle is known (from the candidate you picked) the row must be for that handle.
+ * at depth 0 or 1, for the handle known from the candidate you picked. Without a known handle no row counts
+ * (a same-name search hit is someone else's page until core attaches it), so that profile is 'none'.
  * Only a row's own status says read, recalled, reading or failed; no row is 'none'.
  */
 export function ownProfiles(rows: ProfileRow[], handles: Partial<Record<Profile['site'], string | null>>): Profile[] {
@@ -36,8 +37,7 @@ export function ownProfiles(rows: ProfileRow[], handles: Partial<Record<Profile[
       const path = r.url ? r.url.replace(/^https?:\/\/(www\.)?[^/]+\/?/i, '').replace(/^@/, '') : '';
       const profileish = /profile/i.test(r.kind) || /^(in\/)?[^/?#]+\/?$/.test(path);
       if (!profileish) return false;
-      if (want && r.url) return handleOf(r.url.replace(/\/in\//i, '/')) === want;
-      return true;
+      return !!want && !!r.url && handleOf(r.url.replace(/\/in\//i, '/')) === want;
     });
     // the most telling row wins: read beats recalled beats reading beats failed
     const rank = (s: string) => (s === 'done' ? 0 : s === 'cached' ? 1 : s === 'running' || s === 'extracting' ? 2 : s === 'failed' ? 3 : 4);
@@ -49,15 +49,17 @@ export function ownProfiles(rows: ProfileRow[], handles: Partial<Record<Profile[
   });
 }
 
-export const PROFILE_WORDS: Record<ProfileState, string> = { read: 'Read', recalled: 'In memory', reading: 'Reading', blocked: 'Behind sign-in', failed: 'Could not read', unread: 'Not read yet', notlinked: 'Not linked', none: 'Not found yet' };
+export const PROFILE_WORDS: Record<ProfileState, string> = { read: 'Read', recalled: 'In memory', reading: 'Reading', blocked: 'Behind sign-in', failed: 'Could not read', unread: 'Not read yet', unconfirmed: 'Not confirmed', notlinked: 'Not linked', none: 'Not found yet' };
 
 /** core's profile statuses (Swarm.profiles) in this row's words */
-const SERVER_STATE: Record<string, ProfileState> = { read: 'read', recalled: 'recalled', reading: 'reading', blocked: 'blocked', unread: 'unread', 'not linked': 'notlinked', 'not attached': 'notlinked' };
-const RANK: ProfileState[] = ['read', 'recalled', 'reading', 'blocked', 'failed', 'unread', 'notlinked', 'none'];
+const SERVER_STATE: Record<string, ProfileState> = { read: 'read', recalled: 'recalled', reading: 'reading', blocked: 'blocked', unread: 'unread', 'not linked': 'notlinked', 'not attached': 'unconfirmed' };
+const RANK: ProfileState[] = ['read', 'recalled', 'reading', 'blocked', 'failed', 'unread', 'unconfirmed', 'notlinked', 'none'];
 
 /**
- * The same five profiles from core's own statuses (the source of truth once /swarm sends `profiles`). A
- * network core lists twice keeps its most telling status; one it does not list is 'none'.
+ * The same five profiles from core's own statuses (the source of truth once /swarm sends `profiles`). The
+ * tile's status comes from the best attached row only: a "not attached" row is a same-name profile core found
+ * and will not use, so it never lends a tile Read or Reading; a network with only such rows is 'unconfirmed'
+ * ("Not confirmed"). One core does not list is 'none'.
  */
 export function profilesFromServer(list: { platform: string; url: string | null; status: string }[], sites = SITES): Profile[] {
   return sites.map(({ site, host }) => {
