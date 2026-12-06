@@ -120,6 +120,8 @@ export class Arcs {
   }
   /** the person (or room) hovered: its ties brighten and the rest step back */
   hot: string | null = null;
+  /** what the UI covers at each edge (px): ties stop short of it */
+  free = { l: 0, t: 0, r: 0, b: 0 };
   /**
    * Calm: nothing is selected, so no tie moves (the lineage stands still and only the hovered face's
    * ties carry light). With an answer or a person open the active ties carry one gentle flow.
@@ -318,8 +320,9 @@ export class Arcs {
       let line = ta || tb ? clip(clip(pts, ta).reverse(), tb).reverse() : pts;
       // a tie to someone off screen is a short stub toward them that fades out, well inside the edge:
       // never a line running off the viewport (both ends off screen: not drawn unless hovered)
-      const VW = this.svg.clientWidth || 1, VH = this.svg.clientHeight || 1, M = 28;
-      const vis = (p: { x: number; y: number }) => p.x > M && p.x < VW - M && p.y > M && p.y < VH - M;
+      const VW = this.svg.clientWidth || 1, VH = this.svg.clientHeight || 1, M = 28, F = this.free;
+      // on screen means in the free area (an end under a side panel counts as off screen)
+      const vis = (p: { x: number; y: number }) => p.x > F.l + M && p.x < VW - F.r - M && p.y > F.t + M && p.y < VH - F.b - M;
       let stub = false;
       if (line.length >= 2) {
         const v0 = vis(line[0]), v1 = vis(line[line.length - 1]);
