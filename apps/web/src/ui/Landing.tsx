@@ -1,7 +1,7 @@
 'use client';
 /**
  * The landing page at /: one name box in the middle of a soft live city, then a short story below the fold
- * (agents read the public web, every door has a route, it writes the ask) with the database's real counts.
+ * (who you know from the public web, the route through a friend, the intro it writes) with the database's real counts.
  * Keyboard first: the box is focused on load, typing anywhere lands in it, arrow/page keys scroll the story,
  * and coming back up to the top puts the cursor back in the box.
  */
@@ -279,9 +279,9 @@ export function Landing() {
   if (gone) return null;
 
   const BEATS = [
-    { t: 'Agents read the web', c: 'Every page that mentions you.' },
-    { t: 'Find the route', c: 'You, a friend, the door.' },
-    { t: 'It writes the ask', c: 'Citing what you built.' },
+    { t: 'Find who you know', c: 'Teammates, events and projects, from public pages.' },
+    { t: 'Find the route', c: 'You, a friend, the person you want to meet.' },
+    { t: 'Ask for the intro', c: 'A short message, citing what you built together.' },
   ];
   return (
     <div className={`ld ${show ? '' : 'gone'} ${resuming ? 'resuming' : ''} ${busy ? 'entering' : ''}`} ref={scroller}>
@@ -294,8 +294,8 @@ export function Landing() {
         <HeroField />
         <div className="ld-wash" aria-hidden />
         <form className="ld-form" onSubmit={(e) => { e.preventDefault(); void go(); }}>
-          <h1>The internet knows more about you than you do. <em>Use it.</em></h1>
-          <p className="ld-promise">Who you know, and who they know, behind any door.</p>
+          <h1>Reach anyone through people you <em>already know.</em></h1>
+          <p className="ld-promise">Doors finds who you know, who they know, and writes the intro.</p>
           <div className="ld-box">
             <input ref={input} className="ld-input" placeholder={ph} value={name} onChange={(e) => { setName(e.target.value); setHint(false); }}
               onFocus={() => document.documentElement.classList.add('ld-focus')} onBlur={() => document.documentElement.classList.remove('ld-focus')}
