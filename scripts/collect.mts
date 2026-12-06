@@ -4,7 +4,7 @@
 // Stops at COLLECT_MAX_DB_GB (6) of database or a spend cap: COLLECT_EXA_USD 10, COLLECT_FIRECRAWL_CREDITS 20000 (key-wide balance), paced to last
 // until COLLECT_UNTIL (next 09:00 Toronto) at most COLLECT_MAX_PER_MIN (30) credits a minute. Run from rooms/: tsx --env-file=.env scripts/collect.mts
 import { randomUUID } from 'node:crypto';
-import { BATCH_WIDTH, CreditPacer, SpendGuard, agentTotals, gpu, gpuConfigured, gpuStats, runBatch, seedA, seedB, seedC, sql } from '../packages/core/src/index';
+import { brightStats, BRIGHT_MAX, BATCH_WIDTH, CreditPacer, SpendGuard, agentTotals, gpu, gpuConfigured, gpuStats, runBatch, seedA, seedB, seedC, sql } from '../packages/core/src/index';
 
 const realFetch = globalThis.fetch;
 let openrouter = 0;
@@ -63,7 +63,7 @@ async function check(): Promise<string | null> {
 async function status() {
   try {
     const t = await agentTotals();
-    log(`status: ${t.agentRuns} agent runs (${Object.entries(t.byRole).map(([k, v]) => `${k} ${v}`).join(', ')}), ${t.pagesRead} pages, ${t.tiesAdded} verified ties, ${t.rolesAdded} roles, ${t.eventRolesAdded} event roles, ${t.sponsorsAdded} sponsors, verifier rejected ${t.verifierRejected}/${t.verifierChecked}, ${t.tokensOnTelus} tokens on TELUS | this process: ${gpuStats.calls} calls, ${gpuStats.busy} busy, searches ${night.searches} paid / ${night.cachedSearches} from cache / ${night.heldSearches} held, scrapes ${night.scrapes}, Firecrawl ${pacer.used} credits used key-wide (${(keyUsed / Math.max(1, (Date.now() - t0) / 60_000)).toFixed(1)}/min, pace now ${pacer.rate().toFixed(1)}/min to last until ${new Date(UNTIL).toISOString().slice(11, 16)}Z), Exa $${night.exaUsd.toFixed(2)} | slots ${gpu.inflight}/${Math.min(BATCH_WIDTH, gpu.width)} | DB ${gb(await dbBytes())} (started ${gb(startBytes)}) | OpenRouter ${openrouter}`);
+    log(`status: ${t.agentRuns} agent runs (${Object.entries(t.byRole).map(([k, v]) => `${k} ${v}`).join(', ')}), ${t.pagesRead} pages, ${t.tiesAdded} verified ties, ${t.rolesAdded} roles, ${t.eventRolesAdded} event roles, ${t.sponsorsAdded} sponsors, verifier rejected ${t.verifierRejected}/${t.verifierChecked}, ${t.tokensOnTelus} tokens on TELUS | this process: ${gpuStats.calls} calls, ${gpuStats.busy} busy, searches ${night.searches} paid / ${night.cachedSearches} from cache / ${night.heldSearches} held, scrapes ${night.scrapes}, Firecrawl ${pacer.used} credits used key-wide (${(keyUsed / Math.max(1, (Date.now() - t0) / 60_000)).toFixed(1)}/min, pace now ${pacer.rate().toFixed(1)}/min to last until ${new Date(UNTIL).toISOString().slice(11, 16)}Z), Exa $${night.exaUsd.toFixed(2)} | slots ${gpu.inflight}/${Math.min(BATCH_WIDTH, gpu.width)} | Bright Data ${brightStats.requests}/${BRIGHT_MAX} requests (${brightStats.ok} ok, ${brightStats.blocked + brightStats.failed + brightStats.timeouts} blocked) | DB ${gb(await dbBytes())} (started ${gb(startBytes)}) | OpenRouter ${openrouter}`);
   } catch (e) { log('status failed', String(e).slice(0, 120)); }
 }
 
