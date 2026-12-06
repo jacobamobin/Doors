@@ -1,12 +1,13 @@
 import { describe, expect, test } from 'vitest';
 import type { Edge, EdgeKind, Graph, NodeRef, Person } from './types';
-import { contextOf, nameInto, resolveFollowUp, strongestTies, tiesBetween } from './chatfollow';
+import { contextOf, followUpAnswer, nameInto, resolveFollowUp, strongestTies, tiesBetween } from './chatfollow';
 import { mutualPeople, networkSize, sharedHistory } from './graph';
 import { asYou, degender, dropJargon, supported, verifyAnswer } from './polish';
 import { datedStatus, employmentOf, isLocationLike, rolePhrase } from './employment';
 import { companyPhrase, routeOf } from './route';
 import { onePerPerson } from './chatstreetpass';
 import { torontoRange } from './cityq';
+import { eventFromTeamUp } from './teamup';
 import type { PassOut } from './streetpass';
 import type { Answer } from './blocks';
 
@@ -118,6 +119,31 @@ describe('counts from one graph', () => {
     expect(top[0].personId).toBe('sam');
     expect(top.some((x) => x.personId === 'me')).toBe(false);
     expect(top.some((x) => x.personId === 'zoe')).toBe(false);
+  });
+});
+
+describe('code answers', () => {
+  test('how two other people are connected, in the third person', async () => {
+    const a = (await followUpAnswer(fixture(), 'how is Sam Lee connected to Ria Shah?', [], 's', () => {}))!;
+    expect((a.blocks[0] as { text: string }).text).toBe('Sam Lee and Ria Shah built "Other" together.');
+  });
+  test('who knows the most people on the map leaves you out', async () => {
+    const a = (await followUpAnswer(fixture(), 'Who knows the most people in my network?', [], 's', () => {}))!;
+    expect((a.blocks[0] as { text: string }).text).toMatch(/^(Sam Lee|Ria Shah) is tied to the most people on your map: 1 person/);
+  });
+  test('people on the map by school', async () => {
+    const g = fixture();
+    g.people.zoe.school = 'University of Waterloo';
+    const a = (await followUpAnswer(g, 'How many people in my network go to Waterloo?', [], 's', () => {}))!;
+    expect((a.blocks[0] as { text: string }).text).toBe('1 person on your map names Waterloo on their public profiles.');
+  });
+});
+
+describe('team-up event', () => {
+  test('an ended edition on the map is not the one to team up for', () => {
+    const g = fixture();
+    g.events.E = { ...g.events.E, startsAt: '2025-06-21T16:00:00Z', endsAt: '2025-06-22T16:30:00Z' };
+    expect(eventFromTeamUp(g, 'Who should I team up with at HackAI?')).toBeNull();
   });
 });
 

@@ -272,6 +272,7 @@ export function strongestTies(input: Graph, limit = 6): { personId: string; scor
 // ---------------------------------------------------------------- the answers
 
 const SHOW_MAP_RE = /\b(?:show|put|pin|highlight|light up|point out|find|see|display|plot)\b[^?]*\b(?:on|in)\s+(?:the|my)\s+map\b|\bmap (?:them|those|these|him|her)\b|^\s*where are (?:they|those people|these people)\b/i;
+const PAIR_RE = /^\s*(?:so\s+)?how (?:is|are|was|were)\s+(.+?)\s+(?:connected|linked|related|tied)\s+(?:to|with)\s+(.+?)\s*[?.!]*$|^\s*(?:so\s+)?how (?:does|did)\s+(.+?)\s+know\s+(.+?)\s*[?.!]*$|^\s*(?:so\s+)?how (?:do|did)\s+(.+?)\s+(?:and|&)\s+(.+?)\s+(?:know each other|connect|meet)\s*[?.!]*$/i;
 const MOST_CONNECTED_RE = /\bwho (?:knows|is connected to|is tied to|has) the most (?:people|connections|ties)\b|\bmost[- ]connected (?:people|person)\b|\bwho(?:'s| is) the most connected\b/i;
 const COUNT_WHERE_RE = /^\s*how many (?:people|of my connections|of my contacts|people i know|folks)\s+(?:(?:in|on) my (?:network|graph|world|map)\s+)?(?:go to|went to|study at|studied at|are at|attend|attended|are from|work at|work for|worked at|are in)\s+(.+?)\s*[?.!]*$|^\s*who (?:in my network|on my map|do i know who) (?:goes to|went to|studies at|studied at|works at|is at|attends)\s+(.+?)\s*[?.!]*$/i;
 const STRONGEST_RE = /\b(?:strongest|closest|best|tightest|most important|top)\s+(?:connections?|ties|relationships|contacts|people|friends)\b|\bwho (?:am i|i am) closest (?:to|with)\b|\bwho do i know (?:best|the best|most)\b/i;
@@ -424,6 +425,19 @@ function strongest(g: Graph, step: (s: Step) => void): Answer {
   };
 }
 
+/** "How is David connected to Aathithya?": every tie between two other people, each with its source; null when there is none. */
+function pairAnswer(g: Graph, a: Person, b: Person, step: (s: Step) => void): Answer | null {
+  step({ tool: 'shared_history', label: `Reading the ties between ${first(a.name)} and ${first(b.name)}`, nodes: [{ kind: 'person', id: a.id }, { kind: 'person', id: b.id }] });
+  const third = (s: string) => s.replace(/^You follow each other/, 'They follow each other').replace(/^You both/, 'Both').replace(/people you both know/, 'people they both know').replace(/person you both know/, 'person they both know');
+  const ties = tiesBetween(g, a.id, b.id).map((t) => ({ ...t, text: third(t.text) }));
+  if (!ties.length) return null;
+  const lead = `${a.name} and ${b.name} ${third(tieSummary(ties))}.`;
+  const items = ties.filter((t) => t.kind !== 'mutual').slice(0, 8).map((t) => ({ title: t.text, subtitle: null, url: http(t.sourceUrl) }));
+  const blocks: Block[] = [{ type: 'text', text: lead }];
+  if (items.length) blocks.push({ type: 'list', title: `Ties between ${first(a.name)} and ${first(b.name)}`, items });
+  return { blocks, followUps: [`How do I know ${a.name}?`, `How do I know ${b.name}?`] };
+}
+
 /** "Who knows the most people in my network?": people on your map ranked by their own direct ties (teammates, public-data ties,
  *  confirmed links) to other people on your map. You are left out; shared events alone do not count. */
 function mostConnected(input: Graph, step: (s: Step) => void): Answer {
@@ -469,7 +483,7 @@ function peopleMatching(g: Graph, phraseIn: string, step: (s: Step) => void): An
   const k = hits.filter((h) => known.has(h.id)).length;
   return {
     blocks: [
-      { type: 'text', text: `${plural(hits.length, 'person', 'people')} on your map name ${phrase} on their public profiles${k ? `; you know ${k} of them` : ''}.` },
+      { type: 'text', text: `${plural(hits.length, 'person', 'people')} on your map ${hits.length === 1 ? 'names' : 'name'} ${phrase} on their public profiles${k ? `; you know ${k} of them` : ''}.` },
       { type: 'people', title: `On your map: ${phrase}`, people: hits.slice(0, 12).map((h) => ({ personId: h.id, reason: h.why + (known.has(h.id) ? '; you know them' : ''), sourceUrl: null })) },
     ],
     followUps: hits[0] ? [`How do I know ${g.people[hits[0].id].name}?`, 'Who are my strongest connections?'] : [],
@@ -531,6 +545,12 @@ export async function followUpAnswer(g: Graph, text: string, refs: NodeRef[], se
   if (CALENDAR_RE.test(t)) return myEvents(g, sessionId, step, true);
   if (MY_EVENTS_RE.test(t)) return myEvents(g, sessionId, step, false);
   if (MOST_CONNECTED_RE.test(t)) return mostConnected(g, step);
+  const pm = PAIR_RE.exec(t);
+  if (pm) {
+    const [x, y] = pm[1] ? [pm[1], pm[2]] : pm[3] ? [pm[3], pm[4]] : [pm[5], pm[6]];
+    const a = personIn(g, x, refs), b = personIn(g, y, refs);
+    if (a && b && a.id !== b.id && a.id !== g.meId && b.id !== g.meId) { const r = pairAnswer(g, a, b, step); if (r) return r; }
+  }
   let m = COUNT_WHERE_RE.exec(t);
   if (m) { const r = peopleMatching(g, (m[1] ?? m[2]).trim(), step); if (r) return r; }
   if (NETWORK_RE.test(t)) return networkAnswer(g, step);

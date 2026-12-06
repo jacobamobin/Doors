@@ -15,7 +15,9 @@ export function eventFromTeamUp(g: Graph, text: string): Event | null {
   // on now or coming up first (a team-up is for the next one), then the shortest name
   const now = Date.now();
   const live = (e: Event) => (Date.parse(e.endsAt ?? e.startsAt ?? '') >= now ? 0 : 1);
-  return hits.sort((x, y) => live(x) - live(y) || x.name.length - y.name.length)[0] ?? null;
+  const best = hits.sort((x, y) => live(x) - live(y) || x.name.length - y.name.length)[0] ?? null;
+  // only an ended one in your graph: the model path looks up the current edition (which may not be on your map yet)
+  return best && live(best) === 0 ? best : null;
 }
 
 const first = (n: string) => n.split(' ')[0];
