@@ -3,7 +3,8 @@
 // from storage, which is why a known name builds in seconds); nothing here is simulated.
 import { sql } from './sql';
 import { sessionReadiness } from './sessions';
-import { gpuLabel } from './gpu';
+import { gpuLabel, gpuConfigured } from './gpu';
+import { SWARM_SECONDS, SWARM_WIDTH } from './swarmrun';
 
 export type SwarmStatus = 'queued' | 'running' | 'done' | 'failed' | 'cached';
 export interface SwarmAgent {
@@ -23,13 +24,18 @@ export interface SwarmAgent {
   url?: string | null;
   title?: string | null;
   recalled?: boolean;
+  /** Additive: served straight from storage at pick, before this session has linked it: status 'cached', recalled, ms null. Two kinds, both real rows:
+   * a job this person's earlier sessions finished (real job id; counted in totals like any cached job; replaced by this session's own row once
+   * linked), or a stored page about the person (id 'stored:<url>', kind 'stored page', finishedAt = when it was stored; not a job, so not
+   * counted in totals.agents; dropped once any row reads the same url). totals.stored counts both. */
+  stored?: boolean;
   /** GPU agents only (docs/swarm.md): role, lane 1..128, goal, tool calls so far, model, where it ran, tokens from the response usage. */
   gpu?: { role: string; slot: number | null; goal: string | null; steps: { tool: string; arg: string; ms: number; bytes: number; ok: boolean; note?: string }[];
     model: string | null; ranOn: string | null; promptTokens: number; completionTokens: number; found: Record<string, unknown> };
 }
 export interface Swarm {
   agents: SwarmAgent[];
-  totals: { agents: number; running: number; queued: number; done: number; cached: number; failed: number; people: number; events: number; projects: number; sources: number; pages: number };
+  totals: { agents: number; running: number; queued: number; done: number; cached: number; failed: number; people: number; events: number; projects: number; sources: number; pages: number; stored?: number };
   /** Same definitions as GET /status: ready = the person is picked and depth 0-1 jobs are done; settled = nothing left to run or deliver. */
   ready: boolean;
   settled: boolean;
@@ -44,7 +50,9 @@ export interface Swarm {
      * endsAt = startedAt + seconds, gpuBanks = replicas (GPUs behind the endpoint). */
     slotsInUse: number | null; gpuCallsInFlight: number | null; endsAt: string | null; gpuBanks: number | null;
     /** model: id as the TELUS endpoint reports it; gpuLabel: SWARM_GPU_LABEL config; tokensThisRun: tokens of the run's finished agents. */
-    model: string | null; gpuLabel: string; tokensThisRun: number | null } | null;
+    model: string | null; gpuLabel: string; tokensThisRun: number | null;
+    /** true before the worker has claimed the run (the first ~0.5-1 s after pick): maxWidth/seconds are the configured run size, width/inUse are null. */
+    planned?: boolean } | null;
 }
 
 const KIND: Record<string, string> = {
@@ -73,51 +81,137 @@ export function swarmLabel(kind: string, p: Record<string, unknown>): string {
 type Found = { url: string | null; people: string[]; events: string[]; next: string[]; data?: Record<string, unknown> | null };
 // A finished job's result never changes, so what it found is read once per process and kept.
 const FOUND = new Map<string, Found>();
-const LIVE = new Map<string, { at: number; p: Promise<Swarm> }>();
+const LIVE = new Map<string, { at: number; p: Promise<Swarm>; value?: Swarm; refreshing?: boolean }>();
+const STORED = new Map<string, { at: number; p: Promise<StoredRow[]> }>();
+const PRIOR = new Map<string, { at: number; p: Promise<JobRow[]> }>();
+type JobRow = { id: string; kind: string; status: string; depth: number; delivering: boolean; dedupe_key: string; payload: Record<string, unknown>; locked_at: Date | null; finished_at: Date | null; created_at: Date; session_at: Date };
+type StoredRow = { url: string; title: string | null; host: string | null; fetched_at: Date | null };
+/** Drops the cached view of a session (pick calls this so the first poll after it is never a pre-pick view). */
+export function swarmForget(sessionId: string) { LIVE.delete(sessionId); }
 const TITLES = new Map<string, string>();
 
 /** The swarm for one session. Polling-cheap: one lean query per call (no job results), shared by
  * callers within 300 ms; a settled swarm is kept for 5 s, but never while its live GPU run is still going (agents keep arriving after
  * ready, so an early small view must not freeze); results are read once per finished job. */
 export function sessionSwarm(sessionId: string): Promise<Swarm> {
-  const hit = LIVE.get(sessionId);
-  if (hit && Date.now() - hit.at < 300) return hit.p;
-  const p = loadSwarm(sessionId).then((s) => { if (s.settled && !s.run?.active) LIVE.set(sessionId, { at: Date.now() + 4_700, p }); return s; }, (e) => { LIVE.delete(sessionId); throw e; });
-  LIVE.set(sessionId, { at: Date.now(), p });
+  const hit = LIVE.get(sessionId), now = Date.now();
+  if (hit && now - hit.at < 300) return hit.p;
+  // Stale-while-revalidate: a view up to 8 s old is answered at once while one refresh runs behind it, so a poll never waits on the
+  // database during a build. Every row in it is still a real row; it is at most one refresh behind.
+  if (hit?.value && now - hit.at < 8_000) {
+    if (!hit.refreshing) {
+      hit.refreshing = true;
+      loadSwarm(sessionId).then((v) => { if (LIVE.get(sessionId) === hit) LIVE.set(sessionId, { at: v.settled && !v.run?.active ? Date.now() + 4_700 : Date.now(), p: Promise.resolve(v), value: v }); })
+        .catch(() => null).finally(() => { hit.refreshing = false; });
+    }
+    return Promise.resolve(hit.value);
+  }
+  const entry: { at: number; p: Promise<Swarm>; value?: Swarm } = { at: now, p: null as never };
+  entry.p = loadSwarm(sessionId).then((v) => { entry.value = v; if (v.settled && !v.run?.active) entry.at = Date.now() + 4_700; else entry.at = Date.now(); return v; },
+    (e) => { if (LIVE.get(sessionId) === entry) LIVE.delete(sessionId); throw e; });
+  LIVE.set(sessionId, entry);
   if (LIVE.size > 500) LIVE.delete(LIVE.keys().next().value!);
+  return entry.p;
+}
+
+/**
+ * Jobs this person's earlier sessions already finished (non-GPU, done before this session began): the chain this session is about to
+ * recall, one level at a time, over the next 10-20 s. Served at pick so the launch shows them at once; each is a real stored job, marked
+ * stored and recalled, and is replaced by this session's own row for the same job as soon as it is linked. One query, kept 20 s.
+ */
+function priorJobs(sessionId: string): Promise<JobRow[]> {
+  const hit = PRIOR.get(sessionId);
+  if (hit && Date.now() - hit.at < 20_000) return hit.p;
+  const p = sql()<JobRow[]>`
+    with me as (select person_id, created_at from sessions where id = ${sessionId} and person_id is not null),
+    prev as (select s.id from sessions s, me where s.person_id = me.person_id and s.id <> ${sessionId} and s.created_at < me.created_at
+      and exists (select 1 from session_jobs x where x.session_id = s.id) order by s.created_at desc limit 3)
+    select distinct on (j.id) j.id, j.kind, j.status, sj.depth, false as delivering, j.dedupe_key, j.payload, j.locked_at, j.finished_at, j.created_at, me.created_at as session_at
+    from prev join session_jobs sj on sj.session_id = prev.id join jobs j on j.id = sj.job_id cross join me
+    where j.status = 'done' and j.kind not like 'agent\\_%' and j.kind not like 'swarm\\_%' and j.finished_at < me.created_at
+    order by j.id, sj.depth limit 800`
+    .then((r) => { if (!r.length) PRIOR.delete(sessionId); return r; }, () => { PRIOR.delete(sessionId); return [] as JobRow[]; });
+  PRIOR.set(sessionId, { at: Date.now(), p });
+  if (PRIOR.size > 500) PRIOR.delete(PRIOR.keys().next().value!);
+  return p;
+}
+
+/** The picked person's stored pages (edges about them that cite a page we hold a copy of): one indexed query, kept 20 s per session. */
+function storedPages(sessionId: string): Promise<StoredRow[]> {
+  const hit = STORED.get(sessionId);
+  if (hit && Date.now() - hit.at < 20_000) return hit.p;
+  const p = sql()<StoredRow[]>`
+    with me as (select person_id from sessions where id = ${sessionId} and person_id is not null),
+    u as (select distinct regexp_replace(e.source_url, '#.*$', '') as url from edges e, me
+      where not e.hidden and (e.src_id = me.person_id or (e.kind = 'teammate' and e.dst_id = me.person_id))
+        and e.source_url like 'http%' and e.evidence <> 'You added this event' limit 400)
+    select s.url, s.title, s.host, s.fetched_at from u join sources s on s.url = u.url order by s.fetched_at desc limit 300`
+    .then((r) => { if (!r.length) STORED.delete(sessionId); return r; }, () => { STORED.delete(sessionId); return [] as StoredRow[]; });
+  STORED.set(sessionId, { at: Date.now(), p });
+  if (STORED.size > 500) STORED.delete(STORED.keys().next().value!);
   return p;
 }
 
 async function loadSwarm(sessionId: string): Promise<Swarm> {
   const state = sessionReadiness(sessionId);
+  const stored = storedPages(sessionId), prior = priorJobs(sessionId);
+  const runQ = sql()<{ status: string; payload: Record<string, unknown> | null; result: Record<string, unknown> | null; created_at: Date; locked_at: Date | null; finished_at: Date | null }[]>`
+    select status, payload, result->'data' as result, created_at, locked_at, finished_at from jobs where dedupe_key = ${'swarm_run:' + sessionId}`;
+  // Before the worker claims the run: a picked session's configured run size, so the first response already has its real maxWidth.
+  const pickedQ = sql()<{ picked: boolean }[]>`select person_id is not null and created_at > now() - interval '5 minutes' and status <> 'prewarm' as picked from sessions where id = ${sessionId}`;
   const rows = await sql()<{ id: string; kind: string; status: string; depth: number; delivering: boolean; dedupe_key: string; payload: Record<string, unknown>; locked_at: Date | null; finished_at: Date | null; created_at: Date; session_at: Date }[]>`
     select j.id, j.kind, j.status, sj.depth, sj.delivering, j.dedupe_key, j.payload, j.locked_at, j.finished_at, j.created_at, s.created_at as session_at
     from session_jobs sj join jobs j on j.id = sj.job_id join sessions s on s.id = sj.session_id
     where sj.session_id = ${sessionId} order by sj.depth, j.created_at limit 4000`;
+  const linked = new Set(rows.map((r) => r.id));
+  const priorRows = (await prior).filter((r) => !linked.has(r.id));
+  const storedIds = new Set(priorRows.map((r) => r.id));
+  rows.push(...priorRows);
   const need = rows.filter((r) => r.status === 'done' && !FOUND.has(r.id)).map((r) => r.id);
-  if (need.length) {
-    const got = await sql()<{ id: string; url: string | null; people: string[]; events: string[]; next: string[]; data: Record<string, unknown> | null }[]>`
-      select j.id, j.result->>'url' as url,
+  // Titles for urls already known from payloads are read in the same round as the results (titles of result urls come with them).
+  const want = [...new Set(rows.map((r) => (typeof r.payload?.url === 'string' ? (r.payload.url as string) : null)).filter((u): u is string => !!u && !TITLES.has(u)))];
+  const [got, gotTitles] = await Promise.all([
+    need.length ? sql()<{ id: string; url: string | null; title: string | null; people: string[]; events: string[]; next: string[]; data: Record<string, unknown> | null }[]>`
+      select j.id, j.result->>'url' as url, (select title from sources where url = j.result->>'url') as title,
         case when j.kind like 'agent\\_%' then (j.result->'data') - 'facts' end as data,
         array(select n->>'id' from jsonb_array_elements(case when jsonb_typeof(j.result->'nodes') = 'array' then j.result->'nodes' else '[]' end) n where n->>'kind' = 'person') as people,
         array(select n->>'id' from jsonb_array_elements(case when jsonb_typeof(j.result->'nodes') = 'array' then j.result->'nodes' else '[]' end) n where n->>'kind' = 'event') as events,
         array(select (n->>'kind') || ':' || (n->>'key') from jsonb_array_elements(case when jsonb_typeof(j.result->'next') = 'array' then j.result->'next' else '[]' end) n) as next
-      from jobs j where j.id = any(${need}::uuid[])`;
-    for (const g of got) FOUND.set(g.id, { url: g.url, people: g.people ?? [], events: g.events ?? [], next: g.next ?? [], data: g.data });
-    while (FOUND.size > 50_000) FOUND.delete(FOUND.keys().next().value!);
-  }
-  // Page titles from the stored pages (read once per url per process).
-  const want = [...new Set(rows.map((r) => FOUND.get(r.id)?.url ?? (typeof r.payload?.url === 'string' ? (r.payload.url as string) : null)).filter((u): u is string => !!u && !TITLES.has(u)))];
-  if (want.length) {
-    const got = await sql()<{ url: string; title: string | null }[]>`select url, title from sources where url = any(${want}::text[])`;
-    for (const u of want) TITLES.set(u, got.find((g) => g.url === u)?.title?.slice(0, 160) ?? '');
-    while (TITLES.size > 50_000) TITLES.delete(TITLES.keys().next().value!);
-  }
-  const [runRow] = await sql()<{ status: string; payload: Record<string, unknown> | null; result: Record<string, unknown> | null; created_at: Date; locked_at: Date | null; finished_at: Date | null }[]>`
-    select status, payload, result->'data' as result, created_at, locked_at, finished_at from jobs where dedupe_key = ${'swarm_run:' + sessionId}`;
-  const st = await state;
+      from jobs j where j.id = any(${need}::uuid[])` : Promise.resolve([]),
+    want.length ? sql()<{ url: string; title: string | null }[]>`select url, title from sources where url = any(${want}::text[])` : Promise.resolve([]),
+  ]);
+  for (const g of got) { FOUND.set(g.id, { url: g.url, people: g.people ?? [], events: g.events ?? [], next: g.next ?? [], data: g.data }); if (g.url && !TITLES.has(g.url)) TITLES.set(g.url, g.title?.slice(0, 160) ?? ''); }
+  while (FOUND.size > 50_000) FOUND.delete(FOUND.keys().next().value!);
+  for (const u of want) TITLES.set(u, gotTitles.find((g) => g.url === u)?.title?.slice(0, 160) ?? '');
+  while (TITLES.size > 50_000) TITLES.delete(TITLES.keys().next().value!);
+  const [[runRow], [picked], st, storedRows] = await Promise.all([runQ, pickedQ, state, stored]);
   const sw = swarmOf(rows.map((r) => { const f = FOUND.get(r.id); return { ...r, url: f?.url ?? null, people: f?.people ?? null, events: f?.events ?? null, next: f?.next ?? null, data: f?.data ?? null }; }), st, new Map([...TITLES].filter(([, t]) => !!t)));
-  return { ...sw, run: runOf(runRow ?? null) };
+  if (storedIds.size) for (const a of sw.agents) if (storedIds.has(a.id)) Object.assign(a, { stored: true, recalled: true, ms: null });
+  const withStored = withStoredPages(sw, storedRows, storedIds.size);
+  const run = runOf(runRow ?? null) ?? (picked?.picked && gpuConfigured() && process.env.SWARM_OFF !== '1' ? plannedRun() : null);
+  return { ...withStored, run };
+}
+
+/** The configured run before the worker claims it (nothing measured yet, so width/inUse/peak are null, not 0 and not invented). */
+export function plannedRun(): NonNullable<Swarm['run']> {
+  return { planned: true, active: false, startedAt: null, finishedAt: null, seconds: SWARM_SECONDS, maxWidth: SWARM_WIDTH, width: null, inUse: null, peak: null, limiterWidth: null,
+    clampedFor: null, replicas: gpuReplicas(), stats: null, slotsInUse: null, gpuCallsInFlight: null, endsAt: null, gpuBanks: gpuReplicas(), model: process.env.QWEN_MODEL ?? null,
+    gpuLabel: gpuLabel(), tokensThisRun: null };
+}
+
+/** Adds the picked person's stored pages as recalled rows (pure, for tests): only urls no job row in this session has read. */
+export function withStoredPages(sw: Swarm, stored: { url: string; title: string | null; host: string | null; fetched_at: Date | string | null }[], storedJobs = 0): Swarm {
+  const seen = new Set(sw.agents.map((a) => a.url).filter(Boolean) as string[]);
+  const extra: SwarmAgent[] = [];
+  for (const r of stored) {
+    if (seen.has(r.url)) continue;
+    seen.add(r.url);
+    const host = r.host ?? hostOf(r.url);
+    extra.push({ id: `stored:${r.url}`, kind: 'stored page', label: `Recalled: ${(r.title ?? '').trim().slice(0, 120) || host || 'a stored page'}`, source: host, status: 'cached',
+      startedAt: null, finishedAt: r.fetched_at ? new Date(r.fetched_at).toISOString() : null, ms: null, found: { people: 0, events: 0, projects: 0, links: 0 }, depth: 0,
+      url: r.url, title: r.title?.slice(0, 160) ?? null, recalled: true, stored: true });
+  }
+  return { ...sw, agents: [...sw.agents, ...extra], totals: { ...sw.totals, stored: storedJobs + extra.length } };
 }
 
 /** Model Hub's replica count for the resident model (GET /health), read at most once a minute. */

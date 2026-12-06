@@ -1,4 +1,6 @@
 import { sql } from './sql';
+import { sessionSwarm, swarmForget } from './swarm';
+import { agentTotals } from './swarmrun';
 import { upsertPerson, addEdge, HERE_NOW, LUMA_GOING, forgetGraphs } from './db';
 import { emptyCandidate, normName, type Candidate } from './candidates';
 import { PgJobStore } from './queue.pg';
@@ -59,6 +61,7 @@ export async function pickCandidate(sessionId: string, candidateId: string): Pro
   const person = cand.empty
     ? await upsertPerson({ name: s.name_input, confidence: 0.9 }, `rooms:session:${sessionId}`)
     : await upsertPerson({ name: cand.name, devpost: cand.devpost, github: cand.github, photoUrl: cand.photoUrl, headline: cand.headline, confidence: 0.95 }, cand.sources[0] ?? '');
+  swarmForget(sessionId);
   await Promise.all([
     db`update sessions set person_id = ${person.id}, status = 'picked' where id = ${sessionId}`,
     db`insert into session_items (session_id, kind, node_id) values (${sessionId}, 'person', ${person.id}) on conflict do nothing`,
@@ -76,6 +79,10 @@ export async function pickCandidate(sessionId: string, candidateId: string): Pro
     await db`update sessions set status = 'building' where id = ${sessionId}`;
     await enqueueRemembered(sessionId, person.id, 'late');
   })().catch(async (e) => { console.error('pick follow-up failed (presence or first jobs)', sessionId, String(e)); await sql()`update sessions set status = 'building' where id = ${sessionId}`; });
+  // Warm the swarm view now (stored pages, configured run size, session totals), so the launch's first poll is answered from memory.
+  swarmForget(sessionId);
+  void sessionSwarm(sessionId).catch(() => null);
+  void agentTotals(sessionId).catch(() => null);
   return { personId: person.id };
 }
 
