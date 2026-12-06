@@ -35,6 +35,17 @@ const torontoDay = (iso: string) => new Intl.DateTimeFormat('en-CA', { timeZone:
 export const isToday = (p: Pass) => torontoDay(p.lastAt) === torontoDay(new Date().toISOString());
 const key = (p: Pass) => `${p.personId}|${p.eventId ?? ''}|${torontoDay(p.firstAt)}`;
 
+/**
+ * Today's real passes as ties from you to the people you met, for the map to draw (once the world has
+ * setPassTies). Sample passes are left out: the map has no "sample" tag for them.
+ */
+const tieMap = (passes: Pass[]) => {
+  const w = world() as unknown as { setPassTies?: (p: { personId: string; strength: Pass['strength']; eventId?: string }[] | null) => void } | null;
+  if (typeof w?.setPassTies !== 'function') return;
+  const today = passes.filter((p) => isToday(p) && !p.demo);
+  try { w.setPassTies(today.length ? today.map((p) => ({ personId: p.personId, strength: p.strength, ...(p.eventId ? { eventId: p.eventId } : {}) })) : null); } catch { /* the map may not be up */ }
+};
+
 export const useStreetPass = create<SpState>((set, get) => {
   const places = (passes: Pass[]): NodeRef[] => {
     const g = useRooms.getState().graph;
@@ -45,6 +56,7 @@ export const useStreetPass = create<SpState>((set, get) => {
     const before = new Set(get().passes.map(key));
     const fresh = get().loaded ? passes.filter((p) => !before.has(key(p)) && !p.demo) : [];
     set({ passes, enabled, loaded: true, passPlaces: places(passes) });
+    tieMap(passes);
     if (fresh.length) {
       const p = fresh[0];
       set({ toast: `You crossed paths with ${p.name.split(' ')[0]}${p.eventName ? ` at ${p.eventName}` : ''}` });
@@ -102,7 +114,7 @@ export const useStreetPass = create<SpState>((set, get) => {
       try {
         const r = await fetch(`/api/sessions/${id}/streetpass`, { method: 'DELETE' });
         if (!r.ok) set({ error: 'Could not forget your passes' });
-        else set({ passes: [], enabled: false, passPlaces: [] });
+        else { set({ passes: [], enabled: false, passPlaces: [] }); tieMap([]); }
         loop();
       } finally { set({ busy: false }); }
     },
