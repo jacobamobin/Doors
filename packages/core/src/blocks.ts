@@ -42,7 +42,11 @@ export interface EventPost {
   eventId?: string;
   eventName?: string;
 }
-export interface Answer { blocks: Block[]; followUps: string[] } // up to 3 follow-ups
+export interface Answer {
+  blocks: Block[]; followUps: string[]; // up to 3 follow-ups
+  /** Added on the way out (chat.ts): each person named in the answer's text, linked by id (mentions.ts rules). */
+  mentions?: { name: string; id: string; kind: 'person' }[]; people?: Record<string, string>;
+}
 export interface Step { tool: string; label: string; nodes: NodeRef[] }
 
 export interface DoorRowOut extends DoorRow { person: Person; viaPerson: Person | null }

@@ -265,48 +265,61 @@ export async function askSwarm(question: string, sessionId: string | null, waitM
 
 // ---------------------------------------------------------------- counters
 
-const TOTALS = new Map<string, { at: number; p: Promise<AgentTotals> }>();
+const TOTALS = new Map<string, { at: number; p: Promise<AgentTotals>; value?: AgentTotals; refreshing?: boolean }>();
 export type AgentTotals = Awaited<ReturnType<typeof loadTotals>>;
 /** Global and per-session agent counters, straight from the database (real numbers only). Global ones are cached for 20 s. */
 export function agentTotals(sessionId?: string): Promise<AgentTotals> {
   const k = sessionId ?? '*';
-  const hit = TOTALS.get(k);
-  if (hit && Date.now() - hit.at < (sessionId ? 1500 : 20_000)) return hit.p;
-  const p = loadTotals(sessionId).catch((e) => { TOTALS.delete(k); throw e; });
-  TOTALS.set(k, { at: Date.now(), p });
+  const hit = TOTALS.get(k), age = hit ? Date.now() - hit.at : Infinity;
+  if (hit && age < (sessionId ? 1500 : 20_000)) return hit.p;
+  // Stale-while-revalidate: a value up to 10 s past its freshness (global: 2 min) is answered at once while one refresh runs.
+  if (hit?.value && age < (sessionId ? 10_000 : 120_000)) {
+    if (!hit.refreshing) {
+      hit.refreshing = true;
+      loadTotals(sessionId).then((v) => { if (TOTALS.get(k) === hit) TOTALS.set(k, { at: Date.now(), p: Promise.resolve(v), value: v }); }).catch(() => null).finally(() => { hit.refreshing = false; });
+    }
+    return Promise.resolve(hit.value);
+  }
+  const entry: { at: number; p: Promise<AgentTotals>; value?: AgentTotals } = { at: Date.now(), p: null as never };
+  entry.p = loadTotals(sessionId).then((v) => { entry.value = v; return v; }, (e) => { if (TOTALS.get(k) === entry) TOTALS.delete(k); throw e; });
+  const p = entry.p;
+  TOTALS.set(k, entry);
   if (TOTALS.size > 300) TOTALS.delete(TOTALS.keys().next().value!);
   return p;
 }
 async function loadTotals(sessionId?: string) {
   const db = sql();
   const sid = sessionId ?? null;
-  const [r] = await db`select count(*) filter (where j.status = 'done')::int as runs, count(*) filter (where j.status = 'running')::int as running,
+  // One round trip: the four reads run side by side.
+  const [[r], byRole, facts, [rev]] = await Promise.all([db`select count(*) filter (where j.status = 'done')::int as runs, count(*) filter (where j.status = 'running')::int as running,
       count(*) filter (where j.status = 'dead')::int as failed,
       count(distinct j.result->'data'->>'url') filter (where j.status = 'done' and j.kind <> 'agent_verifier')::int as pages,
       coalesce(sum(coalesce((j.result->'data'->>'promptTokens')::bigint, 0) + coalesce((j.result->'data'->>'completionTokens')::bigint, 0)), 0)::bigint as tokens,
       count(*) filter (where j.kind = 'agent_verifier' and j.status = 'done')::int as checked,
       count(*) filter (where j.kind = 'agent_verifier' and j.result->'data'->'found'->>'supported' = '0')::int as rejected
-    from jobs j where j.kind like 'agent\\_%' and (${sid}::uuid is null or j.id in (select job_id from session_jobs where session_id = ${sid}::uuid))`;
-  const byRole = await db`select substr(j.kind, 7) as role, count(*)::int n from jobs j where j.kind like 'agent\\_%' and j.status = 'done' and (${sid}::uuid is null or j.id in (select job_id from session_jobs where session_id = ${sid}::uuid)) group by 1`;
-  const facts = await db`select f->>'kind' as kind, count(*) filter (where (f->>'written')::boolean)::int as written
+    from jobs j where j.kind like 'agent\\_%' and (${sid}::uuid is null or j.id in (select job_id from session_jobs where session_id = ${sid}::uuid))`,
+  db`select substr(j.kind, 7) as role, count(*)::int n from jobs j where j.kind like 'agent\\_%' and j.status = 'done' and (${sid}::uuid is null or j.id in (select job_id from session_jobs where session_id = ${sid}::uuid)) group by 1`,
+  db`select f->>'kind' as kind, count(*) filter (where (f->>'written')::boolean)::int as written
     from jobs j, jsonb_array_elements(case when jsonb_typeof(j.result->'data'->'facts') = 'array' then j.result->'data'->'facts' else '[]' end) f
-    where j.kind like 'agent\\_%' and j.kind <> 'agent_verifier' and j.status = 'done' and (${sid}::uuid is null or j.id in (select job_id from session_jobs where session_id = ${sid}::uuid)) group by 1`;
+    where j.kind like 'agent\\_%' and j.kind <> 'agent_verifier' and j.status = 'done' and (${sid}::uuid is null or j.id in (select job_id from session_jobs where session_id = ${sid}::uuid)) group by 1`,
+  sessionId ? db`select coalesce(max(seq), 0)::bigint as v from agent_events where session_id = ${sessionId}` : Promise.resolve([null])]);
   const w = (k: string) => (facts.find((x) => x.kind === k)?.written as number) ?? 0;
-  const [rev] = sessionId ? await db`select coalesce(max(seq), 0)::bigint as v from agent_events where session_id = ${sessionId}` : [{ v: r.runs }];
   return {
     agentRuns: r.runs as number, running: r.running as number, failed: r.failed as number, pagesRead: r.pages as number, tokensOnTelus: Number(r.tokens),
     byRole: Object.fromEntries(byRole.map((x) => [x.role as string, x.n as number])) as Record<string, number>,
     tiesAdded: w('tie'), rolesAdded: w('role'), eventRolesAdded: w('event_person'), sponsorsAdded: w('sponsor'),
     verifierChecked: r.checked as number, verifierRejected: r.rejected as number,
     verifierRejectionRate: r.checked ? Math.round(((r.rejected as number) / (r.checked as number)) * 1000) / 1000 : null,
-    revision: Number(rev.v), ranOn: 'TELUS GPU', model: process.env.QWEN_MODEL ?? null,
+    revision: Number(rev ? rev.v : r.runs), ranOn: 'TELUS GPU', model: process.env.QWEN_MODEL ?? null,
   };
 }
 export { taskKey };
 
 // ---------------------------------------------------------------- world counts (landing page)
 let WORLD: { at: number; p: Promise<WorldCounts> } | null = null;
-export interface WorldCounts { people: number; projects: number; events: number; ties: number; sourcePages: number; agentRuns: number; tokensOnTelus: number; at: string }
+/** ties: person-to-person ties (teammate edges: built together, same team, co-founders, colleagues...); edges: every evidence-backed link of any kind
+ * (attended, hosted, role at, works at, teammate), each with its source page. Hidden ones are not counted. */
+export interface WorldCounts { people: number; projects: number; events: number; ties: number; edges: number; sourcePages: number; agentRuns: number; tokensOnTelus: number; at: string }
 /** Real global counts for the landing page, cached 60 s per process. People are the ones an API would show (not hidden, confidence >= 0.6). */
 export function worldCounts(): Promise<WorldCounts> {
   if (WORLD && Date.now() - WORLD.at < 60_000) return WORLD.p;
@@ -316,9 +329,10 @@ export function worldCounts(): Promise<WorldCounts> {
       (select count(*)::int from projects) as projects,
       (select count(*)::int from events where merged_into is null) as events,
       (select count(*)::int from edges where kind = 'teammate' and not hidden) as ties,
+      (select count(*)::int from edges where not hidden) as edges,
       (select count(*)::int from sources) as pages`;
     const a = await agentTotals();
-    return { people: r.people as number, projects: r.projects as number, events: r.events as number, ties: r.ties as number, sourcePages: r.pages as number,
+    return { people: r.people as number, projects: r.projects as number, events: r.events as number, ties: r.ties as number, edges: r.edges as number, sourcePages: r.pages as number,
       agentRuns: a.agentRuns, tokensOnTelus: a.tokensOnTelus, at: new Date().toISOString() };
   })();
   WORLD = { at: Date.now(), p };
