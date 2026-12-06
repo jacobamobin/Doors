@@ -252,6 +252,15 @@ function Preview({ cap, line, tag, wide = false, children }: { cap: string; line
   );
 }
 
+/** The StreetPass example on its own (no switch of its own): the sheet's first view when there are no sample passes to show. */
+export function StreetPassPreview() {
+  return (
+    <div className="ap sp-only">
+      <div className="ap-track"><Preview cap="Remember who you met" line="A pass when you were both there, then the follow-up." wide><StreetPassScene /></Preview></div>
+    </div>
+  );
+}
+
 export function AccountPreviews() {
   const track = useRef<HTMLDivElement>(null);
   const [at, setAt] = useState(0);
