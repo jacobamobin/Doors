@@ -2388,3 +2388,25 @@ html.landing.ld-focus .world { --ld-z: 1.1; }
 .dt-door.dt-pass svg { width: 18px; height: 18px; }
 .door-tile.k-pass .dt-tier { color: var(--accent-ink); background: rgba(var(--acc),0.1); box-shadow: none; }
 .c-passes .sp-faces { padding: 4px 2px 8px; gap: 6px; }
+
+/* map dock: the launch picture in small (your photo, a ring of slot ticks lit while working, time left) */
+.sw-dock.ring { gap: 12px; padding: 6px 18px 6px 6px; font-size: 12px; color: var(--muted); }
+.swd-ring { width: 50px; height: 50px; flex: none; overflow: visible; }
+.swd-ring line { stroke: rgba(var(--acc), 0.16); stroke-width: 1.6; stroke-linecap: round; }
+.swd-ring line.on { stroke: var(--accent); animation: swdtick 1.2s ease-in-out infinite; }
+.swd-ring .swd-rim { fill: var(--wash, #f4f1ec); stroke: #fff; stroke-width: 1.5; }
+.swd-ring .swd-ini { font-size: 12px; font-weight: 650; fill: var(--ink); }
+@keyframes swdtick { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+.swd-tx { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.sw-dock.ring .swd-live { font-size: 10px; }
+.sw-dock.ring .swd-main > b { font-size: 20px; }
+.swd-left { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; padding-left: 12px; border-left: 1px solid var(--hair); line-height: 1.1; }
+.swd-left b { font-size: 15px; font-weight: 600; color: var(--ink); }
+.swd-left span { font-size: 10.5px; color: var(--faint); }
+@media (prefers-reduced-motion: reduce) { .swd-ring line.on { animation: none; } }
+@media (max-width: 640px) {
+  .sw-dock.ring { gap: 9px; padding: 5px 12px 5px 5px; }
+  .swd-ring { width: 40px; height: 40px; }
+  .sw-dock.ring .swd-main > b { font-size: 17px; }
+  .swd-left b { font-size: 13px; }
+}
