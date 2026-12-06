@@ -1,0 +1,224 @@
+/* "What you get with an account": App Store-style previews (AccountPreviews.tsx). White with the orange accent. */
+
+.su-panel.ap-panel { width: min(1180px, 100%); background: #fff; }
+.ap-panel .su-hd { background: #fff; padding: 20px 22px 6px 30px; }
+.ap-panel .su-hd h2 { font-size: 22px; font-weight: 650; letter-spacing: -0.03em; }
+.ap-panel .su-ft { background: #fff; padding: 16px 30px 22px; }
+
+.ap { --w: clamp(186px, min(19.5vw, 25.5vh), 286px); padding: 6px 24px 0; }
+.ap-track { display: grid; grid-template-columns: 1.62fr 1fr 1fr; gap: 18px; align-items: stretch; }
+.ap-item { position: relative; display: flex; flex-direction: column; align-items: center; min-width: 0; padding: 20px 12px 16px; border-radius: 26px; background: linear-gradient(180deg, #fff6f1 0%, #fffaf7 55%, #fff 100%); box-shadow: inset 0 0 0 1px rgba(var(--acc), 0.09); overflow: hidden; }
+.ap-cap { text-align: center; max-width: 30ch; margin-bottom: 18px; }
+.ap-cap h3 { margin: 0; font-size: clamp(19px, 1.65vw, 25px); line-height: 1.08; font-weight: 750; letter-spacing: -0.035em; color: var(--ink); display: inline-flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px 8px; }
+.ap-cap p { margin: 7px 0 0; font-size: 13px; line-height: 1.4; color: var(--muted); }
+.ap-soon { margin-right: 6px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 650; letter-spacing: 0; color: var(--accent-ink); background: rgba(var(--acc), 0.1); }
+.ap-stage { position: relative; flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; width: 100%; }
+.ap-tag { font-size: 11px; font-weight: 600; letter-spacing: 0.02em; color: var(--faint); }
+.ap-tag.below { margin-top: 12px; }
+.ap-dots { display: none; }
+
+/* ---------- the phone ---------- */
+.ip { position: relative; width: var(--w); aspect-ratio: 1 / 2.06; flex: none; padding: calc(var(--w) * 0.034); border-radius: calc(var(--w) * 0.175);
+  background: linear-gradient(140deg, #f1efec 0%, #c9c4be 22%, #ebe8e4 46%, #b4aea7 70%, #dedad5 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.7), inset 0 0 0 2px rgba(90, 80, 70, 0.18), 0 2px 3px rgba(40, 25, 15, 0.08), 0 28px 50px -18px rgba(70, 35, 15, 0.38), 0 60px 90px -40px rgba(70, 35, 15, 0.25); }
+.ip-btn { position: absolute; width: 3px; border-radius: 2px; background: linear-gradient(90deg, #a9a39c, #d6d2cd); }
+.ip-btn.l1 { left: -2px; top: 17%; height: 4.5%; } .ip-btn.l2 { left: -2px; top: 25%; height: 8%; } .ip-btn.l3 { left: -2px; top: 35%; height: 8%; }
+.ip-btn.r1 { right: -2px; top: 28%; height: 12%; background: linear-gradient(270deg, #a9a39c, #d6d2cd); }
+.ip-scr { position: relative; height: 100%; overflow: hidden; border-radius: calc(var(--w) * 0.145); background: #fff; font-size: calc(var(--w) / 25); color: var(--ink);
+  box-shadow: 0 0 0 calc(var(--w) * 0.014) #0c0c0e; display: flex; flex-direction: column; }
+.ip-island { position: absolute; z-index: 5; top: 0.95em; left: 50%; width: 8.2em; height: 2.35em; margin-left: -4.1em; border-radius: 2em; background: #0c0c0e; }
+.ip-sb { position: relative; z-index: 4; height: 4.1em; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0.6em 2.3em 0 2.6em; font-size: 1em; }
+.ip-sb b { font-size: 1.22em; font-weight: 650; letter-spacing: -0.01em; }
+.ip-sb-r { display: inline-flex; align-items: center; gap: 0.45em; }
+.ip-sb-r svg { height: 1em; fill: currentColor; color: var(--ink); }
+.ip-sb-r svg:last-child { height: 1.08em; }
+.ip-app { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.ip-home { position: absolute; z-index: 5; bottom: 0.65em; left: 50%; width: 10em; height: 0.42em; margin-left: -5em; border-radius: 1em; background: #0c0c0e; opacity: 0.85; }
+
+/* app pieces */
+.apf { width: 2.6em; height: 2.6em; border-radius: 50%; display: grid; place-items: center; overflow: hidden; flex: none; font-size: 1em; font-weight: 700; color: #fff; box-shadow: 0 0 0 0.18em #fff, 0 0.25em 0.6em rgba(20, 20, 30, 0.18); }
+.apf img { width: 100%; height: 100%; object-fit: cover; }
+.apf.me { background: var(--accent); box-shadow: 0 0 0 0.2em #fff, 0 0 0 0.38em var(--accent), 0 0.3em 0.8em rgba(var(--acc), 0.35); }
+.apx-hd { display: flex; align-items: center; justify-content: space-between; padding: 0.3em 1.4em 0.7em; }
+.apx-brand { display: inline-flex; align-items: center; gap: 0.4em; font-size: 1.2em; font-weight: 700; letter-spacing: -0.02em; }
+.apx-on { display: inline-flex; align-items: center; gap: 0.4em; padding: 0.3em 0.75em; border-radius: 2em; background: rgba(var(--acc), 0.1); color: var(--accent-ink); font-size: 0.85em; font-weight: 650; }
+.apx-on i { width: 0.55em; height: 0.55em; border-radius: 50%; background: var(--accent); }
+.apx-map { position: absolute; inset: 0; width: 100%; height: 100%; }
+
+/* ---------- 1. StreetPass ---------- */
+.aps { display: flex; flex-direction: column; align-items: center; width: 100%; }
+.aps-pair { position: relative; display: flex; justify-content: center; align-items: flex-start; padding: 0 4px; }
+.aps-ph.sam { rotate: -5deg; translate: 15% 3%; z-index: 1; }
+.aps-ph.you { rotate: 4deg; translate: -15% 0; z-index: 2; }
+.aps-wave { position: absolute; z-index: 0; left: 50%; top: 40%; width: calc(var(--w) * 1.1); aspect-ratio: 1; translate: -50% -50%; pointer-events: none; }
+.aps-wave i { position: absolute; inset: 0; border-radius: 50%; border: 2px solid rgba(var(--acc), 0.45); opacity: 0; animation: apswave 2.4s ease-out infinite; }
+.aps-wave i:nth-child(2) { animation-delay: 0.8s; } .aps-wave i:nth-child(3) { animation-delay: 1.6s; }
+@keyframes apswave { 0% { opacity: 0.9; scale: 0.25; } 100% { opacity: 0; scale: 1.15; } }
+
+.aps-map { position: relative; height: 15.5em; margin: 0 0.9em; border-radius: 1.4em; overflow: hidden; box-shadow: inset 0 0 0 1px rgba(20, 20, 30, 0.06); }
+.aps-me, .aps-them { position: absolute; z-index: 2; translate: -50% -50%; }
+.aps-me { left: 50%; top: 52%; }
+.aps-me .apf { width: 3.4em; height: 3.4em; font-size: 1.15em; }
+.aps-them { left: 84%; top: 18%; }
+.aps-ph.sam .aps-them { left: 16%; top: 84%; }
+.aps-loop .aps-them { animation: apsthem 8s var(--ease-io) infinite; }
+.aps-loop .aps-ph.sam .aps-them { animation-name: apsthem2; }
+@keyframes apsthem { 0%, 4% { left: 84%; top: 16%; } 20%, 93% { left: 66%; top: 38%; } 100% { left: 84%; top: 16%; } }
+@keyframes apsthem2 { 0%, 4% { left: 16%; top: 86%; } 20%, 93% { left: 34%; top: 66%; } 100% { left: 16%; top: 86%; } }
+.aps-radar { position: absolute; z-index: 1; left: 50%; top: 52%; width: 9.5em; height: 9.5em; translate: -50% -50%; border-radius: 50%;
+  background: conic-gradient(rgba(var(--acc), 0.3) calc(var(--p, 0) * 360deg), transparent 0); -webkit-mask: radial-gradient(circle, transparent 56%, #000 57%, #000 63%, transparent 64%); mask: radial-gradient(circle, transparent 56%, #000 57%, #000 63%, transparent 64%); }
+.aps-radar i { position: absolute; inset: 22%; border-radius: 50%; border: 0.15em solid rgba(var(--acc), 0.5); animation: apsradar 2s ease-out infinite; }
+.aps-radar i:nth-child(2) { animation-delay: 1s; }
+@keyframes apsradar { 0% { scale: 0.6; opacity: 1; } 100% { scale: 1.7; opacity: 0; } }
+.aps-loop .aps-radar { animation: apsfill 8s linear infinite; }
+@keyframes apsfill { 0%, 14% { --p: 0; } 30%, 100% { --p: 1; } }
+@property --p { syntax: '<number>'; inherits: true; initial-value: 0; }
+.aps-line { margin: 0.8em 1.4em 0; font-size: 0.95em; color: var(--muted); }
+.aps-line b { color: var(--ink); font-weight: 650; }
+
+.aps-card { position: relative; z-index: 3; display: grid; grid-template-columns: auto 1fr; gap: 0.25em 0.7em; align-items: center; margin: 0.9em 0.9em 0; padding: 0.9em 1em; border-radius: 1.2em; background: #fff;
+  box-shadow: 0 0.6em 1.6em rgba(70, 35, 15, 0.14), inset 0 0 0 1px rgba(var(--acc), 0.3); font-size: 0.95em; line-height: 1.3; color: #3c3c44; }
+.aps-card b { color: var(--ink); font-weight: 650; }
+.aps-card-ic { grid-row: span 2; width: 2.4em; height: 2.4em; border-radius: 50%; display: grid; place-items: center; background: rgba(var(--acc), 0.12); color: var(--accent); }
+.aps-card-ic svg { width: 1.4em; height: 1.4em; }
+.aps-str { justify-self: start; padding: 0.1em 0.6em; border-radius: 1em; font-size: 0.82em; font-weight: 650; color: var(--accent-ink); background: rgba(var(--acc), 0.1); }
+.aps-draft { position: relative; z-index: 3; display: flex; flex-direction: column; gap: 0.3em; margin: 0.6em 0.9em 0; padding: 0.85em 1em; border-radius: 1.2em; background: #fbf7f4; box-shadow: inset 0 0 0 1px rgba(20, 20, 30, 0.06); font-size: 0.92em; }
+.aps-draft-h { font-size: 0.85em; font-weight: 700; color: var(--accent-ink); text-transform: uppercase; letter-spacing: 0.05em; }
+.aps-draft-t { line-height: 1.35; color: var(--ink); }
+.aps-send { align-self: flex-end; padding: 0.35em 1em; border-radius: 1em; background: var(--ink); color: #fff; font-weight: 650; font-size: 0.9em; }
+.aps-loop .aps-card { animation: apscard 8s var(--ease-out) infinite; }
+.aps-loop .aps-draft { animation: apsdraft 8s var(--ease-out) infinite; }
+@keyframes apscard { 0%, 26% { opacity: 0; translate: 0 1.4em; } 32%, 93% { opacity: 1; translate: 0 0; } 98%, 100% { opacity: 0; } }
+@keyframes apsdraft { 0%, 40% { opacity: 0; translate: 0 1.4em; } 46%, 93% { opacity: 1; translate: 0 0; } 98%, 100% { opacity: 0; } }
+@keyframes apsin { from { opacity: 0; translate: 0 1.4em; } }
+
+.aps-ctl { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px 12px; margin-top: 16px; min-height: 34px; }
+.aps-try { height: 34px; padding: 0 16px; border: 0; border-radius: 999px; background: var(--accent); color: #fff; font: inherit; font-size: 13px; font-weight: 650; cursor: pointer; box-shadow: 0 6px 16px rgba(var(--acc), 0.3); }
+.aps-try:hover:not(:disabled) { filter: brightness(1.05); }
+.aps-try:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+/* ---------- 2. Your world, kept ---------- */
+.apk-map { position: relative; height: 15em; flex: none; margin-top: -4.1em; }
+.apk-ties { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.apk-ties path { fill: none; stroke: var(--accent); stroke-width: 0.6; vector-effect: non-scaling-stroke; stroke-width: 1.6px; opacity: 0.75; }
+.apk-face, .apk-you { position: absolute; translate: -50% -50%; }
+.apk-face { animation: apkpop 0.5s var(--spring-pop, ease-out) calc(0.2s + var(--i) * 0.12s) both; }
+.apk-face .apf { width: 2.4em; height: 2.4em; font-size: 0.95em; }
+@keyframes apkpop { from { opacity: 0; scale: 0.6; } }
+.apk-you { display: flex; flex-direction: column; align-items: center; gap: 0.3em; }
+.apk-you .apf { width: 3.2em; height: 3.2em; }
+.apk-you b { font-size: 0.85em; font-weight: 700; color: var(--accent-ink); }
+.apk-sheet { position: relative; flex: 1; margin-top: -1.4em; padding: 0.6em 1em 3em; border-radius: 1.6em 1.6em 0 0; background: #fff; box-shadow: 0 -0.4em 1.4em rgba(20, 20, 30, 0.08); display: flex; flex-direction: column; gap: 0.6em; }
+.apk-grab { align-self: center; width: 3.2em; height: 0.35em; border-radius: 1em; background: rgba(20, 20, 30, 0.14); }
+.apk-h { font-size: 1.12em; font-weight: 650; letter-spacing: -0.015em; }
+.apk-door { display: flex; align-items: center; gap: 0.7em; padding: 0.75em 0.8em; border-radius: 1em; background: #fff; box-shadow: 0 0.2em 0.8em rgba(20, 20, 30, 0.07), inset 0 0 0 1px rgba(20, 20, 30, 0.06); }
+.apk-ic { width: 1.5em; height: 2.2em; flex: none; border-radius: 0.3em; border: 0.16em solid var(--ink); background: linear-gradient(90deg, transparent 60%, rgba(var(--acc), 0.9) 60% 72%, transparent 72%); }
+.apk-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.apk-tx b { font-size: 1em; font-weight: 650; }
+.apk-tx span { font-size: 0.82em; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.apk-badge { padding: 0.25em 0.65em; border-radius: 1em; font-size: 0.78em; font-weight: 650; color: var(--accent-ink); background: rgba(var(--acc), 0.1); white-space: nowrap; }
+.apk-badge.dark { color: #fff; background: var(--ink); }
+.apk-draft { padding: 0.7em 0.9em; border-radius: 1em; background: #fbf7f4; font-size: 0.88em; color: #3c3c44; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.apk-draft span { margin-right: 0.5em; font-weight: 700; color: var(--accent-ink); }
+.apk-ask { margin-top: auto; display: flex; align-items: center; justify-content: space-between; padding: 0.7em 0.5em 0.7em 1em; border-radius: 1.4em; background: #f6f5f3; font-size: 0.85em; color: var(--faint); }
+.apk-ask i { width: 2em; height: 2em; border-radius: 50%; display: grid; place-items: center; background: var(--ink); color: #fff; font-style: normal; }
+
+/* ---------- 3. Calendar ---------- */
+.apc-hd { display: flex; align-items: baseline; justify-content: space-between; padding: 0.4em 1.4em 0.6em; }
+.apc-hd b { font-size: 2em; font-weight: 750; letter-spacing: -0.04em; }
+.apc-hd span { font-size: 0.85em; color: var(--muted); }
+.apc-week { display: grid; grid-template-columns: repeat(7, 1fr); gap: 0.25em; padding: 0 0.9em 0.7em; border-bottom: 1px solid rgba(20, 20, 30, 0.06); }
+.apc-week span { position: relative; display: flex; flex-direction: column; align-items: center; gap: 0.25em; padding: 0.45em 0 0.7em; border-radius: 1em; }
+.apc-week small { font-size: 0.72em; font-weight: 600; color: var(--faint); }
+.apc-week b { font-size: 1.08em; font-weight: 650; }
+.apc-week span.on { background: var(--accent); color: #fff; box-shadow: 0 0.4em 1em rgba(var(--acc), 0.35); }
+.apc-week span.on small { color: rgba(255, 255, 255, 0.8); }
+.apc-week span i { position: absolute; bottom: 0.3em; width: 0.32em; height: 0.32em; border-radius: 50%; background: #fff; }
+.apc-sect { padding: 0.9em 1.4em 0.4em; font-size: 0.8em; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--faint); }
+.apc-ev { display: flex; gap: 0.7em; margin: 0 0.9em; padding: 0.85em 0.9em; border-radius: 1.2em; background: #fff; box-shadow: 0 0.3em 1.1em rgba(20, 20, 30, 0.08), inset 0 0 0 1px rgba(20, 20, 30, 0.05); }
+.apc-bar { width: 0.32em; flex: none; border-radius: 1em; background: var(--accent); }
+.apc-bar.b { background: #e9a37b; }
+.apc-ev-b { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.3em; }
+.apc-time { font-size: 0.8em; font-weight: 600; color: var(--accent-ink); }
+.apc-ev-b > b { font-size: 1.1em; font-weight: 700; letter-spacing: -0.02em; }
+.apc-who { display: flex; align-items: center; gap: 0.5em; font-size: 0.82em; color: var(--muted); }
+.apc-stack { display: inline-flex; }
+.apc-stack .apf { width: 1.9em; height: 1.9em; font-size: 0.8em; box-shadow: 0 0 0 0.16em #fff; }
+.apc-stack .apf + .apf { margin-left: -0.55em; }
+.apc-chip { align-self: flex-start; margin-top: 0.2em; padding: 0.32em 0.8em; border-radius: 1em; font-size: 0.8em; font-weight: 650; color: var(--accent-ink); box-shadow: inset 0 0 0 1px rgba(var(--acc), 0.45); }
+
+/* ---------- facts, below the previews ---------- */
+.ap-facts { margin: 18px 24px 0; padding: 14px 18px; border-radius: 18px; background: #fbfaf8; box-shadow: inset 0 0 0 1px var(--hair); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.ap-facts h4 { margin: 0 6px 0 0; font-size: 13px; font-weight: 700; letter-spacing: -0.01em; display: inline-flex; align-items: center; gap: 6px; }
+.ap-facts h4 svg { width: 16px; height: 16px; color: var(--accent); }
+.ap-facts ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.ap-facts li { padding: 5px 11px; border-radius: 999px; background: #fff; font-size: 12px; color: var(--muted); box-shadow: inset 0 0 0 1px rgba(20, 20, 30, 0.08); }
+.ap-facts li b { color: var(--ink); font-weight: 650; }
+
+/* short screens */
+@media (max-height: 760px) and (min-width: 701px) {
+  .ap-item { padding: 16px 10px 14px; }
+  .ap-cap { margin-bottom: 12px; }
+}
+
+/* phones: a swipeable carousel with dots */
+@media (max-width: 700px) {
+  .su-panel.ap-panel { width: 100%; }
+  .ap-panel .su-hd { padding: 16px 16px 4px 20px; }
+  .ap-panel .su-hd h2 { font-size: 19px; }
+  .ap-panel .su-ft { padding: 12px 16px calc(16px + env(safe-area-inset-bottom)); }
+  .ap { --w: min(58vw, 236px); padding: 4px 0 0; }
+  .ap-track { display: flex; gap: 0; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior-x: contain; }
+  .ap-track::-webkit-scrollbar { display: none; }
+  .ap-item { flex: 0 0 100%; scroll-snap-align: center; border-radius: 0; padding: 18px 16px 14px; }
+  .ap-item.wide .ip { --w: min(45vw, 190px); }
+  .ap-dots { display: flex; justify-content: center; gap: 8px; padding: 10px 0 2px; }
+  .ap-dots button { width: 7px; height: 7px; padding: 0; border: 0; border-radius: 50%; background: rgba(20, 20, 30, 0.16); transition: width 0.25s var(--ease-out), background 0.25s; }
+  .ap-dots button.on { width: 20px; border-radius: 4px; background: var(--accent); }
+  .ap-facts { margin: 12px 16px 0; padding: 12px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aps-wave i, .aps-radar i, .apk-face { animation: none !important; }
+  .aps-loop .aps-them, .aps-loop .aps-card, .aps-loop .aps-draft, .aps-loop .aps-radar { animation: none !important; }
+  .aps-loop .aps-them { left: 66%; top: 38%; } .aps-loop .aps-ph.sam .aps-them { left: 34%; top: 66%; }
+  .aps-loop .aps-radar { --p: 1; }
+}
+
+/* alignment and layering */
+.ap-panel .su-ft { z-index: 6; }
+.ap-panel .su-hd { z-index: 6; }
+.ap-cap { min-height: 5.4em; display: flex; flex-direction: column; justify-content: flex-start; }
+.apk-map { margin-top: -1.2em; height: 13.5em; }
+@media (max-width: 700px) { .ap-cap { min-height: 0; } }
+/* captions share one row height, so the phones line up */
+@media (min-width: 701px) {
+  .ap-track { grid-template-rows: auto 1fr; }
+  .ap-item { display: grid; grid-row: span 2; grid-template-rows: subgrid; justify-items: center; row-gap: 0; }
+  .ap-cap { min-height: 0; margin-bottom: 18px; }
+}
+/* short screens: the previews come first and the save row follows them (not pinned over the phones) */
+@media (max-height: 820px) and (min-width: 701px) {
+  .ap-panel .su-ft { position: static; }
+  .ap-cap h3 { font-size: 20px; }
+  .ap-cap p { font-size: 12.5px; }
+}
+@media (max-width: 700px) {
+  .ap { display: flex; flex-direction: column; }
+  .ap-dots { order: -1; padding: 2px 0 8px; }
+}
+
+/* "StreetPass needs an account": a small note over the panel */
+.apn-veil { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 16px; background: rgba(20, 20, 30, 0.28); animation: apnfade 0.2s ease-out both; }
+.apn { position: relative; width: min(340px, 100%); padding: 24px 22px 20px; border-radius: 18px; background: #fff; box-shadow: 0 24px 60px rgba(20, 20, 30, 0.24), inset 0 0 0 1px var(--hair); text-align: center; animation: apnin 0.28s var(--ease-out) both; }
+.apn h3 { margin: 10px 0 6px; font-size: 17px; font-weight: 650; letter-spacing: -0.01em; color: var(--ink); }
+.apn p { margin: 0 0 18px; font-size: 13.5px; line-height: 1.45; color: var(--muted); }
+.apn-ic { display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: rgba(var(--acc), 0.1); color: var(--accent); }
+.apn-ic svg { width: 22px; height: 22px; }
+.apn-ok { min-width: 120px; }
+.apn-x { position: absolute; top: 10px; right: 10px; display: grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); cursor: pointer; }
+.apn-x:hover { background: rgba(20, 20, 30, 0.06); color: var(--ink); }
+.apn-x:focus-visible, .apn-ok:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@keyframes apnfade { from { opacity: 0; } }
+@keyframes apnin { from { opacity: 0; translate: 0 8px; scale: 0.98; } }
+@media (prefers-reduced-motion: reduce) { .apn-veil, .apn { animation: none; } }
