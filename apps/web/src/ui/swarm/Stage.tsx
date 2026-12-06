@@ -17,7 +17,7 @@ import { Counter } from '../Panels';
 import { cleanMsg } from '../format';
 import { COLLAPSE_MS, useLaunches, type Track } from './Swarm';
 import type { Swarm, SwarmAgent } from './data';
-import { FleetBoard, FleetMeters, useFleet } from './Fleet';
+import { FleetBoard, FleetMeters, fleetWorking, useFleet } from './Fleet';
 import { SourceRings } from './SourceRings';
 
 const reduced = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -147,11 +147,11 @@ export function SwarmStage({ swarm, folding = false, onClose, onSkip, replay = f
     <section className={`sw-stage fleet ${folding ? 'folding' : ''}`} aria-label="Agents working on TELUS GPUs" style={{ ['--fold-ms' as string]: `${COLLAPSE_MS}ms` }}>
       <header className="sws-hd">
         <div className="sws-title">
-          <span className={`sw-pdot ${fleet.totals.active ? 'live' : ''}`} />
-          <b>{fleet.totals.active ? `${fleet.totals.active} agents searching and reading for you` : `${fleet.width} agents searched and read for you`}</b>
+          <span className={`sw-pdot ${fleetWorking(fleet, swarm.run?.inUse) ? 'live' : ''}`} />
+          <b>{fleetWorking(fleet, swarm.run?.inUse) ? `${fleetWorking(fleet, swarm.run?.inUse)} agents searching and reading for you` : `${fleet.width} agents searched and read for you`}</b>
           {fleet.mock && <span className="flt-mock">mock data</span>}
         </div>
-        <FleetMeters fleet={fleet} now={wall} />
+        <FleetMeters fleet={fleet} now={wall} inUse={swarm.run?.inUse} />
         {onSkip && <button type="button" className="btn sm sws-btn" onClick={onSkip}>Skip ahead</button>}
         {onClose && <button type="button" className="sws-x" onClick={onClose} aria-label="Close the swarm"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>}
       </header>

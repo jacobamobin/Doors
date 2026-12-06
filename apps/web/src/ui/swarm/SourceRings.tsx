@@ -7,10 +7,10 @@
  * and on the outer ring the people found, as their photos. Short soft spokes only. Everything is the session's
  * own rows.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useRooms } from '@/state/store';
 import { portraitSrc, initials } from '@/world/atlas';
-import { loadImage } from '../images';
+import { useImg } from '../useImg';
 import { ownProfiles, PROFILE_WORDS, type ProfileState } from '../profiles';
 import type { SwarmAgent } from './data';
 import type { Track } from './Swarm';
@@ -27,16 +27,6 @@ const FACE_R = 374;
 const OWN = ['Devpost', 'GitHub', 'LinkedIn', 'Instagram', 'TikTok'] as const;
 const HOSTS: Record<string, string> = { Devpost: 'devpost.com', GitHub: 'github.com', LinkedIn: 'linkedin.com', Instagram: 'instagram.com', TikTok: 'tiktok.com', Luma: 'lu.ma', Eventbrite: 'eventbrite.com' };
 
-function useImg(src: string | null): string | null {
-  const [ok, setOk] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    setOk(null);
-    if (src) loadImage(src, true).then((img) => live && setOk(img ? src : null));
-    return () => { live = false; };
-  }, [src]);
-  return ok;
-}
 
 interface Site { site: string; host: string; pages: SwarmAgent[]; own: ProfileState | null }
 

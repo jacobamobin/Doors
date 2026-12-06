@@ -25,7 +25,7 @@ import { useLatestSwarm, type SwarmAgent } from './swarm/data';
 import { useFleet } from './swarm/Fleet';
 import { pageTitle } from './swarm/Stage';
 import { paced } from './launchPace';
-import { loadImage } from './images';
+import { useImg } from './useImg';
 import { portraitSrc } from '@/world/atlas';
 import { AgentCloud, iconSrc, type CloudNode } from './swarm/Cloud';
 import { laneNode, photoIndex, rowNode } from './swarm/cloud-nodes';
@@ -167,17 +167,6 @@ function Ripple({ x, y }: { x: number; y: number }) {
   return <div ref={el} className="ln-ripple" style={{ left: x, top: y }} aria-hidden><i /><i /><i /><span className="ln-door"><b /></span></div>;
 }
 
-/** a portrait or icon through the shared image queue; null until it has loaded (or when there is none) */
-function useImg(src: string | null): string | null {
-  const [ok, setOk] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    setOk(null);
-    if (src) loadImage(src, true).then((img) => live && setOk(img ? src : null));
-    return () => { live = false; };
-  }, [src]);
-  return ok;
-}
 
 /** the site's own icon, for the well-known sources by their main host */
 const ICON_HOST: Record<string, string> = { Devpost: 'devpost.com', GitHub: 'github.com', LinkedIn: 'linkedin.com', Luma: 'lu.ma', Instagram: 'instagram.com', Eventbrite: 'eventbrite.com' };
