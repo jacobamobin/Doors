@@ -67,7 +67,10 @@ export class Table {
   private viewSin = NaN;
   private viewD = NaN;
   private laidOpen: string | null = null;
-  private pinRects: { x: number; z: number; y: number; w: number; h: number }[] = [];
+  private pinRects: { x: number; z: number; y: number; sp: THREE.Sprite; hot: boolean }[] = [];
+  /** every text sprite with its size at a metre: kept a steady size in view */
+  private labels: { sp: THREE.Sprite; w: number; h: number }[] = [];
+  private lw = new THREE.Vector3();
   private pins = new Map<string, THREE.Vector3>();
   private ties: Tie[] = [];
   private pickables: Pickable[] = [];
@@ -77,6 +80,8 @@ export class Table {
   private textures: THREE.Texture[] = [];
   scaleK = 1;
   onExit: () => void = () => {};
+  /** the runner knows where the viewer is: it calls recentre() with their eye and gaze */
+  onRecentre: () => void = () => this.recentre(null, null);
   onSelect: (id: string | null) => void = () => {};
 
   constructor(private snap: XrSnapshot, floorY: number) {
@@ -199,7 +204,7 @@ export class Table {
       label.position.set(at.x, h + 0.022, at.z);
       label.center.set(0.5, 0);
       this.turn.add(label);
-      this.pinRects.push({ x: at.x, z: at.z, y: h, w: label.scale.x, h: label.scale.y + 0.022 });
+      this.pinRects.push({ x: at.x, z: at.z, y: h, sp: label, hot: pin.hot });
     }
   }
 
@@ -257,6 +262,14 @@ export class Table {
    */
   update(eye: THREE.Vector3) {
     this.turn.updateWorldMatrix(true, false);
+    // labels keep their size in view: grow as you step back (never shrink under their size at a metre),
+    // and do not grow with the model when it is scaled up
+    this.labels = this.labels.filter((l) => l.sp.parent);
+    for (const l of this.labels) {
+      l.sp.getWorldPosition(this.lw);
+      const f = Math.min(2.4, Math.max(1, this.lw.distanceTo(eye))) / (l.sp.parent === this.turn ? this.scaleK : 1);
+      l.sp.scale.set(l.w * f, l.h * f, 1);
+    }
     const local = this.turn.worldToLocal(eye.clone());
     const az = Math.atan2(local.x, local.z);
     const el = Math.atan2(local.y, Math.hypot(local.x, local.z));
@@ -279,10 +292,28 @@ export class Table {
     };
     const occ: [number, number, number][] = [];
     const rects: [number, number, number, number][] = [];
-    for (const r of this.pinRects) {
-      const [u, v, dep] = proj(r.x, r.y + r.h, r.z);
-      const [, vb] = proj(r.x, r.y, r.z);
-      rects.push([u - r.w / 2 / dep, v, r.w / dep, Math.max(0, vb - v)]);
+    const seg: number[] = [];
+    const hitsRect = (a: number[]) => rects.some((b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]);
+    // doors' labels first (the open door first): a label that would cover another rises a step on a
+    // longer stem, up to three; one with no room left is hidden (its pin stays)
+    for (const r of [...this.pinRects].sort((a, b) => Number(b.hot) - Number(a.hot))) {
+      const lh = r.sp.scale.y, lw = r.sp.scale.x;
+      let ok = false;
+      for (let k = 0; k < 4 && !ok; k++) {
+        const y = r.y + 0.022 + k * (lh + 0.006);
+        const [u, v, dep] = proj(r.x, y + lh, r.z);
+        const [, vb] = proj(r.x, y, r.z);
+        const box = [u - lw / 2 / dep, v, lw / dep, Math.max(0, vb - v)];
+        if (hitsRect(box)) continue;
+        ok = true;
+        r.sp.position.y = y;
+        // a raised label hangs on a thin line down to its pin
+        if (k > 0) seg.push(r.x, r.y, r.z, r.x, y, r.z);
+        const [, vp] = proj(r.x, r.y, r.z);
+        // the label and its pin below it
+        rects.push(box as [number, number, number, number], [box[0] + box[2] / 2 - 0.004, box[1] + box[3], 0.008, Math.max(0, vp - box[1] - box[3])]);
+      }
+      r.sp.visible = ok;
     }
     const GAP = 0.0015;
     const free = (u: number, v: number, r: number) =>
@@ -290,7 +321,6 @@ export class Table {
       !rects.some(([x, y, w, h]) => u + r > x && u - r < x + w && v + r > y && v - r < y + h);
     const me = this.snap.meId;
     const sorted = [...this.groups].sort((a, b) => Number(b.id === me) - Number(a.id === me) || Number(b.members.some((f) => f.p.inAnswer)) - Number(a.members.some((f) => f.p.inAnswer)) || b.members.length - a.members.length);
-    const seg: number[] = [];
     const sp = FACE * 1.12;
     for (const g of sorted) {
       const open = this.openGroup === g.id;
@@ -336,12 +366,23 @@ export class Table {
           this.pickables.push({ kind: 'more', id: g.id, obj: g.more, r: 0.02 });
         }
         g.more.visible = true;
-        // just under the group's lowest face in the picture: nearer the viewer on the table
-        const p = lowF.sprite.position, dz = (lowF.base / 2 + 0.004) / sinEl;
-        g.more.position.set(p.x + tx * dz, lowF.y, p.z + tz * dz);
-        const [u, v, dep] = proj(g.more.position.x, lowF.y, g.more.position.z);
-        const w = g.more.scale.x / dep, h = g.more.scale.y / dep;
-        rects.push([u - w / 2, v, w, h]);
+        // just under one of the group's faces (the lowest in the picture first), else beside one, so it
+        // always touches its own group and covers no one
+        const shown = g.members.filter((m) => m.sprite.visible).sort((a, b) => proj(b.sprite.position.x, b.y, b.sprite.position.z)[1] - proj(a.sprite.position.x, a.y, a.sprite.position.z)[1]);
+        const cand: [number, number, number][] = [];
+        for (const m of shown) { const p = m.sprite.position, dz = (m.base / 2 + 0.004) / sinEl; cand.push([p.x + tx * dz, m.y, p.z + tz * dz]); }
+        for (const m of shown) { const p = m.sprite.position, dx = m.base / 2 + g.more.scale.x / 2 + 0.004; cand.push([p.x + rx * dx, m.y - m.base / 2, p.z + rz * dx], [p.x - rx * dx, m.y - m.base / 2, p.z - rz * dx]); }
+        let pick = cand[0], box: number[] | null = null;
+        for (const c of cand) {
+          const [u, v, dep] = proj(c[0], c[1], c[2]);
+          const w = g.more.scale.x / dep, h = g.more.scale.y / dep;
+          const b = [u - w / 2, v, w, h];
+          const clear = !hitsRect(b) && !occ.some(([ou, ov, or]) => ou + or > b[0] && ou - or < b[0] + b[2] && ov + or > b[1] && ov - or < b[1] + b[3]);
+          if (clear) { pick = c; box = b; break; }
+          if (!box) box = b;
+        }
+        g.more.position.set(pick[0], pick[1], pick[2]);
+        if (box) rects.push(box as [number, number, number, number]);
       }
     }
     const geo = new THREE.BufferGeometry();
@@ -440,14 +481,21 @@ export class Table {
 
   /* ---------- the controls in front of the table ---------- */
   private buildButtons() {
-    const row: [string, string, number][] = [['less', '−', -0.12], ['more', '+', -0.05], ['exit', 'Exit', 0.07]];
-    for (const [id, text, x] of row) {
-      const b = this.textSprite([text], { bold: true, pill: true, accent: id === 'exit', big: true });
-      b.position.set(x, 0.05, TABLE_R + 0.1);
+    // − + Recentre Exit, side by side in front of the table at a reach you can pinch
+    const row: [string, string][] = [['less', '−'], ['more', '+'], ['recentre', 'Recentre'], ['exit', 'Exit']];
+    const made = row.map(([id, text]) => ({ id, b: this.textSprite([text], { bold: true, pill: true, accent: id === 'exit', big: true }) }));
+    const GAP = 0.014;
+    const total = made.reduce((w, m) => w + m.b.scale.x, 0) + GAP * (made.length - 1);
+    let x = -total / 2;
+    for (const { id, b } of made) {
+      b.position.set(x + b.scale.x / 2, 0.05, TABLE_R + 0.1);
+      x += b.scale.x + GAP;
       this.root.add(b);
       this.buttons.push(b);
-      this.pickables.push({ kind: 'button', id, obj: b, r: 0.03 });
+      this.pickables.push({ kind: 'button', id, obj: b, r: Math.max(0.025, b.scale.y * 0.7) });
     }
+    // the buttons keep their size: they sit side by side
+    this.labels = this.labels.filter((l) => !this.buttons.includes(l.sp));
   }
 
   /* ---------- selection ---------- */
@@ -486,6 +534,10 @@ export class Table {
     }
   }
   get current() { return this.selected; }
+  buttonBoxes(camera: THREE.Camera, w: number, h: number) {
+    const v = new THREE.Vector3();
+    return this.buttons.map((b, i) => { b.getWorldPosition(v); v.project(camera); return { i, x: Math.round((v.x * 0.5 + 0.5) * w), y: Math.round((-v.y * 0.5 + 0.5) * h) }; });
+  }
   /** for automated checks: each shown face and "+N" as drawn by this camera (centre and radius in px) */
   drawn(camera: THREE.Camera, w: number, h: number) {
     const v = new THREE.Vector3(), e = new THREE.Vector3();
@@ -512,8 +564,11 @@ export class Table {
       const t = w.clone().sub(origin).dot(dir);
       if (t <= 0) continue;
       const d = origin.clone().addScaledVector(dir, t).distanceTo(w);
-      const r = p.r * (p.kind === 'face' ? this.scaleK : 1) * 1.15;
-      if (d < r && t < bestT) { best = p; bestT = t; }
+      // a look-and-pinch lands a degree or two off: anything within 1.5° of the ray counts, and of
+      // those the one nearest the ray (by angle) wins, buttons first when they tie
+      const r = p.r * (p.kind === 'face' ? this.scaleK : 1);
+      const ang = Math.max(0, d - r) / t;
+      if (ang < 0.026 && ang + (p.kind === 'button' ? -0.001 : 0) < bestT) { best = p; bestT = ang; }
     }
     return best;
   }
@@ -525,6 +580,7 @@ export class Table {
     // "+N" opens its group to four rings (or folds it again); the next update lays it out
     else if (hit.kind === 'more') this.openGroup = this.openGroup === hit.id ? null : hit.id;
     else if (hit.id === 'exit') this.onExit();
+    else if (hit.id === 'recentre') this.onRecentre();
     else this.setScale(this.scaleK * (hit.id === 'more' ? 1.25 : 0.8));
   }
   openFor(id: string) {
@@ -532,12 +588,28 @@ export class Table {
     const g = id === '*' ? [...this.groups].sort((a, b) => b.members.length - a.members.length)[0] : this.faces.get(id)?.group;
     if (g) this.openGroup = this.openGroup === g.id ? null : g.id;
   }
+  /**
+   * Put the table back the way it started: its map turned as the map was, at its first size and, given
+   * the viewer's eye and gaze, a metre in front of them at table height, its near side toward them.
+   */
+  recentre(eye: THREE.Vector3 | null, gaze: THREE.Vector3 | null) {
+    this.turn.rotation.y = -this.snap.heading;
+    this.setScale(1);
+    if (eye && gaze) {
+      const fx = gaze.x, fz = gaze.z, n = Math.hypot(fx, fz);
+      if (n > 1e-3) {
+        this.root.position.set(eye.x + (fx / n) * TABLE_D, this.root.position.y, eye.z + (fz / n) * TABLE_D);
+        this.root.rotation.y = Math.atan2(-fx / n, -fz / n);
+      }
+    }
+    this.viewAz = NaN;
+  }
   rotateBy(rad: number) { this.turn.rotation.y += rad; }
   setScale(k: number) {
     this.scaleK = Math.min(MAX_SCALE, Math.max(MIN_SCALE, k));
     this.turn.scale.setScalar(this.scaleK);
     this.plate.scale.set(this.scaleK, 1, this.scaleK);
-    for (const b of this.buttons) b.position.z = (TABLE_R + 0.05) * this.scaleK + 0.05;
+    for (const b of this.buttons) b.position.z = (TABLE_R + 0.05) * this.scaleK + 0.06;
   }
 
   /* ---------- helpers ---------- */
@@ -547,12 +619,13 @@ export class Table {
   }
   /** a camera-facing label drawn on a canvas; its size is in metres */
   private textSprite(lines: string[], o: { bold?: boolean; pill?: boolean; accent?: boolean; big?: boolean; card?: boolean }): THREE.Sprite {
-    const px = o.card ? 30 : o.big ? 34 : 26;
-    const pad = o.card ? 28 : 18;
+    // drawn at twice the pixels for a sharp edge in a headset; the sprite's metres stay set by k below
+    const px = (o.card ? 30 : o.big ? 34 : 26) * 2;
+    const pad = (o.card ? 28 : 18) * 2;
     const cv = document.createElement('canvas');
     const ctx = cv.getContext('2d')!;
     const fonts = lines.map((_, i) => `${i === 0 && (o.bold || o.card) ? 700 : 500} ${i === 0 ? px : px * 0.82}px Inter, system-ui, sans-serif`);
-    const maxW = o.card ? 760 : 900;
+    const maxW = (o.card ? 760 : 900) * 2;
     // wrap the card's lines; labels stay on one line each
     const rows: { text: string; font: string; colour: string }[] = [];
     lines.forEach((l, i) => {
@@ -573,12 +646,12 @@ export class Table {
     const h = rows.reduce((s, r) => s + lh(r), 0);
     cv.width = Math.ceil(w + pad * 2);
     cv.height = Math.ceil(h + pad * 1.4);
-    const radius = o.pill && rows.length === 1 ? cv.height / 2 : 22;
+    const radius = o.pill && rows.length === 1 ? cv.height / 2 : 44;
     ctx.fillStyle = o.pill && o.accent ? ACCENT : 'rgba(255,255,255,0.96)';
     ctx.beginPath();
     ctx.roundRect(0, 0, cv.width, cv.height, radius);
     ctx.fill();
-    if (!(o.pill && o.accent)) { ctx.strokeStyle = 'rgba(20,20,30,0.12)'; ctx.lineWidth = 2; ctx.stroke(); }
+    if (!(o.pill && o.accent)) { ctx.strokeStyle = 'rgba(20,20,30,0.14)'; ctx.lineWidth = 4; ctx.stroke(); }
     let y = pad * 0.7;
     ctx.textBaseline = 'top';
     ctx.textAlign = 'center';
@@ -593,11 +666,14 @@ export class Table {
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 4;
     this.textures.push(tex);
-    const mat = new THREE.SpriteNodeMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: !o.card });
+    // over the buildings: a label half hidden by a tower cannot be read
+    const mat = new THREE.SpriteNodeMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: false });
     const sp = new THREE.Sprite(mat);
-    // about 1 mm per 4 canvas px: a 26 px label line is ~7 mm tall at arm's length plus a metre
-    const k = o.card ? 0.00034 : o.big ? 0.0004 : 0.0003;
+    // a label's first line is about 1.5 cm tall at a metre (about 0.9°, an easy read in a headset); the
+    // card's lines a little more; update() keeps that size in view as you lean in or step back
+    const k = (o.card ? 0.00052 : o.big ? 0.00052 : 0.00045) / 2;
     sp.scale.set(cv.width * k, cv.height * k, 1);
+    this.labels.push({ sp, w: cv.width * k, h: cv.height * k });
     sp.renderOrder = o.card ? 10 : 3;
     if (!o.card) this.disposables.push(mat);
     return sp;
@@ -622,8 +698,18 @@ export async function runImmersive(session: XRSession, hooks: XrHooks, done: () 
   await renderer.init();
   const table = new Table(hooks.snapshot(), floor ? 0 : -EYE);
   const camera = new THREE.PerspectiveCamera(60, 1, 0.02, 40);
-  const eyeV = new THREE.Vector3();
+  const eyeV = new THREE.Vector3(), gazeV = new THREE.Vector3();
   table.onExit = () => { void session.end(); };
+  // Recentre: the table a metre in front of where you look now (the session's origin may face anywhere)
+  const xrCam = () => renderer.xr.getCamera();
+  // from the frame's own viewer pose (the three camera only catches up inside render)
+  let pose: XRViewerPose | null = null;
+  table.onRecentre = () => {
+    if (!pose) { table.recentre(null, null); return; }
+    const m = new THREE.Matrix4().fromArray(pose.transform.matrix);
+    table.recentre(eyeV.setFromMatrixPosition(m).clone(), gazeV.set(0, 0, -1).transformDirection(m).clone());
+  };
+  let placed = false;
   table.onSelect = (id) => hooks.select?.(id);
 
   // pinches: a short one is a tap; held ones turn (one hand) or scale (two hands)
@@ -681,8 +767,13 @@ export async function runImmersive(session: XRSession, hooks: XrHooks, done: () 
         if (a.last && b.last) table.setScale(scale0 * (a.last.distanceTo(b.last) / spread0));
       }
     }
-    // the fans face the viewer: from the headset's own camera
-    table.update(renderer.xr.getCamera().getWorldPosition(eyeV));
+    // the first frame with a head pose puts the table in front of you
+    const r = ref();
+    pose = frame && r ? frame.getViewerPose(r) ?? null : null;
+    if (!placed && pose) { placed = true; table.onRecentre(); }
+    // the fans and labels face the viewer: from the headset's own camera
+    if (pose) { const p = pose.transform.position; eyeV.set(p.x, p.y, p.z); } else xrCam().getWorldPosition(eyeV);
+    table.update(eyeV);
     renderer.render(table.scene, camera);
   });
   session.addEventListener('end', () => {
@@ -789,6 +880,9 @@ export async function runEmulated(hooks: XrHooks, done: () => void) {
     },
     /** open (or fold) a group by one of its people */
     open: (id: string) => table.openFor(id),
+    recentre: () => table.onRecentre(),
+    /** the buttons' screen boxes, for clicking them in checks */
+    buttons: () => table.buttonBoxes(camera, wrap.clientWidth, wrap.clientHeight),
   };
   renderer.setAnimationLoop(() => { table.update(camera.position); renderer.render(table.scene, camera); });
 }
