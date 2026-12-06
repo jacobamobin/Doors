@@ -116,6 +116,14 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   /** render on demand (see `asleep`): until this time the map updates and draws every frame */
   let wakeUntil = performance.now() + 4000;
   const wake = (ms = 1500) => { wakeUntil = Math.max(wakeUntil, performance.now() + ms); };
+  /**
+   * Something is still easing to where it is going (faces fanning, people moving, fades): the map stays
+   * awake until a frame finds it landed, however long frames take to come (a hidden or covered window
+   * gets none, and a timer alone would let the map sleep with faces caught mid-way). Capped, so a value
+   * that never quite lands cannot keep it awake for good.
+   */
+  let restless = false, restlessFrames = 0;
+  const stir = () => { restless = true; wake(300); };
 
   const scene = new THREE.Scene();
   scene.background = GROUND.clone();
@@ -449,6 +457,17 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   /** people are the hero: you largest, then people you know, one hop, everyone else */
   const TIER_PX = [0.78, 1, 1.24, 1.5];
   const dotPx = (p: PersonSprite) => faceBase * TIER_PX[p.tier] * (p.tda > 0.05 && p.da < 0.95 ? 1 - 0.22 * Math.min(1, (1 - p.da) / 0.7) : 1) * (1 + p.em * 0.22) * (1 + p.lift * 0.18);
+  /**
+   * Where a face is drawn in the world: its place plus its stack or fan offset. An offset that would put
+   * it under the ground (a fan's lower rows, close in) slides it along the camera's ray instead, so it
+   * lands on the same pixel, still above the street (a clamped height would draw it somewhere else).
+   */
+  const faceAt = (p: PersonSprite, out: THREE.Vector3, lift = 0) => {
+    out.set(p.x + p.ox, p.y + 6 + p.oy + lift * 6, p.z + p.oz);
+    const cp = camera.position;
+    if (out.y < 4 && cp.y > 4) { const t = (cp.y - 4) / (cp.y - out.y); out.set(cp.x + (out.x - cp.x) * t, 4, cp.z + (out.z - cp.z) * t); }
+    return out;
+  };
   let births = 0;
   /** a face's arrival: from the panel's edge, where the agents work, along a lifted arc to its place */
   function bear(p: PersonSprite, k: number) {
@@ -641,10 +660,15 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       // never a "+1": one more face is cleaner than a chip
       const shown = n === STACK + 1 ? n : STACK;
       const sz = faceBase;
-      const fanning = n > 1 && (gate > 0 || open);
+      // a face standing alone keeps its place, unless a fan already took it: then it steps to the
+      // nearest free slot (on a leader) rather than drawing over someone
+      const r0 = Math.max(sz * TIER_PX[c.head.tier], dotPx(c.head)) / 2;
+      const pushed = n === 1 && gate > 0 && !free(c.x, c.y, r0);
+      const fanning = (n > 1 && (gate > 0 || open)) || pushed;
       const prev = fanEase.get(c.head.id) ?? { f: 0, n: 0 };
       const fe = prev.f + ((fanning ? 1 : 0) - prev.f) * k, ne = prev.n + ((fanning || n === 1 ? nameRoom : 0) - prev.n) * k;
       fanEase.set(c.head.id, { f: fe, n: ne });
+      if (Math.abs((fanning ? 1 : 0) - fe) > 0.01 || Math.abs((fanning || n === 1 ? nameRoom : 0) - ne) > 0.01) settling = true;
       // one ring mid-zoom, two close in, four once opened; spaced for the largest face so none touch
       const maxRing = open ? 4 : gate >= 0.5 ? 2 : 1;
       const slots = 1 + 3 * maxRing * (maxRing + 1);
@@ -652,11 +676,11 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       const sp = nameRoom > 0.5 && fanning ? Math.max(sz * big * 1.3, 64) : sz * big * 1.1;
       const sy = nameRoom > 0.5 && fanning ? 1.25 : 1;
       const at: ([number, number] | null)[] = [];
-      // a face standing alone keeps its place on the map (and its room)
-      if (n === 1) { const p = c.members[0]; occ.push([c.x, c.y, (sz * TIER_PX[p.tier]) / 2]); }
+      if (n === 1 && !pushed) occ.push([c.x, c.y, r0]);
       let placed = 0, low = 0;
       c.members.forEach((p, i) => {
-        const r = (sz * TIER_PX[p.tier]) / 2;
+        // room for the face as drawn (an answer's people and the hovered face are drawn larger)
+        const r = Math.max(sz * TIER_PX[p.tier], dotPx(p)) / 2;
         let slot: [number, number] | null = null;
         if (fanning) {
           for (let j = 0; j < slots && !slot; j++) {
@@ -690,19 +714,31 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         if (fanning && slot) fanK.set(p.id, fe);
       });
       // close in, everyone placed is named, a face standing alone too
-      if (placed > 1 || (n === 1 && nameRoom > 0.5)) fans.push({ head: c.head.id, ax: c.x, ay: c.y, fe, ne, ids: c.members.filter((_, i) => at[i]).map((p) => p.id) });
+      if (placed > 1 || pushed || (n === 1 && nameRoom > 0.5)) fans.push({ head: c.head.id, ax: c.x, ay: c.y, fe, ne, ids: c.members.filter((_, i) => at[i]).map((p) => p.id) });
       const more = fanning ? n - placed : n - shown;
       if (more > 0) {
         const b = chipFor(chips++);
         b.dataset.head = c.head.id;
         if (fanning) {
-          // in the first free spot round the fan (under it if it can): the rest of the group, opened by a click
+          // pinned to the fan's outer edge: under it (below the names) if that is free, else the first
+          // free spot round its rim; never out among other groups, where it reads as theirs
           b.dataset.last = '';
           b.textContent = `+${more} more`;
           b.title = `${n} people here: show more`;
-          let cx = c.x, cy = c.y + low + 16 + (ne > 0.5 ? 16 : 0);
-          if (!free(cx, cy, 22)) for (let j = 1; j < HEX.length; j++) { const x = c.x + HEX[j][0] * sp, y = c.y + HEX[j][1] * sp * sy; if (free(x, y, 22)) { cx = x; cy = y; break; } }
-          occ.push([cx, cy, 22]);
+          const nameH = ne > 0.5 ? 15 : 0;
+          // a chip is a pill about 64 x 20: three small discs along it
+          const pill = (x: number, y: number) => free(x - 22, y, 10) && free(x, y, 10) && free(x + 22, y, 10);
+          // the group's faces, lowest first: the chip goes just under one of them (under its name), else
+          // just beside one, so it always touches its own group
+          const faces: [number, number, number][] = [];
+          c.members.forEach((p, i) => { const sl = at[i]; if (sl) faces.push([c.x + sl[0], c.y + sl[1], Math.max(sz * TIER_PX[p.tier], dotPx(p)) / 2]); });
+          faces.sort((a, b) => b[1] - a[1]);
+          let cx = faces.length ? faces[0][0] : c.x, cy = faces.length ? faces[0][1] + faces[0][2] + nameH + 14 : c.y + low + 14;
+          const near: [number, number][] = [];
+          for (const [x, y, r] of faces) near.push([x, y + r + nameH + 14]);
+          for (const [x, y, r] of faces) near.push([x - r - 38, y], [x + r + 38, y]);
+          for (const [x, y] of near) if (pill(x, y)) { cx = x; cy = y; break; }
+          occ.push([cx - 22, cy, 10], [cx, cy, 10], [cx + 22, cy, 10]);
           b.style.transform = `translate3d(${cx.toFixed(1)}px, ${cy.toFixed(1)}px, 0) translate(-50%, -50%)`;
         } else {
           b.dataset.last = c.members[Math.min(n, shown) - 1].id;
@@ -717,7 +753,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       }
     }
     for (const id of fanEase.keys()) if (!stacks.some((c) => c.head.id === id)) fanEase.delete(id);
-    if (settling) wake(300);
+    if (settling) stir();
     for (let i = chips; i < chipPool.length; i++) { chipPool[i].style.opacity = '0'; chipPool[i].style.pointerEvents = 'none'; }
   }
   /** leaders from each fanned face to the group's place (under the faces, fading in with the fan) */
@@ -725,7 +761,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     let d = '';
     if (dotsOn()) for (const f of fans) {
       if (f.fe < 0.2) continue;
-      for (const id of f.ids.slice(1)) {
+      for (const id of f.ids) {
         const p = sprites.get(id);
         if (!p || !p.onScreen || p.so < 0.4) continue;
         const dx = p.sx - f.ax, dy = p.sy - f.ay, L = Math.hypot(dx, dy), r = dotPx(p) / 2;
@@ -823,7 +859,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         if (a < 0.003 || p.hidden || chipped.has(p.id)) continue;
         const d = dotPool[i] ?? (dotPool[i] = { x: 0, y: 0, z: 0, size: 0, tile: 0, a: 0, tier: 0, rank: 0, emph: 0, born: -1, bx: 0, by: 0, bz: 0 });
         i++;
-        d.x = p.x + p.ox; d.y = Math.max(4, p.y + 6 + p.oy + p.lift * 6); d.z = p.z + p.oz; d.size = dotPx(p);
+        faceAt(p, stackV, p.lift);
+        d.x = stackV.x; d.y = stackV.y; d.z = stackV.z; d.size = dotPx(p);
         d.tile = p.tile; d.a = a; d.dim = dim; d.tier = p.tier; d.rank = p.rank;
         d.pass = p.pass ?? 0;
         d.emph = Math.max(p.em, p.lift); d.born = p.born; d.bx = p.bx; d.by = p.by; d.bz = p.bz;
@@ -998,7 +1035,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       const p = sprites.get(n.id);
       if (!p) return null;
       // on the city map a tie ends on the face as drawn (its stack offset included)
-      if (dotsOn()) return p.da > 0.05 ? new THREE.Vector3(p.x + p.ox, Math.max(4, p.y + 6 + p.oy), p.z + p.oz) : null;
+      if (dotsOn()) return p.da > 0.05 ? faceAt(p, new THREE.Vector3()) : null;
       return p.s > 0.05 ? new THREE.Vector3(p.x, p.y, p.z) : null;
     }
     const m = markers.get(n.id);
@@ -1012,7 +1049,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     // in a fan each face has its own ties; in a stack they are drawn once, from its top face
     if (p && (fanK.get(p.id) ?? 0) > 0.35) return posOf(n);
     const h = p && dotsOn() && p.head ? sprites.get(p.head) : null;
-    return h && h.da > 0.05 ? new THREE.Vector3(h.x + h.ox, Math.max(4, h.y + 6 + h.oy), h.z + h.oz) : posOf(n);
+    return h && h.da > 0.05 ? faceAt(h, new THREE.Vector3()) : posOf(n);
   }
 
   /** a face's ring radius on screen (px), for ties that stop at the ring */
@@ -1969,7 +2006,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         if (!p || !P || p.so < 0.5) continue;
         // where the face is drawn: a face wholly in the free area needs no chip; one cut by an edge or
         // under the panel counts as off the map (chip only, its face and name hidden)
-        edgeV.set(p.x + p.ox, Math.max(4, p.y + 6 + p.oy), p.z + p.oz).project(camera);
+        faceAt(p, edgeV).project(camera);
         const behind = edgeV.z > 1;
         let sx = (edgeV.x * 0.5 + 0.5) * W, sy = (-edgeV.y * 0.5 + 0.5) * H;
         const r = dotPx(p) / 2 + (was.has(node.id) ? 14 : 2);
@@ -2232,12 +2269,15 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
    * Anything that can change the picture wakes it for a moment (input, the store, the UI's calls, photos
    * and areas landing, a resize); flights, drags, streaming tiles and the build keep it awake.
    */
-  const asleep = () => !forcing() && performance.now() > wakeUntil && !rig.flying && !rig.active && rooms().phase === 'ready' && !cityTiles.busy && !skyline.busy && !inXr;
+  const asleep = () => !forcing() && performance.now() > wakeUntil && (!restless || restlessFrames > 900) && !rig.flying && !rig.active && rooms().phase === 'ready' && !cityTiles.busy && !skyline.busy && !inXr;
   for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'keydown', 'touchstart', 'touchmove'] as const) host.addEventListener(ev, () => wake(), { passive: true });
   window.addEventListener('keydown', () => wake(), { passive: true });
   atlas.onChange = () => wake(400);
   const unTick = clock.onTick((dt, now) => {
     if (asleep()) return;
+    // judged afresh each frame: this tick and the draw after it set it again if anything still moves
+    restlessFrames = restless ? restlessFrames + 1 : 0;
+    restless = false;
     healCity(dt); // first: a lost camera must not stop the rest of the frame
     const ws = wantSpacing();
     if (!netOn && !rig.flying && Math.abs(ws - spacing) / spacing > 0.08) { spacing = ws; layoutDirty = true; }
@@ -2280,7 +2320,9 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       p.a += (p.ta - p.a) * Math.min(1, dt * 7);
       p.lift += ((hoverId === p.id ? 1 : 0) - p.lift) * Math.min(1, dt * 12);
       p.hidden = dragging?.kind === 'person' && dragging.id === p.id;
-      if (Math.abs(p.tda - p.da) > 0.01) wake(300);
+      // still moving to a new place (a zoom respaces the map), fading or easing in size: stay awake,
+      // or the map sleeps with faces caught mid-way, piled on each other
+      if (Math.abs(p.tda - p.da) > 0.01 || Math.abs(p.tx - p.x) + Math.abs(p.ty - p.y) + Math.abs(p.tz - p.z) > 0.3 || Math.abs(p.vx) + Math.abs(p.vz) > 0.5 || Math.abs(p.tem - p.em) > 0.01 || Math.abs((hoverId === p.id ? 1 : 0) - p.lift) > 0.01) stir();
       p.da += (p.tda - p.da) * Math.min(1, dt * 5);
       p.em += (p.tem - p.em) * Math.min(1, dt * 6);
       if (dotsOn() && p.born === -1 && p.tda > 0.05) bear(p, births++);
@@ -2290,7 +2332,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     const pinScale = cityView ? 1 + Math.max(0, rig.current().distance - 12000) / 2600 : 1;
     for (const m of markers.values()) {
       for (let i = 0; i < sub; i++) [m.rise, m.vr] = spring(m.rise, m.vr, m.tr, 34, 0.55, h);
-      if (Math.abs(m.ta - m.alpha) > 0.01) wake(300);
+      if (Math.abs(m.ta - m.alpha) > 0.01 || Math.abs(m.tr - m.rise) > 0.005) stir();
       m.alpha += (m.ta - m.alpha) * Math.min(1, dt * 6);
       { const gp = m.group.position, f = Math.min(1, dt * 5); gp.x += (m.spot.x - gp.x) * f; gp.z += (m.spot.z - gp.z) * f; }
       // from the whole-GTA height a room is a small accent pin: it grows with the camera's distance
@@ -2425,7 +2467,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     writeDots();
     // screen cache for picking, labels and the hover tag
     for (const p of list) {
-      const s = asDots ? project(v3.set(p.x + p.ox, Math.max(4, p.y + 6 + p.oy + p.lift * 6), p.z + p.oz)) : project(v3.set(p.x, p.y + p.lift * 6, p.z));
+      const s = asDots ? project(faceAt(p, v3, p.lift)) : project(v3.set(p.x, p.y + p.lift * 6, p.z));
       p.sx = s.x; p.sy = s.y; p.sz = v3.z; p.onScreen = s.ok && (asDots ? p.da * p.so > 0.3 && (p.born < 0 || dotClock() - p.born > 1.1) : p.a > 0.01);
     }
     // the stacks' "+N" chips sit just right of the last face as drawn (faces ease; a chip placed from
