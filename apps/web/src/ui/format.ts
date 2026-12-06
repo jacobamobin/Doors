@@ -16,3 +16,6 @@ export function plain(s: string | null | undefined): string | null {
   const letters = (t.match(/\p{L}/gu) ?? []).length;
   return letters >= Math.min(3, t.length) && letters / t.length > 0.4 ? t : null;
 }
+
+/** a name with zero-width and other invisible characters taken out; empty means nothing a person can read */
+export const visibleName = (n: string | null | undefined): string => (n ?? '').replace(/[­͏ᅟᅠ᠎​-‏‪-‮⁠-⁯ㅤ﻿\s]+/g, ' ').trim();

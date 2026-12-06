@@ -36,6 +36,13 @@ function refsOf(blocks: Block[]): NodeRef[] {
 
 /** Each person once per answer: a door's rows win over a people list naming the same people. */
 function tidy(blocks: Block[]): Block[] {
+  // the answer's words come before its "ask next" chips: a caveat sent after the chips moves above them
+  const ci = blocks.findIndex((b) => b.type === 'chips');
+  if (ci >= 0 && blocks.slice(ci + 1).some((b) => b.type === 'text' || b.type === 'callout')) {
+    const after = blocks.slice(ci + 1);
+    const words: Block[] = after.filter((b) => b.type === 'text' || b.type === 'callout');
+    blocks = [...blocks.slice(0, ci), ...words, blocks[ci], ...after.filter((b) => !words.includes(b))];
+  }
   // a drafted message never opens by itself: next to an intro card it waits behind that card's
   // draft button (which starts from this draft); elsewhere it shows as a button
   const intro = blocks.find((b) => b.type === 'intro');
@@ -53,9 +60,13 @@ function tidy(blocks: Block[]): Block[] {
     .filter((b) => b.type !== 'people' || b.people.length > 0);
 }
 
-/** A drafted message behind a button: opening it is the user's choice. */
+/** a question that asks for an intro or a message ("How do I get introduced to David Vu?") */
+const ASKS_DRAFT = /\b(introduc\w*|intro|draft|write (a )?(message|note|dm)|message to|reach out)\b/i;
+
+/** A drafted message, open at once (the question asked for it); "Hide draft" folds it. */
 function DraftBlock({ name, children }: { name: string | null; children: ReactNode }) {
-  const [open, setOpen] = useState(false);
+  // the agent wrote it because it was asked for: it shows at once, in its app's preview
+  const [open, setOpen] = useState(true);
   return (
     <div className="c-draft">
       <button className={`btn sm ${open ? '' : 'accent'}`} onClick={() => setOpen(!open)}>{open ? 'Hide draft' : `Draft message${name ? ` to ${name.split(' ')[0]}` : ''}`}</button>
@@ -74,7 +85,7 @@ function BlockView({ block, query, cap, next }: { block: Block; query: string; c
     case 'intro': {
       const d = (block as { draft?: Extract<Block, { type: 'draft' }> }).draft;
       const dt = d ? d.target ?? { kind: 'person' as const, id: d.aboutId ?? d.toId } : null;
-      return <IntroCard personId={block.personId} why={block.why} history={block.history} path={block.path} draft={d && dt ? { toId: d.toId, aboutId: d.aboutId, target: dt, mode: d.aboutId ? doorMode(g, dt, query) : 'hi', draft: { ...d.draft } } : undefined} />;
+      return <IntroCard personId={block.personId} why={block.why} history={block.history} path={block.path} openDraft={!!d || ASKS_DRAFT.test(query)} draft={d && dt ? { toId: d.toId, aboutId: d.aboutId, target: dt, mode: d.aboutId ? doorMode(g, dt, query) : 'hi', draft: { ...d.draft } } : undefined} />;
     }
     case 'path': return <PathView from={block.fromId && g.people[block.fromId] ? block.fromId : g.meId} to={block.toId} given={block.steps} />;
     case 'event': return <><EventCard eventId={block.eventId} /><Note text={block.note} /></>;
@@ -177,7 +188,8 @@ export function AnswerView({ answer }: { answer: Answer }) {
     // measured against the room the card can have, not its height while it is still growing open
     // (which used to fold every list to one row on a short screen)
     const room = () => Math.max(card.clientHeight, card.parentElement?.clientHeight ?? 0);
-    const check = () => { if (card.scrollHeight > room() + 1) setFit((f) => Math.min(FIT_MAX, Math.max(f, fit + 1))); };
+    // an open draft scrolls inside the card: it never makes the answer above it compact
+    const check = () => { if (card.querySelector('.msg')) return; if (card.scrollHeight > room() + 1) setFit((f) => Math.min(FIT_MAX, Math.max(f, fit + 1))); };
     check();
     // the card grows open and its rows animate in: look again as its size settles
     const ro = new ResizeObserver(check);
