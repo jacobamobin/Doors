@@ -31,6 +31,14 @@ let timer: ReturnType<typeof setInterval> | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
 const sid = () => (isFixture() ? null : useRooms.getState().sessionId);
+/**
+ * Whether this session has an account on this device (SignUp saves it under 'doors:account'). The server keeps
+ * StreetPass per person, and a picked public profile is shared by everyone who picks it, so for a signed-out
+ * visitor its switch and passes are someone else's: they see Off and no passes (sample ones in ?demo=1 aside).
+ */
+export function signedIn(): boolean {
+  try { const v = JSON.parse(localStorage.getItem('doors:account') ?? 'null'); return !!v && v.sessionId === useRooms.getState().sessionId; } catch { return false; }
+}
 const torontoDay = (iso: string) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto' }).format(new Date(iso));
 export const isToday = (p: Pass) => torontoDay(p.lastAt) === torontoDay(new Date().toISOString());
 const key = (p: Pass) => `${p.personId}|${p.eventId ?? ''}|${torontoDay(p.firstAt)}`;
@@ -91,12 +99,14 @@ export const useStreetPass = create<SpState>((set, get) => {
       const r = await fetch(`/api/sessions/${id}/streetpass`).catch(() => null);
       if (!r?.ok) return;
       const j = (await r.json()) as { enabled: boolean; encounters: Pass[] };
-      apply(j.encounters ?? [], !!j.enabled);
+      const mine = signedIn();
+      apply(mine ? j.encounters ?? [] : (j.encounters ?? []).filter((p) => p.demo), mine && !!j.enabled);
       loop();
     },
     async setEnabled(on) {
       const id = sid();
       if (!id || get().busy) return;
+      if (!signedIn()) return; // StreetPass needs an account; the panel shows the note instead
       if (on && !useRooms.getState().located) { set({ error: 'Turn location on first: StreetPass only works while your location is shared.' }); return; }
       set({ busy: true, error: null });
       try {

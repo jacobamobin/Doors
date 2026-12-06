@@ -2,7 +2,8 @@
 /** StreetPass: the switch next to location, the panel of passes (today's as a strip, earlier ones as rows), and the new-pass toast. */
 import { useEffect, useState } from 'react';
 import { useRooms } from '@/state/store';
-import { isToday, useStreetPass, type Pass } from '@/state/streetpass';
+import { isToday, signedIn, useStreetPass, type Pass } from '@/state/streetpass';
+import { NeedsAccount } from './AccountPreviews';
 import { Avatar } from './Avatar';
 import { openPerson } from './openPerson';
 
@@ -68,7 +69,8 @@ export function StreetPassPanel() {
   const view = useRooms((x) => x.view);
   const ask = useRooms((x) => x.ask);
   const [sure, setSure] = useState(false);
-  useEffect(() => { if (!s.open) setSure(false); }, [s.open]);
+  const [note, setNote] = useState(false);
+  useEffect(() => { if (!s.open) { setSure(false); setNote(false); } }, [s.open]);
   useEffect(() => {
     if (!s.open) return;
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') s.setOpen(false); };
@@ -87,7 +89,7 @@ export function StreetPassPanel() {
       <header className="sp-hd">
         <div className="sp-title">StreetPass</div>
         <span className={`sp-st ${state}`}>{STATE_WORDS[state]}</span>
-        <button role="switch" aria-checked={s.enabled} className={`sp-switch ${s.enabled ? 'on' : ''}`} disabled={s.busy} onClick={() => void s.setEnabled(!s.enabled)} aria-label={s.enabled ? 'Turn StreetPass off' : 'Turn StreetPass on'}><i /></button>
+        <button role="switch" aria-checked={s.enabled} className={`sp-switch ${s.enabled ? 'on' : ''}`} disabled={s.busy} onClick={() => (signedIn() ? void s.setEnabled(!s.enabled) : setNote(true))} aria-label={s.enabled ? 'Turn StreetPass off' : 'Turn StreetPass on'}><i /></button>
         <button className="x" aria-label="Close" onClick={() => s.setOpen(false)}>
           <svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
         </button>
@@ -115,6 +117,7 @@ export function StreetPassPanel() {
           ? <button className="btn xs danger" disabled={s.busy} onClick={() => { void s.forget(); setSure(false); }}>Delete {s.passes.length} passes</button>
           : <button className="btn xs ghost" onClick={() => setSure(true)}>Forget my passes</button>)}
       </footer>
+      {note && <NeedsAccount onClose={() => setNote(false)} />}
     </section>
   );
 }

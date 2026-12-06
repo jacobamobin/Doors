@@ -111,7 +111,7 @@ function PassPhone({ side, me }: { side: 'you' | 'sam'; me: { src: string | null
 }
 
 /** "StreetPass needs an account": a small note over the panel, nothing more. It turns nothing on and sends nothing. */
-function NeedsAccount({ onClose }: { onClose: () => void }) {
+export function NeedsAccount({ onClose }: { onClose: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const back = document.activeElement as HTMLElement | null;

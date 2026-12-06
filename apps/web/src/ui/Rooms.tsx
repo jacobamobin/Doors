@@ -17,7 +17,7 @@ import { HereNow } from './HereNow';
 import { useCity } from '@/state/city';
 import { CityCard } from './CityCard';
 import { Companion } from './Companion';
-import { DoorIntro, DoorPass } from './DoorIntro';
+import { DoorPass } from './DoorIntro';
 import { Lightbox } from './Posts';
 import { worldChunk } from '@/state/chunk';
 import { WorldSync } from './WorldSync';
@@ -131,7 +131,6 @@ export function Rooms() {
       <HowItWorks />
       <Launch />
       <DoorPass />
-      <DoorIntro />
     </>
   );
 }
