@@ -201,8 +201,8 @@ async function loadSwarm(sessionId: string): Promise<Swarm> {
   const runQ = sql()<{ status: string; payload: Record<string, unknown> | null; result: Record<string, unknown> | null; created_at: Date; locked_at: Date | null; finished_at: Date | null }[]>`
     select status, payload, result->'data' as result, created_at, locked_at, finished_at from jobs where dedupe_key = ${'swarm_run:' + sessionId}`;
   // Before the worker claims the run: a picked session's configured run size, so the first response already has its real maxWidth.
-  const profQ = sql()<{ devpost: string | null; github: string | null; site: string | null; status: string | null; profiles: unknown; links: unknown; dp: boolean; gh: boolean }[]>`
-    select p.devpost, p.github, p.site, j.status, j.result->'data'->'profiles' as profiles,
+  const profQ = sql()<{ devpost: string | null; github: string | null; site: string | null; status: string | null; profiles: unknown; links: unknown; social: unknown; dp: boolean; gh: boolean }[]>`
+    select p.devpost, p.github, p.site, j.status, to_jsonb(p)->'social' as social, j.result->'data'->'profiles' as profiles,
       (select json_agg(json_build_object('platform', l.platform, 'url', l.url, 'stored', exists (select 1 from sources x where x.url = l.url and length(coalesce(x.markdown, '')) > 200))) from person_links l where l.person_id = p.id) as links,
       exists (select 1 from sources x where x.url = 'https://devpost.com/' || p.devpost) as dp,
       exists (select 1 from sources x where x.url in ('https://github.com/' || p.github, 'https://api.github.com/users/' || p.github)) as gh
@@ -244,7 +244,7 @@ async function loadSwarm(sessionId: string): Promise<Swarm> {
 }
 
 /** The picked person's own profiles with their true status (see Swarm.profiles). Pure. */
-export function profilesOf(p: { devpost: string | null; github: string | null; site?: string | null; status: string | null; profiles: unknown; links?: unknown; dp: boolean; gh: boolean }): NonNullable<Swarm['profiles']> {
+export function profilesOf(p: { devpost: string | null; github: string | null; site?: string | null; status: string | null; profiles: unknown; links?: unknown; social?: unknown; dp: boolean; gh: boolean }): NonNullable<Swarm['profiles']> {
   type P = NonNullable<Swarm['profiles']>[number];
   const out: P[] = [];
   const mk = (platform: string, url: string | null, status: P['status'], note: string | null = null): P => ({ platform, url, domain: hostOf(url), status, note });
@@ -258,6 +258,9 @@ export function profilesOf(p: { devpost: string | null; github: string | null; s
   for (const l of links) {
     const platform = l.platform === 'site' ? 'personal' : l.platform;
     if (['github', 'devpost', 'other'].includes(platform) || out.some((x) => x.url === l.url)) continue;
+    // A Bright Data read outside this run (the collector's backlog): blocked with its reason, or read.
+    const so = ((p.social && typeof p.social === 'object' ? p.social : {}) as Record<string, { status?: string; reason?: string }>)[platform === 'twitter' ? 'x' : platform];
+    if (so?.status === 'blocked' && !l.stored) { out.push(mk(platform, l.url, 'blocked', so.reason ?? null)); continue; }
     out.push(mk(platform, l.url, l.stored ? 'recalled' : 'unread'));
   }
   for (const pl of ['linkedin', 'instagram', 'tiktok']) if (!out.some((x) => x.platform === pl)) out.push(mk(pl, null, running ? 'reading' : p.status === 'done' ? 'not linked' : 'unread'));
