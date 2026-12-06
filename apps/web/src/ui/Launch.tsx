@@ -189,6 +189,8 @@ function Banks({ fleet, total, width, inUse, boot }: { fleet: Fleet | null; tota
   const per = fleet?.perGpu || 64;
   // without per-lane events, the run's own count of slots in use lights that many (which slot is not reported)
   const countOnly = !lanes.length && inUse != null;
+  // slots inside the run's width are lit (open) as soon as the width is known, before any is in use
+  const open = (g: number) => (width == null ? 0 : Math.max(0, Math.min(per, width - g * per)));
   const halves = Array.from({ length: Math.max(1, Math.ceil(total / per)) }, (_, g) => g);
   return (
     <div className={`ln-banks ${boot ? 'boot' : ''}`}>
@@ -197,7 +199,7 @@ function Banks({ fleet, total, width, inUse, boot }: { fleet: Fleet | null; tota
         const busy = countOnly ? Math.max(0, Math.min(slots.length, (inUse ?? 0) - g * per)) : slots.filter((s) => { const a = bySlot.get(s); return !!a && LIVE.includes(a.state); }).length;
         return (
           <div key={g} className="ln-bank">
-            <div className="ln-bank-hd"><b>Slots {slots[0]}–{slots[slots.length - 1]}</b><span className="tnum">{busy} working</span></div>
+            <div className="ln-bank-hd"><b>Slots {slots[0]}–{slots[slots.length - 1]}</b><span className="tnum">{busy} working{width != null && busy === 0 && open(g) > 0 ? ` · ${open(g)} ready` : ''}</span></div>
             <div className="ln-bar" aria-hidden><i style={{ width: `${(100 * busy) / Math.max(1, slots.length)}%` }} /></div>
             <ol className="ln-cells">
               {slots.map((s, i) => {
@@ -268,7 +270,9 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
   const run = swarm?.run;
   const width = run?.width ?? fleet?.width ?? null;
   const t = swarm?.totals;
-  const pages = shown.filter((a) => a.status === 'done' || a.status === 'cached').length;
+  // pages read count every real page the moment it arrives (the list below still streams them in);
+  // recalled ones are counted and marked as recalled
+  const pages = all.filter((a) => a.status === 'done' || a.status === 'cached').length;
   const stored = all.filter((a) => a.status === 'cached').length;
   const recalled = shown.filter((a) => a.status === 'cached').length;
   const projects = t?.projects ?? all.reduce((s, a) => s + (a.found?.projects ?? 0), 0);
@@ -300,7 +304,7 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
         <Banks fleet={fleet} total={total} width={width} inUse={inUse} boot={el < 2400 && !still} />
         <div className="ln-counts">
           {cells.filter(([, v]) => v != null).map(([k, v]) => (
-            <div key={k}><b className="tnum"><Counter value={v as number} /></b><span>{k}</span></div>
+            <div key={k}><b className="tnum"><Counter value={v as number} /></b><span>{k}</span>{k === 'pages read' && stored > 0 && <small className="ln-rec"><em className="sw-mem">memory</em> <span className="tnum">{stored}</span> recalled</small>}</div>
           ))}
         </div>
         <Sites agents={shown} />
