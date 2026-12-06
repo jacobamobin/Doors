@@ -18,7 +18,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const g = await loadGraph(id);
     // the map is being drawn: have the companion's briefing ready by the time it is asked for
     void briefingFor(id).catch(() => null);
-    const sample = g.meId && isDemo(req) ? (await listPasses(g.meId, { demo: true }).catch(() => [])).filter((p) => p.demo && !g.people[p.personId]) : [];
+    const sample = g.meId && isDemo(req) ? (await listPasses({ visitor: '', personId: g.meId }, { demo: true }).catch(() => [])).filter((p) => p.demo && !g.people[p.personId]) : [];
     const samplePasses = sample.map((p) => ({ personId: p.personId, name: p.name, photoUrl: p.photoUrl, role: p.role, eventId: p.eventId, eventName: p.eventName, placeName: p.placeName,
       lat: p.lat, lng: p.lng, firstAt: p.firstAt, lastAt: p.lastAt, minutes: p.minutes, count: p.count, sample: true }));
     return Response.json(samplePasses.length ? { ...g, samplePasses } : g);

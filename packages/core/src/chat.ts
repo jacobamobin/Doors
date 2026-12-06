@@ -155,7 +155,7 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   }
 
   // StreetPass: "Who did I meet today?", "Who did I cross paths with?", "Draft a follow-up to <name>" (the only answers that see sample passes).
-  const sp = await streetPassAnswer(g, text, step, Date.now(), !!a.demo).catch((e) => { console.error('streetpass answer failed', String(e)); return null; });
+  const sp = await streetPassAnswer(g, text, step, Date.now(), !!a.demo, a.sessionId).catch((e) => { console.error('streetpass answer failed', String(e)); return null; });
   if (sp) { emit('answer', { ...sp, blocks: insertAfter(sp.blocks, 'text', passStats(sp.blocks)) } satisfies Answer); emit('done', {}); return; }
 
   // "Who have I built the most with?": teammate edges grouped by person, counted in code (no model, no invented figures).

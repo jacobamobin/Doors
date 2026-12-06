@@ -3,8 +3,7 @@
 import { torontoDate } from './cityq';
 import { callName, pickChannel, type CompanyTier } from './draft';
 import { passWeekday, passDay, minutesLabel, passIsTie } from './passrule';
-import { sql } from './sql';
-import { withAllPasses, type PassOut } from './streetpass';
+import { ownerOf, streetPassEnabled, withAllPasses, type PassOut } from './streetpass';
 import type { Answer, Block, Step } from './blocks';
 import type { Graph } from './types';
 
@@ -53,14 +52,14 @@ function scopeOf(text: string, passes: PassOut[], now = Date.now()): { label: st
   return { label: '', keep: () => true };
 }
 
-export async function streetPassAnswer(g0: Graph, text: string, step: (s: Step) => void, now = Date.now(), demo = false): Promise<Answer | null> {
+export async function streetPassAnswer(g0: Graph, text: string, step: (s: Step) => void, now = Date.now(), demo = false, sessionId = ''): Promise<Answer | null> {
   const fu = FOLLOWUP_RE.exec(text);
   if (!fu && !STREETPASS_RE.test(text)) return null;
   if (!g0.meId) return null;
   // Real passes first; sample passes only in demo mode (?demo=1) when there are no real ones.
-  const { passes } = await withAllPasses(g0, demo);
-  const [opt] = await sql()`select enabled from streetpass_optin where person_id = ${g0.meId}`;
-  const on = !!opt?.enabled;
+  const { passes } = await withAllPasses(g0, sessionId, demo);
+  const owner = sessionId ? await ownerOf(sessionId) : null;
+  const on = owner ? await streetPassEnabled(owner.visitor) : false;
 
   if (fu) {
     const words = fu[1].toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1);

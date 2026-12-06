@@ -278,11 +278,13 @@ async function loadGraphNow(sessionId: string): Promise<Graph> {
           and (e.dst_id in (select node_id from session_items where session_id = ${sessionId} and kind = 'event')
             or e.dst_id in (select id from events where merged_into in (select node_id from session_items where session_id = ${sessionId} and kind = 'event')))`,
     // Real StreetPass encounters of the owner (never sample ones: those only appear inside StreetPass answers).
-    db`select case when x.a_person = s.person_id then x.b_person else x.a_person end as other, x.event_id, x.first_at, x.last_at, x.seconds, x.count,
+    // They belong to this visitor (the account, else the session), not to the public person picked: see streetpass.ts ownerOf.
+    db`with v as (select coalesce((select 'a:' || a.account_id from account_sessions a where a.session_id = ${sessionId} order by a.created_at desc limit 1), 's:' || ${sessionId}::text) as k)
+        select case when x.a_visitor = v.k then x.b_person else x.a_person end as other, x.event_id, x.first_at, x.last_at, x.seconds, x.count,
           ev.name as event_name, pl.name as place_name
-        from sessions s join streetpass_encounters x on (x.a_person = s.person_id or x.b_person = s.person_id) and not x.demo
+        from v join streetpass_encounters x on (x.a_visitor = v.k or x.b_visitor = v.k) and not x.demo
         left join events ev on ev.id = x.event_id left join places pl on pl.id = coalesce(x.place_id, ev.place_id)
-        where s.id = ${sessionId} order by x.last_at desc limit 200`.catch(() => [] as R[]),
+        order by x.last_at desc limit 200`.catch(() => [] as R[]),
   ]);
   const s = sRows[0];
   if (!s) throw new Error('unknown session');

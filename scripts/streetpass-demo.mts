@@ -55,14 +55,14 @@ for (const [who, evName, at, minutes, count] of PLAN) {
   await db`insert into streetpass_encounters (a_person, b_person, event_id, place_id, lat, lng, first_at, last_at, seconds, count, demo, day)
     values (${a}, ${b}, ${ev.id}, ${ev.place_id}, ${ev.lat == null ? null : ev.lat + jitter()}, ${ev.lng == null ? null : ev.lng + jitter()}, ${first}, ${last},
       ${Math.round(minutes * 60)}, ${count}, true, (${first}::timestamptz at time zone 'America/Toronto')::date)
-    on conflict (a_person, b_person, (coalesce(event_id, '00000000-0000-0000-0000-000000000000'::uuid)), day) do update set
+    on conflict (a_person, b_person, (coalesce(event_id, '00000000-0000-0000-0000-000000000000'::uuid)), day) where demo do update set
       first_at = excluded.first_at, last_at = excluded.last_at, seconds = excluded.seconds, count = excluded.count, demo = true`;
   optins.add(p.id);
   n++;
   console.log(`${who} at ${evName} (${p.kind}: ${String(p.evidence).slice(0, 50)}): ${minutes} min x${count}`);
 }
-// Sample opt-ins; a person's real opt-in row is never touched.
-for (const id of optins) await db`insert into streetpass_optin (person_id, enabled, since, demo) values (${id}, true, now(), true) on conflict (person_id) do nothing`;
+// Sample opt-ins (visitor 'demo:<person id>'); a visitor's real opt-in row is never touched.
+for (const id of optins) await db`insert into streetpass_optin (visitor, person_id, enabled, since, demo) values (${'demo:' + id}, ${id}, true, now(), true) on conflict (visitor) do nothing`;
 forgetGraphs();
 console.log(`seeded ${n} sample encounters, ${optins.size} sample opt-ins`);
 await db.end();
