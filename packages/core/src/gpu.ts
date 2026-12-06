@@ -64,17 +64,19 @@ export class GpuLimiter {
     let done = false;
     return () => { if (done) return; done = true; this.inflight--; this.pump(); };
   }
-  trouble() {
+  /** Why the width last halved or was clamped, and when (for the run's width row). */
+  lastTroubleReason: string | null = null;
+  trouble(reason = 'busy') {
     const t = this.now();
     this.lastTrouble = t;
     // One burst of busy answers is one signal: halve at most once every 3 s.
     if (t - this.lastChange < 3000) return;
     const next = Math.max(this.floor, Math.floor(this.width / 2));
-    if (next !== this.width) { this.width = next; this.lastChange = t; }
+    if (next !== this.width) { this.width = next; this.lastChange = t; this.lastTroubleReason = `${reason} at ${new Date().toISOString().slice(11, 19)}Z: width ${next * 2} -> ${next}`; }
   }
   ok(ms: number) {
     this.lat.push(ms); if (this.lat.length > 50) this.lat.shift();
-    if (this.lat.length >= 10 && this.p95() > this.p95Ms) { this.lat = []; this.trouble(); return; }
+    if (this.lat.length >= 10 && this.p95() > this.p95Ms) { const p = this.p95(); this.lat = []; this.trouble(`p95 ${(p / 1000).toFixed(1)} s over ${this.p95Ms / 1000} s`); return; }
     const t = this.now();
     if (this.width < this.cap && t - this.lastTrouble >= this.recoverMs && t - this.lastChange >= this.recoverMs) {
       this.width = Math.min(this.cap, this.width + 8); this.lastChange = t; this.pump();
@@ -83,7 +85,7 @@ export class GpuLimiter {
   /** Hard drop (e.g. the endpoint said model_in_use: other people need the GPU). Recovers through the normal ladder. */
   clamp(n: number, reason: string) {
     const t = this.now(); this.lastTrouble = t; this.lastChange = t;
-    if (this.width > n) { this.width = Math.max(1, n); this.clampedFor = reason; }
+    if (this.width > n) { this.width = Math.max(1, n); this.clampedFor = reason; this.lastTroubleReason = `${reason} at ${new Date().toISOString().slice(11, 19)}Z: clamped to ${n}`; }
   }
   clampedFor: string | null = null;
   /** Slots another process on this endpoint holds (the collector's heartbeat), so our total stays within the cap. */
@@ -138,12 +140,12 @@ export async function gpuCall<T>(schema: z.ZodType<T>, instruction: string, text
   } catch (e) {
     release();
     const name = (e as Error)?.name;
-    if (name === 'TimeoutError' || name === 'AbortError') { lim.trouble(); gpuStats.busy++; throw new GpuBusy('timed out'); }
+    if (name === 'TimeoutError' || name === 'AbortError') { lim.trouble('call timed out'); gpuStats.busy++; throw new GpuBusy('timed out'); }
     gpuStats.failed++;
     throw new GpuDown(`unreachable: ${String((e as Error)?.cause ?? e).slice(0, 120)}`);
   }
   const ms = Date.now() - t0;
-  if (res.status === 409 || res.status === 429 || res.status >= 500) { release(); lim.trouble(); gpuStats.busy++; throw new GpuBusy(`HTTP ${res.status}`); }
+  if (res.status === 409 || res.status === 429 || res.status >= 500) { release(); lim.trouble(`HTTP ${res.status}`); gpuStats.busy++; throw new GpuBusy(`HTTP ${res.status}`); }
   if (!res.ok) { release(); gpuStats.failed++; throw new Error(`HTTP ${res.status}`); }
   const j = (await res.json().catch(() => null)) as { model?: string; usage?: { prompt_tokens?: number; completion_tokens?: number }; choices?: { message?: { content?: string } }[] } | null;
   release();
