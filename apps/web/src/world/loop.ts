@@ -11,6 +11,9 @@ let last = 0;
 let covered = false;
 let lastCovered = 0;
 let paused = false;
+/** true while `__rooms.tick` drives frames by hand: the world must not skip them as idle */
+let forced = false;
+export const forcing = () => forced;
 
 /**
  * While an opaque full-screen UI covers the map, the world draws about once a second (enough to keep
@@ -56,8 +59,11 @@ export function startLoop() {
     ...(w.__rooms ?? {}),
     tick(seconds: number) {
       const steps = Math.max(1, Math.round(seconds * 60));
-      for (let i = 0; i < steps; i++) clock.advance(seconds / steps);
-      render?.();
+      forced = true;
+      try {
+        for (let i = 0; i < steps; i++) clock.advance(seconds / steps);
+        render?.();
+      } finally { forced = false; }
       return clock.now;
     },
     clock,

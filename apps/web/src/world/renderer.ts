@@ -28,7 +28,7 @@ import { CityTiles } from './citytiles';
 import { CameraRig, FLAT_TILT } from './camera';
 import { arcSlot, dry, eventSpots, GTA, ringSlot, placeLatLng, setCityView, type Spot } from './layout';
 import { STAN_HQ, toLatLng, toLocal, distanceM, type LatLng } from './projection';
-import { clearRenderer, setCovered, setPaused, setRenderer, startLoop } from './loop';
+import { clearRenderer, forcing, setCovered, setPaused, setRenderer, startLoop } from './loop';
 import { clearWorld, setWorld, type WorldApi } from './instance';
 import { NetworkLayout } from './network';
 import { CityLayer } from './city';
@@ -112,6 +112,10 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   (renderer.backend as unknown as { device?: { lost: Promise<{ message: string; reason: string }> } }).device?.lost.then((info) => onLost(info.message || info.reason));
   canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); onLost('webgl context lost'); });
   const backend = (renderer.backend as unknown as { isWebGPUBackend?: boolean }).isWebGPUBackend ? 'webgpu' : 'webgl2';
+
+  /** render on demand (see `asleep`): until this time the map updates and draws every frame */
+  let wakeUntil = performance.now() + 4000;
+  const wake = (ms = 1500) => { wakeUntil = Math.max(wakeUntil, performance.now() + ms); };
 
   const scene = new THREE.Scene();
   scene.background = GROUND.clone();
@@ -215,7 +219,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   let city: THREE.Mesh | null = null;
   let origin: LatLng = STAN_HQ;
   let areaFor: LatLng | null = null;
-  ripple.value = 0;
+  // no wave: the city stands at once (the front is set far past everything, so all of it has risen)
+  ripple.value = 1e7;
   /** R channel of the ground mask: water */
   let wetMask: Uint8ClampedArray | null = null;
   const wet = (x: number, z: number) => {
@@ -259,6 +264,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       ground = g;
       scene.add(ground, city);
       host.dataset.city = quick ? "quick" : "1";
+      wake();
     } catch (e) {
       if (!quick) console.warn('city unavailable', e);
     }
@@ -300,6 +306,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   /** the GTA under the city view: lake, freeways, town names */
   const gta = new GtaMap(scene, dom.labels, EXTENT * 0.95);
   void gta.prefetch().catch(() => {});
+  gta.onChange = () => wake(400);
   cityLayer.onOpen = (e) => { useCity.getState().openEvent(e); api.flyToCity(e.id, undefined, e); };
   cityLayer.onHover = (k) => useCity.getState().hover(k);
   let cityDirty = true;
@@ -356,6 +363,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     cityLayer.setTime(s.timeCursor);
   }
   const unsubCity = useCity.subscribe((c, prev) => {
+    wake();
     if (c.events !== prev.events || c.filter !== prev.filter) cityDirty = true;
     if (c.hovered !== prev.hovered) cityLayer.hovered = c.hovered;
   });
@@ -442,16 +450,11 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   const TIER_PX = [0.78, 1, 1.24, 1.5];
   const dotPx = (p: PersonSprite) => faceBase * TIER_PX[p.tier] * (p.tda > 0.05 && p.da < 0.95 ? 1 - 0.22 * Math.min(1, (1 - p.da) / 0.7) : 1) * (1 + p.em * 0.22) * (1 + p.lift * 0.18);
   let births = 0;
-  const bearV = new THREE.Vector3();
   /** a face's arrival: from the panel's edge, where the agents work, along a lifted arc to its place */
   function bear(p: PersonSprite, k: number) {
-    p.born = dotClock() + Math.min(k * 0.03, 2.4);
-    // in the entrance, a face lands just after the wave has raised its block
-    if (waveWall > 0 && dotClock() - waveWall < 12) { const r = Math.hypot(p.tx, p.tz); p.born = Math.max(p.born, waveWall + (Math.sqrt(420 * 420 + 3600 * r) - 420) / 1800 + 0.35 + Math.min(k * 0.012, 0.8)); }
-    const W = host.clientWidth || 1, H = host.clientHeight || 1;
-    bearV.set((Math.min(W * 0.3, 440) / W) * 2 - 1, -(0.42 * 2) + 1, 0.5).unproject(camera).sub(camera.position).normalize();
-    const d = Math.max(400, rig.current().distance * 0.45);
-    p.bx = camera.position.x + bearV.x * d; p.by = Math.max(60, camera.position.y + bearV.y * d); p.bz = camera.position.z + bearV.z * d;
+    // no flight and no landing ripple: a new face fades in where it stands
+    void k;
+    p.born = -1;
   }
   const dotPool: DotIn[] = [];
   /** answer people shown as an edge chip: their face and name stay off the map (chip only) */
@@ -812,7 +815,6 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   let arcNext = 0;
   let dragging: NodeRef | null = null;
   let layoutDirty = true;
-  let lastAgentCount = 0;
   /** Ring spacing in metres, from the current zoom, so portraits never pile up: zooming re-flows clusters. */
   let spacing = 40;
   const wantSpacing = () => {
@@ -1238,7 +1240,10 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   }
 
   /* ---------- store wiring ---------- */
+  /** store fields the map does not draw: a live run updates them many times a second */
+  const quietKeys = new Set(['agentEvents', 'totals', 'stats']);
   const unsub = useRooms.subscribe((s: RoomsState, prev: RoomsState) => {
+    for (const k in s) if (!quietKeys.has(k) && s[k as keyof RoomsState] !== prev[k as keyof RoomsState]) { wake(); break; }
     // the city view keeps the whole GTA in the free area as an answer's column comes and goes
     // (an answer that frames its own nodes wins: refitting the city over it left a route card beside the whole GTA)
     // closing the last answer goes back to the view from before it opened (in the city view)
@@ -1265,11 +1270,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (s.view !== prev.view) (s.view === 'network' ? enterNetwork() : leaveNetwork());
     if (s.filter !== prev.filter) layoutDirty = true;
     if (netOn && s.revealVersion !== prev.revealVersion) enterNetwork();
-    if (s.agentEvents.length !== lastAgentCount) {
-      const fresh = s.agentEvents.slice(lastAgentCount);
-      lastAgentCount = s.agentEvents.length;
-      for (const e of fresh) sparkFor(e.url ?? e.message);
-    }
+    // no spark per agent event: a run sends many a second, and the map stays still while it works
     if (s.hovered !== prev.hovered) hoverTag(s.hovered);
     if (s.phase === 'ready' && prev.phase !== 'ready') readyWall = performance.now();
     // while the world builds, keep every marker that has risen in frame
@@ -1753,19 +1754,6 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     fit(homePoints(dimmedToo ? 0.2 : 0.5), insets(right), { heading: HOME_HEADING, tilt: 0.86, k: 3.2, minD: 700 });
   }
 
-  // a spark per page read, from me towards the thing it found (or a random bearing)
-  let sparkSeed = 1;
-  function sparkFor(key: string) {
-    let h = sparkSeed++;
-    for (const ch of key) h = (h * 33 + ch.charCodeAt(0)) >>> 0;
-    const a = (h % 3600) / 3600 * Math.PI * 2;
-    const r = 700 + (h % 900);
-    const from = new THREE.Vector3(0, PERSON_Y + 6, 0);
-    particles.emit(from, new THREE.Vector3(Math.cos(a) * r, 0, Math.sin(a) * r), clock.now, 1.5 + (h % 10) / 10);
-    // a second, smaller echo makes a busy swarm read as busy
-    particles.emit(from, new THREE.Vector3(Math.cos(a + 0.4) * r * 0.6, 0, Math.sin(a + 0.4) * r * 0.6), clock.now + 0.15, 1.3);
-  }
-
   /* ---------- hover tag (the one DOM portrait on the map) ---------- */
   const tag = document.createElement('div');
   tag.className = 'ptag';
@@ -2054,6 +2042,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
 
   /* ---------- resize ---------- */
   const ro = new ResizeObserver(() => {
+    wake();
     W = host.clientWidth; H = host.clientHeight;
     renderer.setSize(W, H, false);
     camera.aspect = W / H;
@@ -2086,7 +2075,17 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   const list: PersonSprite[] = [];
   let hoverId: string | null = null;
   let shadowKey = '';
+  /**
+   * Render on demand: with the camera still and nothing changing, the map neither updates nor draws.
+   * Anything that can change the picture wakes it for a moment (input, the store, the UI's calls, photos
+   * and areas landing, a resize); flights, drags, streaming tiles and the build keep it awake.
+   */
+  const asleep = () => !forcing() && performance.now() > wakeUntil && !rig.flying && !rig.active && rooms().phase === 'ready' && !cityTiles.busy && !skyline.busy && !inXr;
+  for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'keydown', 'touchstart', 'touchmove'] as const) host.addEventListener(ev, () => wake(), { passive: true });
+  window.addEventListener('keydown', () => wake(), { passive: true });
+  atlas.onChange = () => wake(400);
   const unTick = clock.onTick((dt, now) => {
+    if (asleep()) return;
     healCity(dt); // first: a lost camera must not stop the rest of the frame
     const ws = wantSpacing();
     if (!netOn && !rig.flying && Math.abs(ws - spacing) / spacing > 0.08) { spacing = ws; layoutDirty = true; }
@@ -2101,7 +2100,6 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (layoutDirty) relayout();
     // ripple: the wave front moves out from the user at ~420 m/s once the build starts
     // the wave speeds up as it goes: your blocks rise first, then the city out to the horizon
-    if (rippleStart != null) { const t = now - rippleStart; ripple.value = t * 420 + t * t * 900; }
     particles.time.value = now;
     const hv = rooms().hovered;
     hoverId = hv?.kind === 'person' ? hv.id : null;
@@ -2205,7 +2203,6 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       }
     }
     rig.controls.maxDistance = cityView ? 300000 : Math.max(7000, Math.min(300000, rig.current().distance + 1));
-    { const ph = rooms().phase; const want = ph === 'building' ? 1 : ph === 'candidates' ? 0.55 : 0; scan.value += (want - scan.value) * Math.min(1, dt * 1.5); }
     cityFade.value += ((rooms().view === 'network' ? 1 : 0) - cityFade.value) * Math.min(1, dt * 3);
     // the city view looks wider (50 degrees against 32): at its pitch the horizon and the sky come into frame
     { const want = cityView && !netOn ? 50 : 32; if (Math.abs(camera.fov - want) > 0.05) { camera.fov += (want - camera.fov) * Math.min(1, dt * 4); camera.updateProjectionMatrix(); } }
@@ -2257,16 +2254,12 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   const fov = () => 2 * Math.tan((camera.fov * Math.PI) / 360);
   /** the camera's last pose, and when it last moved: a still view redraws at half rate */
   const lastPose = new THREE.Matrix4();
-  let stillSince = 0, odd = false;
   function draw() {
+    camera.updateMatrixWorld();
+    // the camera moved by a path we did not see (the controls' damping): stay awake while it settles
+    if (!lastPose.equals(camera.matrixWorld)) { lastPose.copy(camera.matrixWorld); wake(600); }
+    if (asleep()) { lastDraw = 0; return; }
     probe();
-    {
-      const now = performance.now();
-      camera.updateMatrixWorld();
-      if (!lastPose.equals(camera.matrixWorld) || rig.flying || rooms().phase !== 'ready') { lastPose.copy(camera.matrixWorld); stillSince = now; }
-      odd = !odd;
-      if (now - stillSince > 1200 && odd) return;
-    }
     const scale = fov() / H;
     people.pxScale.value = scale * PORTRAIT_PX / PORTRAIT_PX;
     particles.pxScale.value = scale;
@@ -2597,6 +2590,13 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       clearWorld(api);
     },
   };
+  // every call from the UI that can change the picture wakes the map (reads such as screenOf do not:
+  // a panel following a node every frame would keep it awake for ever)
+  const reads = new Set(['pick', 'screenOf', 'viewBounds', 'onIdle', 'dispose']);
+  for (const k of Object.keys(api) as (keyof WorldApi)[]) {
+    const fn = api[k];
+    if (typeof fn === 'function' && !reads.has(k)) (api as unknown as Record<string, unknown>)[k] = (...a: unknown[]) => { wake(); return (fn as (...x: unknown[]) => unknown).apply(api, a); };
+  }
   stripGlow(); // the faces and ties were made after the first sweep
   // establishing shot: the city waits, high and still, behind the entry screen
   camNote('establishing shot');

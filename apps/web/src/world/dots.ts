@@ -71,8 +71,6 @@ export class DotLayer {
     // 0..1 along the flight (1 when never born: it is simply there)
     const tr = mix(float(1), clamp(age.div(TRAVEL), 0, 1), born);
     const e = tr.mul(tr).mul(float(3).sub(tr.mul(2))); // smoothstep ease
-    const rip = clamp(age.sub(TRAVEL).div(RIPPLE), 0, 1).mul(born);
-    const ripOn = step(TRAVEL, age).mul(step(age, TRAVEL + RIPPLE)).mul(born);
     const flying = float(1).sub(step(1, tr));
     const hidden = born.mul(step(age, 0)); // born in the future: not yet
     const isMe = step(2.5, iDat.x);
@@ -102,9 +100,6 @@ export class DotLayer {
       const accent = vec3(ACCENT.r, ACCENT.g, ACCENT.b);
       // soft shadow under the face, a little below it
       const sh = smoothstep(1.35, 0.7, length(q.sub(vec2(0, -0.16)))).mul(0.2);
-      // ripple on landing
-      const rr = float(1.1).add(rip.mul(1.9));
-      const ripple = smoothstep(0.22, 0, abs(r.sub(rr))).mul(float(1).sub(rip)).mul(0.8).mul(ripOn);
       // tier ring just outside the white rim: solid orange (known), dashed (one hop), thin grey
       // (outside), thick ink (you)
       const ang = atan(q.y, q.x);
@@ -127,8 +122,6 @@ export class DotLayer {
       // no glow behind any face (you included): the ring alone marks it
       let rgb: ReturnType<typeof vec3> = vec3(0.12, 0.1, 0.08);
       let a = sh;
-      rgb = mix(rgb, accent, ripple.div(max(a.add(ripple), 0.001)));
-      a = max(a, ripple);
       rgb = mix(rgb, ringCol, ring);
       a = max(a, ring);
       // StreetPass: an ink ring just outside the tier ring, as the tie is drawn (dashed brief, heavier longer)
