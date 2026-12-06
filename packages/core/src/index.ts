@@ -56,3 +56,4 @@ export * from './profilestore';
 export * from './meter';
 export * from './socialstore';
 export * from './githubties';
+export * from './linkedinties';

@@ -110,8 +110,8 @@ class Index {
  * other on GitHub, are public members of a small GitHub org, worked at the same company at overlapping dates, or were in the same program.
  * A one-way GitHub follow ('follows') is not one of them.
  */
-export const TIE_KINDS = new Set(['collaborator', 'mutual_follow', 'same_org', 'coworker', 'classmate']);
-const TIE_RANK = ['collaborator', 'coworker', 'mutual_follow', 'classmate', 'same_org'];
+export const TIE_KINDS = new Set(['collaborator', 'mutual_follow', 'same_org', 'coworker', 'classmate', 'post_mention']);
+const TIE_RANK = ['collaborator', 'coworker', 'post_mention', 'mutual_follow', 'classmate', 'same_org'];
 
 /** An event with this many attendees or more is "a big room": sharing it is not knowing someone. */
 export const SMALL_EVENT_MAX = 60;
