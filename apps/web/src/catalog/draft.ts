@@ -48,7 +48,7 @@ export function draftLocal(a: { g: Graph; to: string; about: string | null; targ
     : a.mode === 'hired'
     ? `I'm interested in roles at ${a.targetName}. Could you tell me how the team hires?`
     : `Could you tell me about ${a.targetName}, or help me get in?`;
-  const shared = h.events.length ? ` We've shared ${h.events.length} event${h.events.length === 1 ? '' : 's'}${h.totalLabel ? `, ${h.totalLabel}` : ''}.` : '';
+  const shared = h.events.length ? ` We've shared ${h.events.length} event${h.events.length === 1 ? '' : 's'}.` : '';
   const together = h.events.length ? ` We've shared ${h.events.length} event${h.events.length === 1 ? '' : 's'}${h.lastSeen ? `, most recently ${h.lastSeen.name}` : ''}.` : '';
   const blurb = `${me.name} is a builder in Toronto.${together} ${first(me.name)} ${about ? `wants to meet ${first(about.name)}` : `wants to hear about ${a.targetName}`}.`;
   if (a.channel === 'gmail') {

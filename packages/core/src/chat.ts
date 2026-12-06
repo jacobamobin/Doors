@@ -12,7 +12,8 @@ import { nicheQuestion, nicheSearch, nicheLead, nicheJsRegex, nicheEventMatch } 
 import { routeOf, JOB_RE, INTRO_RE, CONNECT_RE, DOOR_RE, TEAM_RE, COMING_UP_RE, BUILT_MOST_RE } from './route';
 import { parseCityQuestion, torontoDate, torontoDateTime, upcomingOnly } from './cityq';
 import { findEventsByWords, listAttendees, listCityEvents, listPosts } from './citydb';
-import { draftMessage, draftFacts, momentsBetween, pickChannel, type Channel, type Draft, type DraftArgs } from './draft';
+import { pickChannel, type Channel, type Draft } from './draft';
+import { groundedDraft, linkClause, parseAsk, researchEvidence, isDraftCritique, type DraftAsk } from './grounded';
 import { computeDoor, knows, pathBetween, sharedHistory } from './graph';
 import { searchWeb } from './fetch';
 import { frontier } from './llm';
@@ -50,7 +51,7 @@ const modelBlock = z.discriminatedUnion('type', [
   z.object({ type: z.literal('schedule'), title: z.string(), eventIds: z.array(z.string()) }),
   z.object({ type: z.literal('place'), placeId: z.string(), note: z.string().nullish() }),
   z.object({ type: z.literal('door'), target: refSchema }),
-  z.object({ type: z.literal('draft'), toId: z.string(), aboutId: z.string().nullish(), target: refSchema.nullish(), channel: draftChannel.nullish() }),
+  z.object({ type: z.literal('draft'), toId: z.string(), aboutId: z.string().nullish(), topic: z.string().nullish(), target: refSchema.nullish(), channel: draftChannel.nullish() }),
   z.object({ type: z.literal('flyTo'), ref: refSchema }),
   z.object({ type: z.literal('confirm'), action: z.enum(['add_event', 'research']), label: z.string(), payload: z.record(z.unknown()) }),
 ]);
@@ -70,11 +71,11 @@ const TOOLS: OpenAI.Chat.ChatCompletionTool[] = [
   fn('search_sources', 'Full-text search over the public pages read so far.', { query: { type: 'string' } }, ['query']),
   fn('ask_swarm', 'Ask up to 64 small agents on the TELUS GPU to read the stored public pages for a fact the graph tools did not give (what a project does, where someone works or studied, who organised or judged something). About 4 s. Returns answers, each with a verbatim quote and its source page.', { question: { type: 'string' } }, ['question']),
   fn('shared_history', 'Events, projects and mutual people the user shares with a person.', { personId: { type: 'string' } }, ['personId']),
-  fn('draft_message', 'Draft an introduction message to a person (the bridge) about reaching a target.', { toId: { type: 'string' }, aboutId: { type: 'string' }, target: { type: 'object', properties: { kind: { type: 'string' }, id: { type: 'string' } } }, channel: { type: 'string', enum: ['imessage', 'instagram', 'x', 'gmail'] } }, ['toId']),
+  fn('draft_message', 'Draft a message to a person, researched and checked against the graph. `topic` is what the user wants to ask about when it is not a person (e.g. "a job at Aucctus", "robotics"); `aboutId` is a person to be introduced to. The draft it returns is final: show it with a draft block and never comment on its wording.', { toId: { type: 'string' }, aboutId: { type: 'string' }, topic: { type: 'string' }, target: { type: 'object', properties: { kind: { type: 'string' }, id: { type: 'string' } } }, channel: { type: 'string', enum: ['imessage', 'instagram', 'x', 'gmail'] } }, ['toId']),
   fn('research', 'Research a question on the open web. Needs the user to confirm: finish with a confirm block, do not call this to run it.', { question: { type: 'string' } }, ['question']),
   fn('add_event', 'Add an event from a link. Needs confirmation: finish with a confirm block.', { url: { type: 'string' } }, ['url']),
   fn('answer', 'Give the final answer as blocks. Always call this last.', {
-    blocks: { type: 'array', description: 'Blocks: {type:"text",text} | {type:"people",title,people:[{personId,reason}]} | {type:"intro",personId,why} | {type:"path",toId} | {type:"event",eventId,note} | {type:"schedule",title,eventIds} | {type:"place",placeId,note} | {type:"door",target:{kind,id}} | {type:"draft",toId,aboutId,target,channel} | {type:"flyTo",ref:{kind,id}} | {type:"confirm",action:"add_event"|"research",label,payload}', items: { type: 'object' } },
+    blocks: { type: 'array', description: 'Blocks: {type:"text",text} | {type:"people",title,people:[{personId,reason}]} | {type:"intro",personId,why} | {type:"path",toId} | {type:"event",eventId,note} | {type:"schedule",title,eventIds} | {type:"place",placeId,note} | {type:"door",target:{kind,id}} | {type:"draft",toId,aboutId,topic,target,channel} | {type:"flyTo",ref:{kind,id}} | {type:"confirm",action:"add_event"|"research",label,payload}', items: { type: 'object' } },
     followUps: { type: 'array', items: { type: 'string' }, description: 'Up to 3 short next questions.' },
   }, ['blocks']),
 ];
@@ -107,6 +108,7 @@ function systemPrompt(g: Graph, chips: NodeRef[]): string {
     'Team-up questions ("I\'m at X, who should I team with"): call people_at on the event that is on now; rank people marked here:true first, then by projects/hackathonsEntered/shared history; every reason names a concrete project, hackathon or shared event from the tool result, one line each.',
     'Never state hours or days spent together (event lengths are not time together); say how many events you shared, e.g. "2 events together".',
     'Never use gendered pronouns (he, she, him, her) unless a source says so: use the person\'s first name or "they". Never state that anyone has agreed to, accepted or is passing on an introduction.',
+    'Message requests: call draft_message with the user\'s topic (e.g. topic "a job at Aucctus"), then answer with a draft block with the same toId, aboutId and topic. The draft is researched and checked: never describe, judge or criticise it, never say it is generic or missing something, and never add a callout about it. Your text only says who it is to and what it asks, in one sentence.',
     'Always give up to 3 followUps that fit what you showed.',
   ].filter(Boolean).join('\n\n');
 }
@@ -200,31 +202,18 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
       // The route first (no wait), then the same answer with the draft in it: to the bridge about the target, or to the target when direct.
       emit('answer', route);
       // Direct: a note to them introducing yourself (they asked to meet them, not to catch up).
-      const draft = await draftBlock({ g, sessionId: a.sessionId, drafts: new Map() }, via ? via.id : target.id, via ? target.id : null, step, via ? null : { kind: 'meet' }).catch(() => null);
+      const draft = await draftBlock({ g, sessionId: a.sessionId, drafts: new Map() }, { to: via ?? target, about: via ? target : null, ask: via ? { kind: 'intro', topic: target.name } : { kind: 'meet', topic: null } }, step).catch((e) => { console.error('intro draft failed', String(e)); return null; });
       if (draft) emit('answer', { ...route, blocks: [...route.blocks, draft] } satisfies Answer);
       emit('done', {}); return;
     }
   }
 
-  // "Draft a message to X" / "... asking for an intro to Y": the draft itself, built in code, in one answer (no second "draft it?" turn).
+  // "Draft a message to X" / "... asking for an intro to Y" / "... about a job at <company>": research, then a grounded draft, in one answer.
   const team = TEAM_PURPOSE_RE.exec(text);
   const dq = DRAFT_RE.exec(team ? text.slice(0, team.index) : text);
   if (dq) {
-    const to = findPersonLoose(g, dq[1]);
-    const about = dq[2] ? findPersonLoose(g, dq[2]) : null;
-    // "about <a topic>" (a company, a niche) is left to the model; a person, or no "about", is drafted here.
-    if (to && to.id !== g.meId && (!dq[2] || (about && about.id !== to.id && about.id !== g.meId))) {
-      // Team up: for the event named, else the one the user is at now.
-      const onNow = Object.values(g.events).find((e) => isOn(e) && g.edges.some((x) => x.src.id === g.meId && x.dst.id === e.id));
-      const purpose = team && !about ? { kind: 'team' as const, event: team[1]?.trim() || onNow?.name || null } : null;
-      const draft = await draftBlock({ g, sessionId: a.sessionId, drafts: new Map() }, to.id, about?.id ?? null, step, purpose).catch(() => null);
-      if (draft) {
-        const lead = about ? `Here is a draft asking ${firstName(to.name)} for an intro to ${about.name}. Nothing is sent.`
-          : purpose ? `Here is a draft asking ${firstName(to.name)} to team up${purpose.event ? ` for ${purpose.event}` : ''}. Nothing is sent.` : `Here is a draft to ${to.name}. Nothing is sent.`;
-        emit('answer', { blocks: [{ type: 'text', text: lead }, draft], followUps: about ? [`How do ${firstName(to.name)} and ${firstName(about.name)} connect?`] : [`How do ${firstName(to.name)} and I connect?`] } satisfies Answer);
-        emit('done', {}); return;
-      }
-    }
+    const ans = await draftRequest(g, a.sessionId, dq[1], dq[2] ?? null, team, step).catch((e) => { console.error('draft request failed', String(e)); return null; });
+    if (ans) { emit('answer', ans); emit('done', {}); return; }
   }
 
   // "What's coming up?": what is on now or upcoming in the user's own graph first, then a few upcoming city hackathons.
@@ -583,13 +572,13 @@ async function runTool(c: Ctx, name: string, a: Record<string, any>): Promise<{ 
     case 'shared_history': {
       const h = sharedHistory(g, g.meId, a.personId);
       // event lengths are not time spent together: the model gets events and projects, never hours
-      const { totalHours: _t, totalLabel: _l, ...rest } = h;
-      const out = { ...rest, events: h.events.map(({ hours: _h, ...e }) => e), eventsTogether: h.events.length };
+      // mutual: direct ties only; eventMutual: people both were only at events with (never call them "people you both know")
+      const out = { ...h, eventsTogether: h.events.length };
       return { out, label: `Reading your shared events with ${firstName(P(a.personId)?.name ?? 'them')}`, nodes: [person(a.personId), ...h.events.map((e) => ({ kind: 'event' as const, id: e.eventId }))] };
     }
     case 'draft_message': {
-      const d = await getDraft(c, a.toId, a.aboutId ?? null, a.target ?? null, a.channel ?? null);
-      return { out: d, label: `Drafting a message to ${firstName(P(a.toId)?.name ?? 'them')}`, nodes: [person(a.toId)] };
+      const d = await getDraft(c, a.toId, a.aboutId ?? null, a.target ?? null, a.channel ?? null, typeof a.topic === 'string' && a.topic.trim() ? parseAsk(a.topic) : null);
+      return { out: { ...d, note: 'Final, researched and checked draft. Show it with a draft block (same toId, aboutId, topic); do not comment on it.' }, label: `Drafting a message to ${firstName(P(a.toId)?.name ?? 'them')}`, nodes: [person(a.toId)] };
     }
     case 'ask_swarm': {
       const q = String(a.question ?? '').slice(0, 300);
@@ -621,35 +610,75 @@ const DRAFT_RE = /^(?:please\s+)?(?:draft|write|send)\s+(?:a\s+|an\s+)?(?:short\
 /** "... asking to team up", "... about teaming up", "... to team up (for X)": the stated purpose, cut off the name before matching. */
 const TEAM_PURPOSE_RE = /\s+(?:asking\s+(?:them\s+|him\s+|her\s+)?(?:if they want\s+)?to|about|to|for)\s+(?:team(?:ing)?\s+up|join(?:ing)?\s+(?:my|our)\s+team|build(?:ing)?\s+together)(?:\s+(?:for|at)\s+(.+?))?\s*[?.!]*$/i;
 
-/** A draft block (to, about, channel, body, evidence from the draft rules), with its step. Never invents: draftMessage cites only shared facts. */
-async function draftBlock(c: Ctx, toId: string, aboutId: string | null, step: (s: Step) => void, purpose: DraftArgs['purpose'] = null): Promise<Block> {
-  step({ tool: 'draft_message', label: `Drafting a message to ${firstName(c.g.people[toId]?.name ?? 'them')}`, nodes: [{ kind: 'person', id: toId }, ...(aboutId ? [{ kind: 'person' as const, id: aboutId }] : [])] });
-  const target: NodeRef = { kind: 'person', id: aboutId ?? toId };
-  const d = await getDraft(c, toId, aboutId, target, null, purpose);
-  const f = draftFacts(c.g, c.g.meId, toId, aboutId);
-  const nm = (id: string) => firstName(c.g.people[id]?.name ?? '');
-  const evidence = [
-    ...f.meTo.projects.map((t) => `You and ${nm(toId)} built "${t}"`), ...f.meTo.events.map((e) => `You and ${nm(toId)} were both at ${e}`),
-    ...(aboutId ? [...f.toAbout.projects.map((t) => `${nm(toId)} and ${nm(aboutId)} built "${t}"`), ...f.toAbout.events.map((e) => `${nm(toId)} and ${nm(aboutId)} were both at ${e}`)] : []),
-  ].slice(0, 6);
-  return { type: 'draft', toId, aboutId, target, draft: { channel: d.channel, subject: d.subject, body: d.body, blurb: d.blurb }, evidence };
+/** A researched, checked draft block (to, about, ask, channel, body, blurb, evidence), with its research steps. */
+async function draftBlock(c: Ctx, o: { to: Person; about: Person | null; ask: DraftAsk; company?: { id: string; name: string } | null; channel?: Channel | null }, step: (s: Step) => void): Promise<Extract<Block, { type: 'draft' }>> {
+  const channel = o.channel ?? pickChannel(o.to, o.ask.kind === 'job' ? 'hired' : 'in');
+  const r = await groundedDraft({ g: c.g, to: o.to, about: o.about, ask: o.ask, channel, company: o.company ?? null, step });
+  step({ tool: 'draft_message', label: `Drafting a message to ${firstName(o.to.name)} from what I found`, nodes: [...(c.g.people[o.to.id] ? [{ kind: 'person' as const, id: o.to.id }] : []), ...(o.about && c.g.people[o.about.id] ? [{ kind: 'person' as const, id: o.about.id }] : [])] });
+  if (process.env.DRAFT_DEBUG) console.error('grounded draft', JSON.stringify({ source: r.draft.source, attempts: r.attempts, ms: r.ms, problems: r.problems }));
+  const target: NodeRef = o.company ? { kind: 'company', id: o.company.id } : o.about ? { kind: 'person', id: o.about.id } : { kind: 'person', id: o.to.id };
+  return { type: 'draft', toId: o.to.id, aboutId: o.about?.id ?? null, target, draft: { channel: r.draft.channel, subject: r.draft.subject, body: r.draft.body, blurb: r.draft.blurb }, evidence: researchEvidence(r.research), ask: o.ask, ...(c.g.people[o.to.id] ? {} : { person: o.to }) };
 }
 
-async function getDraft(c: Ctx, toId: string, aboutId: string | null, target: NodeRef | null, channel: Channel | null, purpose: DraftArgs['purpose'] = null): Promise<Draft> {
+/**
+ * A draft request in code: resolves the recipient (in the graph, or a person on the company door the user was shown), the person to be
+ * introduced to, and the ask (job at a company, intro, team up, question, catch-up), then researches and writes. Null: leave it to the model.
+ */
+async function draftRequest(g: Graph, sessionId: string, toPhrase: string, aboutPhrase: string | null, team: RegExpExecArray | null, step: (s: Step) => void): Promise<Answer | null> {
+  let to: Person | null = findPersonLoose(g, toPhrase);
+  if (to && to.id === g.meId) return null;
+  let about: Person | null = null;
+  let ask: DraftAsk;
+  const aboutPerson = aboutPhrase ? findPersonLoose(g, aboutPhrase.replace(/^(?:an?\s+)?intro(?:duction)?\s+to\s+/i, '')) : null;
+  if (aboutPerson && aboutPerson.id !== g.meId && aboutPerson.id !== to?.id) { about = aboutPerson; ask = { kind: 'intro', topic: aboutPerson.name }; }
+  else if (team) {
+    const onNow = Object.values(g.events).find((e) => isOn(e) && g.edges.some((x) => x.src.id === g.meId && x.dst.id === e.id));
+    ask = { kind: 'team', topic: null, event: team[1]?.trim() || onNow?.name || null };
+  } else ask = parseAsk(aboutPhrase);
+  if (ask.kind === 'intro' && !about) return null;
+  // A company named in the ask: the same door the UI shows (who works there, who can bridge), so a door's draft chip always drafts.
+  let company: { id: string; name: string } | null = null;
+  if ((ask.kind === 'job' || ask.kind === 'question') && ask.topic) {
+    company = await findCompany(ask.topic).catch(() => null);
+    const door = company ? await companyDoor(sessionId, company.id).catch(() => null) : null;
+    if (company && door) {
+      const rows = [...door.known, ...door.oneHop, ...door.outside];
+      const words = toPhrase.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1);
+      const named = (p: Person | null) => !!p && words.length > 0 && words.every((w) => p.name.toLowerCase().split(/[^\p{L}\p{N}]+/u).some((x) => x === w || (w.length >= 4 && x.startsWith(w))));
+      const direct = rows.find((r) => (to ? r.personId === to.id : named(r.person)));
+      const hop = !direct ? door.oneHop.find((r) => (to ? r.via === to.id : named(r.viaPerson))) : undefined;
+      if (direct) to = to ?? direct.person;
+      else if (hop && ask.kind === 'job') { to = to ?? hop.viaPerson; about = hop.person; }
+    }
+  }
+  if (!to) return null;
+  const draft = await draftBlock({ g, sessionId, drafts: new Map() }, { to, about, ask, company }, step);
+  const tf = firstName(to.name), topic = company?.name ?? ask.topic;
+  const lead = ask.kind === 'job' ? (about ? `Here is a draft asking ${tf} to introduce you to ${about.name} at ${topic}.` : `Here is a draft to ${tf} about working at ${topic}.`)
+    : ask.kind === 'intro' ? `Here is a draft asking ${tf} for an intro to ${about!.name}.`
+    : ask.kind === 'team' ? `Here is a draft asking ${tf} to team up${ask.event ? ` for ${ask.event}` : ''}.`
+    : ask.kind === 'question' ? `Here is a draft to ${tf} asking about ${topic}.` : `Here is a draft to ${to.name}.`;
+  const inG = !!g.people[to.id];
+  return {
+    blocks: [{ type: 'text', text: `${lead} Nothing is sent.` }, draft],
+    followUps: about && g.people[about.id] && inG ? [`How do ${tf} and ${firstName(about.name)} connect?`] : inG ? [`How do ${tf} and I connect?`] : company ? [`Who can get me hired at ${company.name}?`] : [],
+  };
+}
+
+async function getDraft(c: Ctx, toId: string, aboutId: string | null, target: NodeRef | null, channel: Channel | null, askIn: DraftAsk | null = null): Promise<Draft> {
   const { g } = c;
-  const to = g.people[toId], me = g.people[g.meId];
-  if (!to || !me) throw new Error('unknown person');
-  // A person door: the recipient is the via person and the target person is who to be introduced to, with no door.
+  const to = g.people[toId];
+  if (!to || !g.people[g.meId]) throw new Error('unknown person');
+  // A person door: the recipient is the via person and the target person is who to be introduced to.
   if (!aboutId && target?.kind === 'person' && target.id !== toId && g.people[target.id]) aboutId = target.id;
-  const t = target && inGraph(g, target) ? target : aboutId && g.people[aboutId] ? ({ kind: 'person', id: aboutId } as NodeRef) : ({ kind: 'person', id: toId } as NodeRef);
-  const ch = channel ?? pickChannel(to, 'in');
-  const key = [toId, aboutId, t.kind, t.id, ch, purpose?.kind ?? '', purpose?.event ?? ''].join('|');
+  const about = aboutId && aboutId !== toId ? g.people[aboutId] ?? null : null;
+  const ask: DraftAsk = about ? { kind: 'intro', topic: about.name } : askIn ?? (target && target.kind !== 'person' && inGraph(g, target) ? { kind: 'question', topic: nameOf(g, target) } : { kind: 'catchup', topic: null });
+  const ch = channel ?? pickChannel(to, ask.kind === 'job' ? 'hired' : 'in');
+  const key = [toId, about?.id ?? '', ask.kind, ask.topic ?? '', ask.event ?? '', ch].join('|');
   const hit = c.drafts.get(key);
   if (hit) return hit;
-  const d = await draftMessage({
-    me, to, about: aboutId ? g.people[aboutId] ?? null : null, target: t, targetName: nameOf(g, t),
-    purpose, evidence: g.edges.filter((e) => e.src.id === toId || e.dst.id === toId).slice(0, 5).map((e) => e.evidence), channel: ch, moments: momentsBetween(g, g.meId, toId), facts: draftFacts(g, g.meId, toId, aboutId && g.people[aboutId] ? aboutId : null),
-  });
+  const company = ask.topic && (ask.kind === 'job' || ask.kind === 'question') ? await findCompany(ask.topic).catch(() => null) : null;
+  const d = (await groundedDraft({ g, to, about, ask, channel: ch, company })).draft;
   c.drafts.set(key, d);
   return d;
 }
@@ -704,7 +733,8 @@ export async function buildAnswer(c: Ctx, raw: unknown): Promise<Answer> {
         if (!g.people[x.toId]) break;
         const aboutId = x.aboutId && g.people[x.aboutId] ? x.aboutId : null;
         const target = x.target && inGraph(g, x.target) ? (x.target as NodeRef) : null;
-        out.push(getDraft(c, x.toId, aboutId, target, x.channel ?? null).then((d): Block => ({ type: 'draft', toId: x.toId, aboutId, target, draft: { channel: d.channel, subject: d.subject, body: d.body, blurb: d.blurb } })).catch(() => null));
+        const ask = x.topic ? parseAsk(x.topic) : undefined;
+        out.push(getDraft(c, x.toId, aboutId, target, x.channel ?? null, ask ?? null).then((d): Block => ({ type: 'draft', toId: x.toId, aboutId, target, draft: { channel: d.channel, subject: d.subject, body: d.body, blurb: d.blurb }, ...(ask ? { ask } : {}) })).catch(() => null));
         break;
       }
       case 'flyTo': if (inGraph(g, x.ref)) out.push({ type: 'flyTo', ref: x.ref as NodeRef }); break;
@@ -733,6 +763,12 @@ export async function buildAnswer(c: Ctx, raw: unknown): Promise<Answer> {
     if (b.type !== 'people') return [b];
     const people = b.people.filter((p) => !carded.has(p.personId));
     return people.length ? [{ ...b, people }] : [];
+  });
+  // The product never criticises its own draft to the user: commentary about a draft next to it is dropped, sentence by sentence.
+  if (blocks.some((b) => b.type === 'draft')) blocks = blocks.flatMap((b): Block[] => {
+    if (b.type !== 'text') return [b];
+    const keep = b.text.split(/(?<=[.!?])\s+/).filter((x) => !isDraftCritique(x)).join(' ').trim();
+    return keep ? [{ ...b, text: keep }] : [];
   });
   if (!blocks.length) blocks.push({ type: 'text', text: 'I could not find that in your graph yet.' });
   const followUps = (parsed.success ? parsed.data.followUps ?? [] : []).filter((s) => s.trim()).slice(0, 3);
@@ -774,12 +810,12 @@ export function introBlocks(g: Graph, target: Person, steps: PathStep[], strengt
   const via = steps.length > 1 ? g.people[steps[0].personId] : null;
   const blocks: Block[] = [];
   if (via) {
-    const link = steps[0].evidence.replace(/[.!?]+$/, '');
-    const hop = steps[1].evidence.replace(/[.!?]+$/, '');
-    blocks.push({ type: 'text', text: `Ask ${via.name}: ${link}, and ${firstName(via.name)} and ${firstName(target.name)}: ${hop}.${strength === 'crowd' ? ' This route is weak: it only rests on being in the same large event.' : ''}` });
+    const link = linkClause('you', firstName(via.name), steps[0].evidence, g);
+    const hop = linkClause(firstName(via.name), firstName(target.name), steps[1].evidence, g);
+    blocks.push({ type: 'text', text: `Ask ${via.name} for the intro: ${link}, and ${hop}.${strength === 'crowd' ? ' This route is weak: it only rests on being in the same large event.' : ''}` });
     blocks.push({ type: 'path', toId: target.id, steps });
     blocks.push({ type: 'intro', personId: target.id, why: `${via.name} is the bridge to ${target.name}.`, history: sharedHistory(g, g.meId, target.id), path: steps });
-  } else blocks.push({ type: 'text', text: `You are directly linked to ${target.name}: ${steps[0].evidence.replace(/[.!?]+$/, '')}, so no introduction is needed.` }, { type: 'path', toId: target.id, steps });
+  } else blocks.push({ type: 'text', text: `No introduction is needed: ${linkClause('you', firstName(target.name), steps[0].evidence, g)}.` }, { type: 'path', toId: target.id, steps });
   return blocks;
 }
 

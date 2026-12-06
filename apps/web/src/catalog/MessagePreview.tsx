@@ -1,7 +1,7 @@
 'use client';
 import type React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { NodeRef, Person } from '@rooms/core';
+import type { DraftAsk, NodeRef, Person } from '@rooms/core';
 import { useRooms } from '@/state/store';
 import { nodeName } from '@/state/graph';
 import { Avatar } from '@/ui/Avatar';
@@ -91,7 +91,7 @@ function Screen({ d, to, pending, deadline, live }: { d: Draft; to: Person; pend
   );
 }
 
-export function MessagePreview({ toId, aboutId, target, mode, initial, person }: { toId: string; aboutId: string | null; target: NodeRef; mode: 'in' | 'hired' | 'hi'; initial?: Draft; person?: Person }) {
+export function MessagePreview({ toId, aboutId, target, mode, initial, person, ask }: { toId: string; aboutId: string | null; target: NodeRef; mode: 'in' | 'hired' | 'hi'; initial?: Draft; person?: Person; ask?: DraftAsk | null }) {
   const g = useRooms((s) => s.graph);
   const sessionId = useRooms((s) => s.sessionId);
   // someone at a company who is not on the map yet (an outside row) is passed in by the door
@@ -104,7 +104,7 @@ export function MessagePreview({ toId, aboutId, target, mode, initial, person }:
   // the email as it streams in, per channel, and which channels were streamed (their final text shows without a type-in)
   const [part, setPart] = useState<Partial<Record<Channel, Draft>>>({});
   const tm = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const useServer = !isFixture() && !!sessionId && mode !== 'hi';
+  const useServer = !isFixture() && !!sessionId;
   const got = server[channel];
   // the type-in budget runs from when this channel's draft is first shown
   const deadline = useMemo(() => performance.now() + TYPE_BUDGET_MS, [channel]);
@@ -112,7 +112,7 @@ export function MessagePreview({ toId, aboutId, target, mode, initial, person }:
     if (!useServer || got) return;
     setServer((m) => ({ ...m, [channel]: 'loading' }));
     let live = true;
-    const req = { sessionId: sessionId!, toId, aboutId, target, mode: mode as 'in' | 'hired', channel };
+    const req = { sessionId: sessionId!, toId, aboutId, target, mode: mode === 'hired' ? 'hired' as const : 'in' as const, channel, ...(ask ? { ask } : {}) };
     const stop = watchDraft(req, (p) => live && p.body && setPart((m) => ({ ...m, [channel]: { ...p, channel } })));
     fetchDraft(req)
       .then((d) => live && setServer((m) => ({ ...m, [channel]: { ...d, channel } })))

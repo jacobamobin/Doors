@@ -78,6 +78,17 @@ class Index {
     return out;
   }
 
+  /** People tied to `id` directly (built together, met, a public person-to-person tie): never mere co-attendance. */
+  direct(id: string): Set<string> {
+    const out = new Set<string>();
+    for (const e of this.teammates.get(id) ?? []) out.add(e.src.id === id ? e.dst.id : e.src.id);
+    for (const m of this.met.get(id) ?? []) out.add(m.other);
+    for (const m of this.tied.get(id) ?? []) out.add(m.other);
+    out.delete(id);
+    for (const o of [...out]) if (!(o in this.g.people)) out.delete(o);
+    return out;
+  }
+
   adjacent(a: string, b: string): boolean {
     return this.evidence(a, b).length > 0;
   }
@@ -367,13 +378,13 @@ export function connectionsOf(input: Graph, node: NodeRef): Edge[] {
 }
 
 export interface SharedHistory {
-  events: { eventId: string; name: string; startsAt: string | null; hours: number | null; placeName: string | null; sourceUrl: string }[];
+  events: { eventId: string; name: string; startsAt: string | null; placeName: string | null; sourceUrl: string }[];
   projects: { title: string; sourceUrl: string }[];
   lastSeen: { eventId: string; name: string; startsAt: string; placeName: string | null } | null;
-  totalHours: number;
-  /** "about 3 days" style label for totalHours: hours under 48, then days. */
-  totalLabel: string | null;
+  /** People both sides are tied to directly (built with, met, a public tie). Event co-attendance never counts here. */
   mutual: string[];
+  /** How many more people both sides were only at events with (not "known"). Event lengths are never time spent together, so there is no hours field. */
+  eventMutual: number;
 }
 
 export function durationLabel(hours: number): string | null {
@@ -393,12 +404,7 @@ export function sharedHistory(input: Graph, a: string, b: string): SharedHistory
     const theirs = idx.atEvent.get(evId)!.get(b);
     const ev = g.events[evId];
     if (!theirs || !ev) continue;
-    let hours: number | null = null;
-    if (ev.startsAt && ev.endsAt) {
-      const h = (Date.parse(ev.endsAt) - Date.parse(ev.startsAt)) / 3_600_000;
-      if (Number.isFinite(h) && h >= 0) hours = Math.round(h * 10) / 10;
-    }
-    events.push({ eventId: evId, name: ev.name, startsAt: ev.startsAt, hours, placeName: placeName(ev), sourceUrl: mine.sourceUrl || ev.url });
+    events.push({ eventId: evId, name: ev.name, startsAt: ev.startsAt, placeName: placeName(ev), sourceUrl: mine.sourceUrl || ev.url });
   }
   events.sort((x, y) => (y.startsAt ? Date.parse(y.startsAt) : -Infinity) - (x.startsAt ? Date.parse(x.startsAt) : -Infinity));
   const projects: SharedHistory['projects'] = [];
@@ -409,14 +415,15 @@ export function sharedHistory(input: Graph, a: string, b: string): SharedHistory
     projects.push({ title: e.evidence.match(/"([^"]+)"/)?.[1] ?? e.evidence, sourceUrl: e.sourceUrl });
   }
   const dated = events.find((e) => e.startsAt);
-  const na = idx.neighbours(a);
-  const nb = idx.neighbours(b);
+  const da = idx.direct(a), db = idx.direct(b);
+  const mutual = [...da].filter((x) => db.has(x) && x !== a && x !== b).sort();
+  const na = idx.neighbours(a), nb = idx.neighbours(b);
+  const eventMutual = [...na].filter((x) => nb.has(x) && x !== a && x !== b && !mutual.includes(x)).length;
   return {
     events,
     projects,
     lastSeen: dated ? { eventId: dated.eventId, name: dated.name, startsAt: dated.startsAt!, placeName: dated.placeName } : null,
-    totalHours: Math.round(events.reduce((s, e) => s + (e.hours ?? 0), 0) * 10) / 10,
-    totalLabel: null, // hours are not a reliable measure of time together; the card shows the event count
-    mutual: [...na].filter((x) => nb.has(x) && x !== a && x !== b).sort(),
+    mutual,
+    eventMutual,
   };
 }

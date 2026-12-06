@@ -211,7 +211,7 @@ export function IntroCard({ personId, why, history, path, draft: given, openDraf
       {mutual.length > 0 && (
         <div className="imutual">
           <span className="stack">{mutual.slice(0, 7).map((id) => <Avatar key={id} name={g.people[id].name} photoUrl={g.people[id].photoUrl} size={26} refNode={P(id)} />)}</span>
-          <span>{mutual.length} {mutual.length === 1 ? 'person' : 'people'} you both know{mutual.length <= 2 ? `: ${mutual.map((id) => first(g.people[id].name)).join(' and ')}` : ''}</span>
+          <span>{mutual.length} {mutual.length === 1 ? 'person' : 'people'} you both know{mutual.length <= 2 ? `: ${mutual.map((id) => first(g.people[id].name)).join(' and ')}` : ''}{h.eventMutual ? `, and ${h.eventMutual} you've both been at events with` : ''}</span>
         </div>
       )}
       {!h.events.length && (steps && steps.length ? <div className="ipath"><div className="sect">The way in</div><PathView from={g.meId} to={personId} given={steps} /></div> : <div className="sub">No shared rooms yet.</div>)}
