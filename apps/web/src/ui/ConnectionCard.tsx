@@ -66,7 +66,7 @@ function FoundOn({ g, n, swarm }: { g: Graph; n: NodeRef; swarm: Swarm | null })
           <a key={u} className="fo-row" href={u} target="_blank" rel="noreferrer" title={u}>
             <span className="dchip light"><i>{h.charAt(0).toUpperCase()}</i><span>{h}</span></span>
             <span className="fo-p">{pathOf(u)}</span>
-            <span className="fo-m">{a?.status === 'cached' ? <><em className="sw-mem">memory</em> </> : a ? 'read now · ' : ''}{k} tie{k === 1 ? '' : 's'}</span>
+            <span className="fo-m">{a?.status === 'cached' ? <><em className="sw-mem">fetched</em> </> : a ? 'read now · ' : ''}{k} tie{k === 1 ? '' : 's'}</span>
           </a>
         );
       })}

@@ -1,4 +1,7 @@
 'use client';
+import { SiteLogo } from './SiteLogo';
+import { siteOfHost } from './swarm/words';
+import './swarm/agents.css';
 import { useEffect, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
 import { Avatar, hostOf } from './Avatar';
@@ -9,6 +12,21 @@ const SITES = [
   { host: 'devpost.com', label: 'Devpost' },
   { host: 'github.com', label: 'GitHub' },
 ];
+
+/** A candidate's connected profiles as one chip per site, in a steady order: the networks first, then their own site. */
+const CHIP_ORDER = ['LinkedIn', 'Instagram', 'X', 'GitHub', 'Devpost', 'TikTok', 'YouTube', 'Luma'];
+export function profileChips(urls: readonly string[]): { site: string; host: string }[] {
+  const out = new Map<string, { site: string; host: string }>();
+  for (const u of urls) {
+    let host = '';
+    try { host = new URL(u).hostname.toLowerCase().replace(/^www\./, ''); } catch { continue; }
+    // a site that is not a known network is their own: it keeps its address ("jacobmobin.com")
+    const site = siteOfHost(host) ?? host;
+    if (!out.has(site)) out.set(site, { site, host });
+  }
+  const rank = (s: string) => { const i = CHIP_ORDER.indexOf(s); return i < 0 ? CHIP_ORDER.length : i; };
+  return [...out.values()].sort((a, b) => rank(a.site) - rank(b.site));
+}
 
 export function Candidates() {
   const phase = useRooms((s) => s.phase);
@@ -90,7 +108,7 @@ export function Candidates() {
               <Avatar name={c.name} photoUrl={c.photoUrl} size={52} />
               <b>{c.name}</b>
               <span>{plain(c.headline)}</span>
-              <em>{c.sources.map((s) => <span key={s} className="csrc">{hostOf(s)}{new URL(s).pathname}</span>)}</em>
+              <em className="cand-links" aria-label="Connected profiles">{profileChips(c.sources).map((p) => <span key={p.site} className="cand-link"><SiteLogo site={p.site} host={p.host} size={14} className="cand-ic" />{p.site}</span>)}</em>
             </button>
           ))}
         </div>

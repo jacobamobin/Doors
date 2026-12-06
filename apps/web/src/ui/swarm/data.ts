@@ -57,7 +57,9 @@ export interface SwarmAgent {
 export interface SwarmProfile { platform: string; url: string | null; domain: string | null; status: 'read' | 'recalled' | 'blocked' | 'reading' | 'not linked' | 'not attached' | 'unread'; note: string | null }
 export interface Swarm {
   agents: SwarmAgent[];
-  totals: { agents: number; running: number; done: number; failed: number; people: number | null; events: number | null; projects?: number | null; cached?: number; sources: number; bySite?: Record<string, number> | null };
+  totals: { agents: number; running: number; done: number; failed: number; people: number | null; events: number | null; projects?: number | null; cached?: number; sources: number; bySite?: Record<string, number> | null;
+    /** profiles read per network (linkedin, instagram, x, tiktok), core's own count; a network with none is absent */
+    profilesRead?: Record<string, number> | null };
   settled: boolean;
   from: 'server' | 'stream';
   /** the picked person's own profiles, from the server (absent on the stream's view) */
@@ -224,6 +226,7 @@ function normalize(raw: unknown): Swarm | null {
       cached: num(t.cached) ?? count('cached'),
       sources: num(t.sources) ?? new Set(agents.map((a) => a.source)).size,
       bySite: t.bySite && typeof t.bySite === 'object' ? Object.fromEntries(Object.entries(t.bySite as Record<string, unknown>).filter(([, v]) => num(v) != null)) as Record<string, number> : null,
+      profilesRead: t.profilesRead && typeof t.profilesRead === 'object' ? Object.fromEntries(Object.entries(t.profilesRead as Record<string, unknown>).filter(([, v]) => (num(v) ?? 0) > 0).map(([k, v]) => [k.toLowerCase(), num(v)!])) : null,
     },
     settled: r.settled === true,
     profiles: Array.isArray(r.profiles) ? (r.profiles as unknown[]).flatMap((x) => {
@@ -346,7 +349,7 @@ export function useSwarm(): Swarm | null {
       const m = markRecalled(derived, server);
       const most = (a: number | null | undefined, b: number | null | undefined) => (a == null ? b ?? null : b == null ? a : Math.max(a, b));
       return { ...m, run: server.run ?? m.run, revision: server.revision ?? m.revision, profiles: server.profiles ?? null,
-        totals: { ...m.totals, people: most(m.totals.people, server.totals.people), events: most(m.totals.events, server.totals.events), projects: most(m.totals.projects, server.totals.projects) } };
+        totals: { ...m.totals, profilesRead: server.totals.profilesRead ?? null, people: most(m.totals.people, server.totals.people), events: most(m.totals.events, server.totals.events), projects: most(m.totals.projects, server.totals.projects) } };
     }
     return server ? joinPages(server, derived) : derived;
   }, [live, server, derived]);

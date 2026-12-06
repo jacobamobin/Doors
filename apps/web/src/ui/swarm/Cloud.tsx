@@ -258,7 +258,7 @@ export function AgentCloud({ nodes, you, youName, slots = 0, className = '', onP
   );
 }
 
-const WORDS: Record<CloudState, string> = { live: 'working now', save: 'saving a finding', mem: 'recalled from memory', done: 'done', failed: 'could not finish', open: 'ready', idle: 'waiting' };
+const WORDS: Record<CloudState, string> = { live: 'working now', save: 'saving a finding', mem: 'fetched', done: 'done', failed: 'could not finish', open: 'ready', idle: 'waiting' };
 
 function radius(n: CloudNode, r0: number, t: number) {
   const base = n.state === 'live' || n.state === 'save' ? r0 * 1.12 : n.state === 'open' || n.state === 'idle' ? r0 * 0.42 : n.state === 'failed' ? r0 * 0.7 : r0;

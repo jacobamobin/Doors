@@ -27,7 +27,7 @@ export function EvidenceQuote({ e }: { e: Quoted }) {
         <span className="evq-pop" role="dialog">
           <q>{quote}</q>
           {url && <a href={url} target="_blank" rel="noreferrer">{hostOf(url)} ↗</a>}
-          {telus && <small>Read by an agent on TELUS GPUs</small>}
+          {telus && <small>Read by an agent on Canadian GPUs</small>}
         </span>
       )}
     </span>

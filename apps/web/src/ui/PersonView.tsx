@@ -1,4 +1,7 @@
 'use client';
+import { SiteLogo } from './SiteLogo';
+import { siteOfHost } from './swarm/words';
+import './swarm/agents.css';
 import { visibleName } from './format';
 import { PersonRing } from './PersonRing';
 import { BrandMark } from './brands';
@@ -207,13 +210,12 @@ export function PersonView() {
             {/* one chip per site with its page count (the first page opens; every page is in the title) */}
             <div className="pv-src">
               {sites(d.sources).slice(0, 12).map((g) => (
-                <a key={g.domain} href={g.pages[0].url} target="_blank" rel="noreferrer" className={`pv-s ${g.pages.every((s) => s.recalled) ? 'mem' : g.pages.some((s) => s.readBy === 'qwen-telus') ? 'gpu' : ''}`}
-                  title={g.pages.map((s) => `${s.title ?? s.url}${s.recalled ? ' (from memory)' : s.readBy === 'qwen-telus' ? ' (read by an agent on TELUS GPUs)' : ''}`).join('\n')}>
-                  <i>{g.domain.charAt(0).toUpperCase()}</i><span>{g.domain}</span>{g.pages.length > 1 && <b className="tnum">{g.pages.length}</b>}
+                <a key={g.domain} href={g.pages[0].url} target="_blank" rel="noreferrer" className="pv-s"
+                  title={g.pages.map((s) => s.title ?? s.url).join('\n')}>
+                  <SiteLogo site={siteOfHost(g.domain) ?? g.domain} host={g.domain} size={12} className="pv-si" /><span>{siteOfHost(g.domain) ?? g.domain}</span>{g.pages.length > 1 && <b className="tnum">{g.pages.length}</b>}
                 </a>
               ))}
             </div>
-            <p className="pv-legend"><span className="mem" />memory<span className="gpu" />read on TELUS GPUs</p>
             {sites(d.sources).length > 12 && <p className="pv-more">+{sites(d.sources).length - 12} sites</p>}
           </Sect>
           {trail.length > 0 && <button type="button" className="pv-backline" onClick={back}>Back to {first(graph?.people[trail[trail.length - 1]]?.name ?? 'the last person')}</button>}

@@ -49,7 +49,7 @@ export function ownProfiles(rows: ProfileRow[], handles: Partial<Record<Profile[
   });
 }
 
-export const PROFILE_WORDS: Record<ProfileState, string> = { read: 'Read', recalled: 'In memory', reading: 'Reading', blocked: 'Behind sign-in', failed: 'Could not read', unread: 'Not read yet', unconfirmed: 'Not confirmed', notlinked: 'Not linked', none: 'Not found yet' };
+export const PROFILE_WORDS: Record<ProfileState, string> = { read: 'Read', recalled: 'Fetched', reading: 'Reading', blocked: 'Behind sign-in', failed: 'Could not read', unread: 'Not read yet', unconfirmed: 'Not confirmed', notlinked: 'Not linked', none: 'Not found yet' };
 
 /** core's profile statuses (Swarm.profiles) in this row's words */
 const SERVER_STATE: Record<string, ProfileState> = { read: 'read', recalled: 'recalled', reading: 'reading', blocked: 'blocked', unread: 'unread', 'not linked': 'notlinked', 'not attached': 'unconfirmed' };
