@@ -17,7 +17,7 @@ import { flat } from './light';
 import { mountMapControls, type ViewMode } from './mapcontrols';
 import { LANDMARKS, Skyline } from './skyline';
 import { horizon, skyNode, sunDir } from './water';
-import { buildGround, GROUND, scan } from './ground';
+import { buildGround, GROUND } from './ground';
 import { Atlas, portraitSrc, initials } from './atlas';
 import { PeopleLayer, type PersonSprite } from './people';
 import { DotLayer, type DotIn } from './dots';
@@ -405,10 +405,9 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       cap.scale.setScalar(5.2);
       cap.name = 'cap';
       const dm = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
-      const pulse = sin(time.mul(1.2)).mul(0.5).add(0.5); // a slow breath, never a flash
       dm.colorNode = color(ACCENT);
       const r = positionLocal.xz.length();
-      dm.opacityNode = smoothstep(1, 0.86, r).mul(mix(float(0.1), float(0.34), smoothstep(0.75, 0.98, r))).mul(opacity).mul(mix(float(0.85), float(1.15), pulse));
+      dm.opacityNode = smoothstep(1, 0.86, r).mul(mix(float(0.1), float(0.34), smoothstep(0.75, 0.98, r))).mul(opacity); // still: no breathing
       const disc = new THREE.Mesh(discGeo, dm);
       disc.scale.setScalar(44);
       disc.position.y = 0.4;
@@ -1519,21 +1518,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (phase === 'building') rig.fly({ target: new THREE.Vector3(0, 0, -60), distance: 1900, tilt: 0.86 }, 2.5);
     if (phase === 'ready') {
       flyHome();
-      // the landing: a soft bloom from you, and a spark to every room
-      const c = project(v3.set(0, PERSON_Y, 0));
-      if (c.ok) {
-        const bloom = document.createElement('div');
-        bloom.className = 'ready-bloom';
-        bloom.style.transform = `translate3d(${c.x.toFixed(1)}px, ${c.y.toFixed(1)}px, 0)`;
-        dom.labels.appendChild(bloom);
-        setTimeout(() => bloom.remove(), 2000);
-      }
-      let i = 0;
-      for (const m of markers.values()) {
-        if (m.kind !== 'event' || m.ta < 0.5) continue;
-        particles.emit(new THREE.Vector3(0, PERSON_Y + 6, 0), new THREE.Vector3(m.spot.x, 0, m.spot.z), clock.now + (i++ % 12) * 0.05, 1.2);
-        m.vr += 1.6; // each pillar answers with a small bounce
-      }
+      // the landing is quiet: no bloom from you, no sparks or bounces (the map just settles)
     }
   }
 
@@ -1946,8 +1931,12 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   /* ---------- hover tag (the one DOM portrait on the map) ---------- */
   const tag = document.createElement('div');
   tag.className = 'ptag';
+  // a solid card with a light shadow, over the faces and names: it has to read on a busy map
+  Object.assign(tag.style, { background: '#fff', backdropFilter: 'none', webkitBackdropFilter: 'none', boxShadow: '0 2px 10px rgba(20,20,30,0.14), 0 0 0 1px rgba(20,20,30,0.07)', zIndex: '4' } as Partial<CSSStyleDeclaration>);
   dom.labels.appendChild(tag);
   let tagFor: string | null = null;
+  /** the card's size, measured once per person (it only changes with its text) */
+  let tagW = 0, tagH = 0;
   function hoverTag(n: NodeRef | null) {
     const g = rooms().graph;
     if (!n || n.kind !== 'person' || !g?.people[n.id]) { tag.classList.remove('on'); tagFor = null; return; }
@@ -1964,6 +1953,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     s.textContent = n.id === g.meId ? p.name : both ? `${both} room${both === 1 ? '' : 's'} together${p.headline ? ' · ' + p.headline : ''}` : p.publicRole ?? p.headline ?? 'Via your network';
     tag.append(b, s);
     tag.classList.add('on');
+    tagW = tag.offsetWidth; tagH = tag.offsetHeight;
   }
 
   /* ---------- edge chips: the answer's people who are off screen ---------- */
@@ -2619,7 +2609,34 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     edgeChips(s);
     if (tagFor) {
       const p = sprites.get(tagFor);
-      if (p && p.onScreen) tag.style.transform = `translate3d(${p.sx.toFixed(1)}px, ${(p.sy + (PORTRAIT_PX * (1 + p.lift * 0.35)) / 2 + 8).toFixed(1)}px, 0)`;
+      if (p && p.onScreen) {
+        // under the face if that is clear, else above, right or left: wherever it covers the fewest
+        // other faces, names and chips (and stays on screen)
+        const r = asDots ? dotPx(p) / 2 : (PORTRAIT_PX * (1 + p.lift * 0.35)) / 2;
+        const w = tagW || 160, h = tagH || 40;
+        const spots: [number, number][] = [[p.sx, p.sy + r + 8], [p.sx, p.sy - r - 8 - h], [p.sx + r + 10 + w / 2, p.sy - h / 2], [p.sx - r - 10 - w / 2, p.sy - h / 2]];
+        // the names under fan faces count too
+        const covers = [...faces];
+        for (const el of namePool) {
+          if (el.style.opacity === '0' || !el.textContent) continue;
+          const m = /translate3d\(([-\d.]+)px, ([-\d.]+)px/.exec(el.style.transform);
+          // (its own name is the card's to cover: the card says it)
+          if (m && Math.abs(+m[1] - p.sx) > 1) { const nw = el.textContent.length * 6.6 + 4; covers.push([+m[1] - nw / 2, +m[2], nw, 15]); }
+        }
+        const L = (uiInsets?.left ?? 0) + 4, R = W - (uiInsets?.right ?? 0) - 4, T = (uiInsets?.top ?? 0) + 4, B = H - (uiInsets?.bottom ?? 0) - 4;
+        let best = spots[0], bestCost = Infinity;
+        for (const [x, y] of spots) {
+          const x0 = x - w / 2;
+          let cost = x0 < L || x0 + w > R || y < T || y + h > B ? 1e6 : 0;
+          for (const f of covers) {
+            if (Math.abs(f[0] + f[2] / 2 - p.sx) < 1 && Math.abs(f[1] + f[3] / 2 - p.sy) < 1) continue; // the hovered face itself
+            const ox = Math.min(x0 + w, f[0] + f[2]) - Math.max(x0, f[0]), oy = Math.min(y + h, f[1] + f[3]) - Math.max(y, f[1]);
+            if (ox > 0 && oy > 0) cost += ox * oy;
+          }
+          if (cost < bestCost - 1) { best = [x, y]; bestCost = cost; }
+        }
+        tag.style.transform = `translate3d(${best[0].toFixed(1)}px, ${best[1].toFixed(1)}px, 0)`;
+      }
     }
     // ties pass under the faces, and the hovered person's ties come forward
     {
