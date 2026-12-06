@@ -286,7 +286,11 @@ export const useRooms = create<RoomsState>((set, get) => {
         const { revealed } = get();
         for (const k of queue.splice(0)) revealed.set(k, clock.now);
         set({ revealVersion: get().revealVersion + 1 });
-        watchBuild(true);
+        // a reload of a world that already has people opens it at once (with the person page in the URL);
+        // a run still going keeps adding to it. Waiting for the server's ready beat here kept a finished
+        // world behind "Building your world" for up to 90 s whenever agents were still reading.
+        if (Object.keys(raw.people).length > 1) goReady();
+        else watchBuild(true);
       } catch {
         // gone or never built: start fresh
         forget();
