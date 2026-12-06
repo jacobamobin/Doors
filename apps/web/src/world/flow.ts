@@ -8,7 +8,7 @@
  * soft glow), with only a touch of bloom.
  */
 import * as THREE from 'three/webgpu';
-import { clamp, float, fract, Fn, If, Discard, instancedDynamicBufferAttribute, length, min, mix, mrt, smoothstep, step, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
+import { clamp, float, fract, Fn, If, Discard, instancedDynamicBufferAttribute, length, min, mix, smoothstep, step, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
 
 export interface FlowIn {
   a: { x: number; y: number; z: number };
@@ -74,10 +74,6 @@ export class FlowLayer {
       If(k.lessThan(0.004), () => { Discard(); });
       return vec4(mix(col, col.mul(0.72), core), min(k, 1));
     })();
-    m.mrtNode = mrt({ emissive: Fn(() => {
-      const r = length(uv().sub(0.5)).mul(6);
-      return vec4(col.mul(smoothstep(1.6, 0.2, r).mul(a).mul(mix(float(0.15), float(0.35), power))), 1);
-    })() });
     this.sprite = new THREE.Sprite(m);
     this.sprite.count = 0;
     this.sprite.frustumCulled = false;

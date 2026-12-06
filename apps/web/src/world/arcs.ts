@@ -235,28 +235,10 @@ export class Arcs {
       hit.addEventListener('pointermove', (e) => this.moveTip(e));
       hit.addEventListener('pointerleave', () => this.hideTip());
       hit.addEventListener('click', () => { this.hideTip(); if (spec.sourceUrl) window.open(spec.sourceUrl, '_blank', 'noopener'); });
-      let pulse: SVGPathElement | null = null, halo: SVGPathElement | null = null;
-      if (!this.tint && spec.strength !== 'weak' && spec.strength !== 'net') {
-        pulse = document.createElementNS(NS, 'path');
-        pulse.setAttribute('class', 'arc-pulse');
-        pulse.setAttribute('pathLength', '1');
-        pulse.style.animationDelay = `${-((i * 0.37) % 2.6).toFixed(2)}s`;
-        pulse.style.filter = 'none';
-        halo = pulse.cloneNode() as SVGPathElement;
-        halo.style.stroke = 'rgba(212, 85, 42, 0.32)';
-        halo.style.strokeWidth = '10';
-      }
-      // the orange ties carry a soft glow under them (a wide faint stroke: no filter, nothing re-rasterised)
-      let glow: SVGPathElement | null = null;
-      if (spec.tone === 'accent' || (!spec.tone && spec.strength !== 'net')) {
-        glow = document.createElementNS(NS, 'path');
-        glow.setAttribute('pathLength', '1');
-        Object.assign(glow.style, { fill: 'none', stroke: TONE.accent, strokeWidth: '9', strokeLinecap: 'round', strokeLinejoin: 'round', opacity: '0', pointerEvents: 'none', strokeDasharray: '1 1' } as Partial<CSSStyleDeclaration>);
-        this.layer.appendChild(glow);
-      }
+      // no travelling bead and no glow under ties: a tie is a crisp line with round ends, its tier
+      // shown by width and colour only
+      const pulse: SVGPathElement | null = null, halo: SVGPathElement | null = null, glow: SVGPathElement | null = null;
       this.layer.appendChild(el);
-      if (halo) this.layer.appendChild(halo);
-      if (pulse) this.layer.appendChild(pulse);
       this.svg.appendChild(hit);
       // stagger so a fan of arcs unfurls rather than popping at once
       this.live.set(spec.key, { spec, el, hit, pulse, halo, glow, born: now + Math.min(i, 24) * 0.018, dying: null, seed: (this.seq++ * 0.618034) % 1, q: 0 });
