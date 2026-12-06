@@ -34,15 +34,17 @@ let busy = false;
  * Step in. Call it straight from the click: Safari grants an immersive session only inside the
  * user's gesture, so the session is asked for before anything is loaded.
  */
-export function enterXr(hooks: XrHooks): void {
-  if (busy) return;
+export function enterXr(hooks: XrHooks): Promise<void> {
+  if (busy) return Promise.resolve();
   busy = true;
-  const done = () => { busy = false; };
+  let finish = () => {};
+  const over = new Promise<void>((r) => { finish = r; });
+  const done = () => { busy = false; finish(); };
   if (xrEmulated()) {
     import('./table')
       .then((m) => m.runEmulated(hooks, done))
       .catch((e) => { console.warn('xr: emulation failed', e); done(); });
-    return;
+    return over;
   }
   // Quick Look first: on Vision Pro the model stands in your room with the window behind it
   if (quickLook()) {
@@ -50,13 +52,14 @@ export function enterXr(hooks: XrHooks): void {
       .then((m) => m.openQuickLook(hooks))
       .catch((e) => console.warn('xr: quick look failed', e))
       .finally(done);
-    return;
+    return over;
   }
   const xr = xrOf();
-  if (!xr) { done(); return; }
+  if (!xr) { done(); return over; }
   // 'local-floor' puts the table at a real table height when the headset knows where the floor is
   const asked = xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] });
   Promise.all([asked, import('./table')])
     .then(([session, m]) => m.runImmersive(session as XRSession, hooks, done))
     .catch((e) => { console.warn('xr: could not start', e); done(); });
+  return over;
 }
