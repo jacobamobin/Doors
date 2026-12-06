@@ -142,6 +142,9 @@ export class GtaMap {
     return this.gtaData;
   }
 
+  /** something new is built (the map draws it on its next frame) */
+  onChange: (() => void) | null = null;
+
   /** Build the map round `origin` (once per origin; the GeoJSON is fetched once). */
   load(origin: LatLng) {
     if (this.builtFor && this.builtFor.lat === origin.lat && this.builtFor.lng === origin.lng) return;
@@ -151,6 +154,7 @@ export class GtaMap {
       const fc = await this.prefetch();
       if (this.builtFor !== origin) return;
       this.build(fc.features, origin);
+      this.onChange?.();
     })().catch((e) => { console.warn('gta map unavailable', e); this.builtFor = null; });
   }
 
@@ -166,6 +170,7 @@ export class GtaMap {
       if (this.builtFor !== origin) { this.coreState = 'none'; return; }
       this.buildCore(core, origin);
       this.coreState = 'ready';
+      this.onChange?.();
     })().catch((e) => { console.warn('core streets unavailable', e); this.coreState = 'failed'; });
   }
 

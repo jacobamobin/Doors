@@ -28,6 +28,8 @@ export function portraitSrc(url: string | null, size = 128): string | null {
 }
 
 export class Atlas {
+  /** photos landed in the atlas (the map draws them on its next frame) */
+  onChange: (() => void) | null = null;
   readonly canvas: HTMLCanvasElement;
   readonly texture: THREE.CanvasTexture;
   readonly cols: number;
@@ -108,6 +110,7 @@ export class Atlas {
       if (this.dirty) {
         this.dirty = false;
         this.texture.needsUpdate = true;
+        this.onChange?.();
       }
     }, 120);
   }

@@ -72,6 +72,9 @@ export class Skyline {
     }).catch((e) => console.warn('skyline unavailable', e)).finally(() => { this.fetching = false; });
   }
 
+  /** still fetching or building: the map keeps drawing until it is done */
+  get busy() { return this.fetching || !!this.building; }
+
   private start() {
     this.next = 0;
     this.building = new Map();
