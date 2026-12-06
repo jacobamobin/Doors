@@ -11,7 +11,8 @@
  */
 import { afterChunk } from '@/state/chunk';
 import { create } from 'zustand';
-import { useRooms, viewClock } from './store';
+import { useRooms } from './store';
+import { openView, viewClock } from './view';
 
 export interface CityEvent {
   id: string;
@@ -343,3 +344,5 @@ export function cityVisibleAt(e: CityEvent, cursor: number | null, now = Date.no
   if (!Number.isFinite(t)) return false;
   return cursor == null ? true : t <= cursor;
 }
+
+openView.event = () => useCity.getState().open?.id ?? null;

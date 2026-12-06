@@ -9,11 +9,10 @@ import { chatLocal } from '@/catalog/local';
 import type { Block, ChatAnswer, Step } from '@/catalog/blocks';
 import { world } from '@/world/instance';
 import { chunkLoaded } from './chunk';
-import { usePersonView } from './person';
-import { useCity } from './city';
 
 /** When something was last opened on screen (a person page, a card, a city event): a newer view beats the last answer as what "they" means. */
-export const viewClock = { at: 0 };
+import { openView, viewClock } from './view';
+export { viewClock };
 
 export type Phase = 'enter' | 'candidates' | 'building' | 'ready';
 
@@ -478,9 +477,9 @@ export const useRooms = create<RoomsState>((set, get) => {
       const s = get();
       // conversation memory: the last answer's people, events and places, and what is open on screen right now
       const prev = s.answers.find((x) => x.status === 'done' && x.context);
-      const pv = usePersonView.getState().id;
-      const cityEv = useCity.getState().open;
-      const view: NodeRef | null = pv ? { kind: 'person', id: pv } : s.selected && s.selected.kind !== 'niche' ? s.selected : cityEv && s.graph?.events[cityEv.id] ? { kind: 'event', id: cityEv.id } : null;
+      const pv = openView.person();
+      const cityEvId = openView.event();
+      const view: NodeRef | null = pv ? { kind: 'person', id: pv } : s.selected && s.selected.kind !== 'niche' ? s.selected : cityEvId && s.graph?.events[cityEvId] ? { kind: 'event', id: cityEvId } : null;
       const convo = { context: prev?.context ?? null, view, viewFirst: !!view && (!prev || viewClock.at > (prev.doneAt ?? 0)) };
       const id = answerId++;
       const a: Answer = { id, query, chips: s.chips, at: clock.now, steps: [], blocks: blocks ?? null, followUps: [], status: blocks ? 'done' : 'thinking' };

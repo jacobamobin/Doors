@@ -5,7 +5,8 @@
  */
 import { create } from 'zustand';
 import type { NodeRef } from '@rooms/core';
-import { useRooms, viewClock } from './store';
+import { useRooms } from './store';
+import { openView, viewClock } from './view';
 import { connectionsOf, otherEnd } from './graph';
 import { world } from '@/world/instance';
 
@@ -85,3 +86,5 @@ useRooms.subscribe((s, prev) => {
   if (s.graph && sel.id === s.graph.meId) return;
   if (usePersonView.getState().id !== sel.id) usePersonView.getState().open(sel.id);
 });
+
+openView.person = () => usePersonView.getState().id;

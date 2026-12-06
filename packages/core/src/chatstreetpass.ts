@@ -90,7 +90,10 @@ export async function streetPassAnswer(g0: Graph, text: string, step: (s: Step) 
     const lead = !on && !passes.length
       ? 'StreetPass is off, so there are no passes yet. It needs an account and the Doors phone app; it remembers who you cross paths with at events (only people who also have it on).'
       : `No StreetPass passes ${scope.label || 'yet'}.`;
-    return { blocks: [{ type: 'text', text: lead }], followUps: scope.label ? ['Who did I cross paths with?'] : ["What's coming up?"] };
+    // a narrower window with nothing in it still points at the passes there are
+    const all = onePerPerson(passes);
+    const more = scope.label && all.length ? ` You crossed paths with ${all.length} ${all.length === 1 ? 'person' : 'people'} before that.` : '';
+    return { blocks: [{ type: 'text', text: lead + more }], followUps: scope.label ? ['Who did I cross paths with?'] : ["What's coming up?"] };
   }
   const people = new Set(shown.map((p) => p.personId));
   const strong = new Map<string, PassOut['strength']>();

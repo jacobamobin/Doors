@@ -27,7 +27,7 @@ export function degender(text: string): string {
   t = t.replace(/\b(himself|herself)\b/gi, (m) => cap(m, 'themself'));
   t = t.replace(/\b(his|hers)\b/gi, (m) => cap(m, m.toLowerCase() === 'hers' ? 'theirs' : 'their'));
   // "her" before a noun is possessive (their), else an object (them)
-  t = t.replace(/\bher\b(?=(\s+[A-Za-z'’-]+))?/gi, (m, next?: string) => {
+  t = t.replace(/\bher\b(?=(\s+[A-Za-z'’-]+)|)/gi, (m, next?: string) => {
     const w = (next ?? '').trim().toLowerCase();
     const possessive = !!w && !/^(?:to|a|an|the|about|on|for|with|at|in|and|or|if|that|what|know|out|up|back|directly|first|now|again|later|too|as|from|by|over|into)$/.test(w);
     return cap(m, possessive ? 'their' : 'them');

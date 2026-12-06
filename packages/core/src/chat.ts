@@ -5,7 +5,7 @@ import { twoSentences, scrubRedacted } from './text';
 import { eventFromTeamUp, teamUpBlocks, ensureLead } from './teamup';
 import { buildDoorResponse, bestSource, inGraph, type Answer, type Block, type Step } from './blocks';
 import { sql } from './sql';
-import { loadGraph, projectsOf, HERE_NOW } from './db';
+import { loadGraph, personOf, projectsOf, HERE_NOW } from './db';
 import { eventDetails, hackathonsOfPerson, techUsers, topJudges } from './hackq';
 import { companyById, companyDoor, findCompany } from './companydb';
 import { nicheQuestion, nicheSearch, nicheLead, nicheJsRegex, nicheEventMatch } from './niche';
@@ -150,7 +150,11 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
   const emit: Emit = (ev, d) => emitRaw(ev, ev === 'answer' ? withContext(withMentions(polishAnswer(leaded(sanitizeBlocks(scrubRedacted(nextDoor(d)), leadGraph), leadGraph), leadGraph))) : ev === 'lead' ? polishAnswer({ blocks: [{ type: 'text', text: (scrubRedacted(d) as { text: string }).text }], followUps: [] }, leadGraph).blocks[0] : d);
   const step = (s: Step) => emit('step', s);
   step({ tool: 'graph', label: 'Reading your graph', nodes: [] });
-  const g = await loadGraph(a.sessionId);
+  const g0 = await loadGraph(a.sessionId);
+  // A person page can be open on someone who is not on your map yet: they join this answer's graph (a copy) so "they" still means them.
+  const viewId = a.view?.kind === 'person' && !(a.view.id in g0.people) ? a.view.id : null;
+  const outsider = viewId ? await sql()`select * from people where id = ${viewId} and not hidden`.then((r) => (r[0] ? personOf(r[0]) : null)).catch(() => null) : null;
+  const g: Graph = outsider ? { ...g0, people: { ...g0.people, [outsider.id]: outsider } } : g0;
   leadGraph = g;
   let text = a.text.trim();
   // Follow-ups: "them", "he", "this event", "there" resolve, in code, to the last answer's people or what is open on screen.
@@ -294,7 +298,10 @@ export async function runChat(a: { sessionId: string; text: string; chips: NodeR
       const regN = (inG ? g.events[inG.id]?.attendeeCount : null) ?? list.registeredCount;
       const reg = regN ? ` ${regN} registered in total; the full registration list is not public.` : '';
       const answer: Answer = list.total
-        ? { blocks: [{ type: 'text', text: `${list.total} ${list.total === 1 ? 'person is' : 'people are'} tied to ${ev.name} publicly: ${parts.join(', ')}.${reg}` }, ...(shown.length ? [{ type: 'people' as const, title: `At ${ev.name}`, people: shown.map((x) => ({ personId: x.personId, reason: why(x), sourceUrl: x.source })) }] : []), ...[attendeeOthers(list.attendees, new Set(shown.map((x) => x.personId)), g.meId, list.total)].filter((b): b is Block => !!b)], followUps: [`Who can get me into ${ev.name}?`, `Who should I team up with at ${ev.name}?`, "What's on in Toronto this week?"] }
+        ? { blocks: [{ type: 'text', text: /^\s*how many\b/i.test(text) && regN
+            // "how many registered": the registration count first, then who of them is public
+            ? `${regN} people registered for ${ev.name}; the full list is not public. ${list.total} ${list.total === 1 ? 'is' : 'are'} tied to it publicly: ${parts.join(', ')}.`
+            : `${list.total} ${list.total === 1 ? 'person is' : 'people are'} tied to ${ev.name} publicly: ${parts.join(', ')}.${reg}` }, ...(shown.length ? [{ type: 'people' as const, title: `At ${ev.name}`, people: shown.map((x) => ({ personId: x.personId, reason: why(x), sourceUrl: x.source })) }] : []), ...[attendeeOthers(list.attendees, new Set(shown.map((x) => x.personId)), g.meId, list.total)].filter((b): b is Block => !!b)], followUps: [`Who can get me into ${ev.name}?`, `Who should I team up with at ${ev.name}?`, "What's on in Toronto this week?"] }
         : { blocks: [{ type: 'text', text: `I don't have a public list of people for ${ev.name}.${reg}` }], followUps: [`What are people posting from ${ev.name}?`, "What's on in Toronto this week?"] };
       emit('answer', answer); emit('done', {}); return;
     }

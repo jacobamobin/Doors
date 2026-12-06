@@ -69,6 +69,11 @@ const PERSON_ANY = /\b(?:they|them|their|theirs|themselves|those|these|those peo
 const PLURAL_ONLY = /\b(?:those|these|all of them|each of them|everyone|both of them|both)\b/i;
 const THING = /\b(?:this event|that event|this hackathon|that hackathon|this place|that place|this company|that company|there|here|it)\b/i;
 
+const ORDINAL = /\bthe (first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th|last|top) (?:one|person|guy|name|pick)\b|\b(first|second|third|last) one\b/i;
+const ORD_INDEX: Record<string, number> = { first: 0, top: 0, '1st': 0, second: 1, '2nd': 1, third: 2, '3rd': 2, fourth: 3, '4th': 3, fifth: 4, '5th': 4 };
+const WE_MUTUAL = /\b(?:who do we both know|(?:people|who) (?:we|do we) (?:both )?know|(?:any |our )?mutual(?:s| connections?| friends?| people)?|(?:people|friends|connections) in common)\b(?![^?]*\b(?:with|and)\s+[A-Z])/i;
+const WE_KNOW = /\b(?:how (?:do|did) we (?:know each other|meet|connect)|how are we (?:connected|linked|related)|what do we have in common|what(?:'s| is) our (?:connection|link|history))\b/i;
+
 export interface Resolved {
   /** What the pronouns stand for (people first), the chips the rest of the chat sees. */
   refs: (NodeRef | { kind: 'company'; id: string })[];
@@ -100,6 +105,24 @@ export function resolveFollowUp(textIn: string, g: Graph, ctx: ChatContext | nul
   const people = (ctx?.people ?? []).filter((id) => id in g.people && id !== g.meId);
   const v = view && (view.kind === 'company' || (view.kind === 'person' ? view.id in g.people : view.kind === 'event' ? view.id in g.events : view.id in g.places)) ? view : null;
   const viewPerson = v?.kind === 'person' && v.id !== g.meId ? v.id : null;
+  // "the first one", "the second person", "the last one": a row of the last answer's list, by position
+  const ord = ORDINAL.exec(text);
+  if (ord && people.length) {
+    const w = (ord[1] ?? ord[2]).toLowerCase();
+    const i = w === 'last' ? people.length - 1 : (ORD_INDEX[w] ?? -1);
+    if (i >= 0 && i < people.length) {
+      const id = people[i];
+      return { refs: [{ kind: 'person', id }], text: text.replace(ord[0], g.people[id].name).replace(/\s+/g, ' ').trim(), plural: false };
+    }
+  }
+  // "who do we both know", "how are we connected", "mutual connections?": you and the one person in view (or the last answer's subject)
+  const one = viewPerson && (viewFirst || !people.length) ? viewPerson : ctx?.subject && people.includes(ctx.subject) ? ctx.subject : people.length === 1 ? people[0] : null;
+  if (one && !PERSON_ANY.test(text)) {
+    const nm = g.people[one].name;
+    const ref = [{ kind: 'person' as const, id: one }];
+    if (WE_MUTUAL.test(text) && (/\b(?:we|us|our)\b/i.test(text) || text.split(/\s+/).length <= 4)) return { refs: ref, text: `Mutual connections with ${nm}`, plural: false };
+    if (WE_KNOW.test(text)) return { refs: ref, text: `How do I know ${nm}?`, plural: false };
+  }
   if (PERSON_ANY.test(text) || PERSON_SINGLE.test(text)) {
     // a company, event or place card opened after the last answer: "what do they do" / "who works there" is about it
     if (v && v.kind !== 'person' && viewFirst && !PERSON_SINGLE.test(text)) return { refs: [v], text, plural: false };
@@ -357,7 +380,7 @@ async function builtBy(g: Graph, p: Person, step: (s: Step) => void): Promise<An
   }
   if (!projects.length) return { blocks: [{ type: 'text', text: `I have no public projects for ${p.name} yet: nothing on Devpost or in a shared repo that I have read.` }], followUps: [`Who is ${p.name}?`, `How do I know ${p.name}?`] };
   const wins = projects.filter((x) => x.winner).length;
-  const lead = `${p.name} has ${plural(projects.length, 'public project')}${wins ? `, ${wins} of them prize winners` : ''}; the latest is "${projects[0].name}"${projects[0].event ? ` at ${projects[0].event}` : ''}.`;
+  const lead = `${p.name} has ${plural(projects.length, 'public project')}${wins ? `, ${wins === 1 ? '1 of them a prize winner' : `${wins} of them prize winners`}` : ''}; the latest is "${projects[0].name}"${projects[0].event ? ` at ${projects[0].event}` : ''}.`;
   return {
     blocks: [{ type: 'text', text: lead }, { type: 'list', title: `Built by ${p.name}`, items: projects.slice(0, 8).map((x) => ({ title: x.name, subtitle: [x.event, x.tagline, x.mates.length ? `with ${list(x.mates.slice(0, 3))}` : null].filter(Boolean).join(' · ') || null, url: x.url })), ...(projects.length > 8 ? { more: projects.length - 8 } : {}) }, { type: 'flyTo', ref: { kind: 'person', id: p.id } }],
     followUps: [`How do I know ${p.name}?`, `Draft a message to ${p.name}`],
@@ -370,11 +393,11 @@ function howIKnow(g: Graph, p: Person, step: (s: Step) => void): Answer {
   if (!ties.length || ties.every((t) => t.kind === 'mutual' || t.kind === 'event_big')) {
     const path = pathBetween(g, g.meId, p.id);
     const via = path && path.length > 1 ? g.people[path[0].personId] : null;
-    const lead = via ? `You have no direct public tie to ${p.name}; the shortest route is through ${via.name} (${path![0].evidence.replace(/[.]+$/, '')}).` : `I can't find a public tie between you and ${p.name} yet.`;
+    const lead = via ? `You have no direct public tie to ${p.name}; the shortest route is through ${via.name} (${path![0].evidence.replace(/[.]+$/, '')}).` : `I can't find a public tie between you and ${p.name} yet, so a first message would be a cold one.`;
     const extra = ties.find((t) => t.kind === 'mutual');
     const blocks: Block[] = [{ type: 'text', text: lead + (extra ? ` You have ${extra.text}.` : '') }];
     if (path) blocks.push({ type: 'path', toId: p.id, steps: path });
-    return { blocks, followUps: via ? [`How do I get introduced to ${p.name}?`, `Who is ${p.name}?`] : [`Who is ${p.name}?`] };
+    return { blocks, followUps: via ? [`How do I get introduced to ${p.name}?`, `Who is ${p.name}?`] : [`Draft a message to ${p.name}`, `Who is ${p.name}?`] };
   }
   const lead = `You know ${p.name}: you ${tieSummary(ties)}.`;
   const items = ties.filter((t) => t.kind !== 'mutual').slice(0, 8).map((t) => ({ title: t.text, subtitle: t.kind === 'event_big' ? 'A big room: many people were there' : null, url: http(t.sourceUrl) }));

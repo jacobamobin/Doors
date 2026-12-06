@@ -78,8 +78,9 @@ export function rolePhrase(title: string | null, company: string, status: Employ
   let t = (title ?? '').replace(/\s*\(.*$/, '').replace(new RegExp(`\\s*(?:@|at)\\s*${esc(company)}.*$`, 'i'), '').replace(/\s*[-–—]\s*incoming$/i, '').replace(/^(?:incoming|prev\.?|former)\s+/i, '').trim();
   if (t.length > 60) t = t.slice(0, 60).replace(/\s+\S*$/, '');
   const generic = !t || GENERIC_TITLE.test(t) || t.toLowerCase() === company.toLowerCase();
-  if (status === 'past') return generic ? `Used to work at ${company}` : `Was ${/^[aeiou]/i.test(t) ? 'an' : 'a'} ${t} at ${company}`;
-  if (status === 'future') return generic ? `Joining ${company}` : `Joining ${company} as ${/^[aeiou]/i.test(t) ? 'an' : 'a'} ${t}`;
+  // "Used to work at RBC (Digital Platform Engineering Internship)": the title as written, never forced into "was a ..."
+  if (status === 'past') return generic ? `Used to work at ${company}` : `Used to work at ${company} (${t})`;
+  if (status === 'future') return generic ? `Joining ${company}` : `Joining ${company} (${t})`;
   return generic ? `Works at ${company}` : `${t.charAt(0).toUpperCase()}${t.slice(1)} at ${company}`;
 }
 
