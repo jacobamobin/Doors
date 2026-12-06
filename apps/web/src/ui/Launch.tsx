@@ -171,7 +171,7 @@ export function Launch() {
       try { at = g ? world()?.screenOf({ kind: 'person', id: g.meId }) ?? null : null; } catch { /* no map */ }
       const x = at && at.x > 0 && at.x < innerWidth ? at.x : (innerWidth + 440) / 2;
       const y = at && at.y > 0 && at.y < innerHeight ? at.y : innerHeight / 2;
-      setRipple({ x, y, key: performance.now() });
+      void x; void y; // no reveal ripple: it cost frames on slower machines
     }
     setTimeout(() => document.documentElement.classList.remove('launching'), FADE_MS + 250);
     setTimeout(() => { setStage(null); setT0(null); setRipple(null); }, 1800);
@@ -511,7 +511,8 @@ function SourcesBeat({ t0, out, onOpen, onSkip }: { t0: number; out: boolean; on
   const still = useMemo(reduced, []);
   const [now, setNow] = useState(() => vnow());
   useEffect(() => { const id = setInterval(() => setNow(vnow()), 160); return () => clearInterval(id); }, []);
-  const pages = agents.filter((a) => (a.url || a.title) && (a.status === 'done' || a.status === 'cached'));
+  // the viewer's own pages only, as the rings below show them (not the event ring's)
+  const pages = agents.filter((a) => (a.url || a.title) && a.ring !== 'event' && (a.status === 'done' || a.status === 'cached'));
   const sites = new Set(pages.map(siteLabel)).size;
   const p = Math.min(1, (now - t0) / SOURCES_HOLD_MS);
   return (

@@ -2557,5 +2557,39 @@ html.presenter-hold .pr-hint.held i { animation-play-state: running !important; 
   .bp-tile:has(.bp-st) .bp-ic { grid-row: span 2; }
   .bp-tile .bp-st { grid-column: 2; line-height: 1.25; }
 }
+
+/* answer cards: two follow-ups share one line, each whole or ellipsised (never cut by the card's edge), a reason gets two lines, and a row's
+   source is its icon (the host is in its tooltip), so the reason has the room */
+.card .fups { flex-wrap: nowrap; overflow: hidden; mask-image: none; }
+.card .fup { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crow .ev { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; line-height: 1.35; }
+.crow .src { width: 22px; height: 22px; padding: 0; justify-content: center; font-size: 0; gap: 0; }
+.crow .src svg { width: 10px; height: 10px; }
+
+/* the person page on the briefing's type scale (11 / 13 / 15, the name 20): no in-between sizes */
+.pv-tl li, .pv-ev.one, .pv-share { font-size: var(--t-sm); }
+.pv-fs, .pv-gpu, .pv-legend, .pv-src .pv-s, .pv-viaf small, .pv-s b { font-size: var(--t-xs); }
+.pv-prize { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lp-unconfirmed, .lp-notlinked { opacity: 0.6; }
 .blurb .bh > span { white-space: normal; }
+
+/* sources ring: crisp hairlines instead of soft shadows and halos; tiles fade in staggered, each page's dot
+   flies out from its tile to its place, people fade in (no pop, no bounce); all within 300 ms */
+.sr-tile-bg { filter: none; stroke: rgba(20,20,30,0.1); }
+.sr-tile { animation: srtile 0.28s var(--ease-out) both; animation-delay: calc(var(--i, 0) * 40ms); }
+@keyframes srtile { from { opacity: 0; } }
+.sr-tile.empty { opacity: 0.5; animation-name: srtiledim; }
+@keyframes srtiledim { from { opacity: 0; } to { opacity: 0.5; } }
+.sr-tile-l { font-size: 20px; font-weight: 650; fill: var(--muted); }
+.sr-dot { animation: srfly 0.3s var(--ease-out) both; }
+@keyframes srfly { from { transform: translate(var(--fx, 0), var(--fy, 0)); opacity: 0; } 40% { opacity: 1; } }
+.sr-face { animation: srface 0.28s var(--ease-out) both; animation-delay: calc(var(--i) * 30ms); }
+@keyframes srface { from { opacity: 0; } }
+.sr-face-ring { fill: #f3f1ee; stroke: rgba(20,20,30,0.12); stroke-width: 1; }
+.sr-face-t { font-size: 11px; font-weight: 600; fill: var(--muted); }
+.sr-you-rim { filter: none; stroke: rgba(20,20,30,0.1); stroke-width: 1; }
+.lnb .ln-head p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (prefers-reduced-motion: reduce) { .sr-tile, .sr-tile.empty, .sr-dot, .sr-face { animation: none; } }
+/* a page being read is an orange ring, still (no pulse); its spoke dashed, still */
+.sr-dot.d-live { animation: srfly 0.3s var(--ease-out) both; }
+.sr-spoke.live { animation: none; }

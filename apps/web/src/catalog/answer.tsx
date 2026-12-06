@@ -145,7 +145,8 @@ export function AnswerView({ answer }: { answer: Answer }) {
   const ask = useRooms((s) => s.ask);
   // an intro or draft card already has the primary "draft" button; no chip repeating it
   const hasDraft = !!answer.blocks?.some((b) => b.type === 'intro' || b.type === 'draft');
-  const followUps = answer.followUps.filter((f) => !(hasDraft && /^(draft|write|send)\b.*\bmessage\b/i.test(f)));
+  // two at most, so they sit whole on their own lines (never a chip cut off at the card's edge)
+  const followUps = answer.followUps.filter((f) => !(hasDraft && /^(draft|write|send)\b.*\bmessage\b/i.test(f))).slice(0, 2);
   // blocks that drive the map: a door or a path frames its arcs; otherwise everyone the answer
   // names is lit and framed clear of the answer column
   useEffect(() => {
@@ -219,7 +220,7 @@ export function AnswerView({ answer }: { answer: Answer }) {
       {followUps.length > 0 && (
         <div className="fups">
           {followUps.map((f, i) => (
-            <button key={f} className="fup" style={{ animationDelay: `${(answer.blocks?.length ?? 0) * 70 + i * 50 + 120}ms` }} onClick={() => ask(f)}>{f}</button>
+            <button key={f} className="fup" style={{ animationDelay: `${(answer.blocks?.length ?? 0) * 70 + i * 50 + 120}ms` }} title={f} onClick={() => ask(f)}>{f}</button>
           ))}
         </div>
       )}
