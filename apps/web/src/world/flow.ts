@@ -67,10 +67,9 @@ export class FlowLayer {
     m.scaleNode = vec2(size.mul(this.pxScale).mul(3));
     m.colorNode = Fn(() => {
       const r = length(uv().sub(0.5)).mul(6); // core edge at 1
-      // on a light ground light has to be drawn, not added: a deeper core inside a soft glow
-      const core = smoothstep(1, 0.35, r);
-      const glow = smoothstep(3, 0.6, r).pow(2).mul(0.45);
-      const k = core.add(glow).mul(a);
+      // a crisp dot: no soft glow round it
+      const core = smoothstep(1, 0.8, r);
+      const k = core.mul(a);
       If(k.lessThan(0.004), () => { Discard(); });
       return vec4(mix(col, col.mul(0.72), core), min(k, 1));
     })();

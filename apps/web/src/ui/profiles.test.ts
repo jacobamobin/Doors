@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { laneLine, ownProfiles, profilesFromServer, shortName } from './profiles';
+import { laneLine, ownProfiles, profilesFromServer, shortName, tileStatus } from './profiles';
 
 test('lane lines read as sentences', () => {
   assert.equal(laneLine('Lane 13: search_web linkedin faris-abuain'), 'Searching LinkedIn for Faris A.');
@@ -43,4 +43,12 @@ test('own profiles from core: a "not attached" same-name hit never says Reading 
     { platform: 'linkedin', url: 'https://www.linkedin.com/in/mayasingh95/', status: 'not attached' },
   ]);
   assert.deepEqual(list.map((p) => [p.site, p.state]), [['Devpost', 'none'], ['GitHub', 'none'], ['LinkedIn', 'blocked'], ['Instagram', 'unconfirmed'], ['TikTok', 'notlinked']]);
+});
+
+test('a tile says the same in the ring and the panel: a count, else Reading, else the status (none when not found)', () => {
+  assert.deepEqual(tileStatus(3, true, 'none'), { n: 3, word: null });
+  assert.deepEqual(tileStatus(0, true, 'none'), { n: null, word: 'Reading' });
+  assert.deepEqual(tileStatus(0, false, 'none'), { n: null, word: null });
+  assert.deepEqual(tileStatus(0, false, 'blocked').n, null);
+  assert.ok(tileStatus(0, false, 'notlinked').word);
 });

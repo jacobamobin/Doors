@@ -110,11 +110,11 @@ export class CityLayer {
     const stalkM = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
     stalkM.opacityNode = this.fade.mul(0.5);
     this.stalks = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 6, 1, true).translate(0, 0.5, 0), stalkM, MAX);
-    // the glow: a soft warm pool on the ground under every venue; where venues crowd, pools add up
+    // a flat, crisp-edged tint on the ground under every venue (no soft glow); where venues crowd, they add up
     const glowM = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, depthTest: false }); // a ground decal: from the city view's height 0.4 above the ground is lost in the depth buffer
     // by uv, not positionLocal: on an instanced mesh positionLocal already carries the instance's scale
     const rr = uv().sub(0.5).length().mul(2);
-    glowM.opacityNode = smoothstep(1, 0, rr).pow(1.4).mul(0.27).mul(this.fade);
+    glowM.opacityNode = smoothstep(1, 0.96, rr).mul(0.14).mul(this.fade);
     this.glows = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 32).rotateX(-Math.PI / 2), glowM, MAX);
     for (const im of [this.glows, this.stalks, this.beads]) {
       im.count = 0;
