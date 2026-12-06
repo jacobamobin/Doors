@@ -3,7 +3,7 @@ import { bad, checkSession } from '../../../_guard';
 
 export const dynamic = 'force-dynamic';
 
-/** -> { status: 'pending' | 'ready', candidates: Candidate[] } */
+/** -> { status: 'pending' | 'ready', candidates: Candidate[], stillLooking?: true } (stillLooking: the lookup hit its 10 s time box; candidates with personId are people we already hold) */
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const err = await checkSession(id);

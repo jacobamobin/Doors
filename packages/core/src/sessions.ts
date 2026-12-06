@@ -31,11 +31,12 @@ export async function getSession(id: string) {
   return s ?? null;
 }
 
-export async function getCandidates(sessionId: string): Promise<{ status: 'pending' | 'ready'; candidates: Candidate[] } | null> {
+export async function getCandidates(sessionId: string): Promise<{ status: 'pending' | 'ready'; candidates: Candidate[]; stillLooking?: boolean } | null> {
   const s = await getSession(sessionId);
   if (!s) return null;
   const [job] = await sql()`select status, result from jobs where dedupe_key = ${'resolve_candidates:' + normName(s.name_input)}`;
-  if (job?.status === 'done') return { status: 'ready', candidates: await pinnedPhotos((job.result?.data?.candidates as Candidate[]) ?? [emptyCandidate(s.name_input)]) };
+  // stillLooking: the lookup hit its time box with searches still out (the list is what was found by then).
+  if (job?.status === 'done') return { status: 'ready', candidates: await pinnedPhotos((job.result?.data?.candidates as Candidate[]) ?? [emptyCandidate(s.name_input)]), ...(job.result?.data?.partial ? { stillLooking: true } : {}) };
   // A dead lookup must not trap the user: they can still start from their name.
   if (job?.status === 'dead') return { status: 'ready', candidates: [emptyCandidate(s.name_input)] };
   return { status: 'pending', candidates: [] };
@@ -58,7 +59,10 @@ export async function pickCandidate(sessionId: string, candidateId: string): Pro
   const cand = got?.status === 'ready' ? got.candidates.find((c) => c.id === candidateId) : undefined;
   if (!cand) return { error: 'unknown candidate' };
   const db = sql();
-  const person = cand.empty
+  // A person we already hold is picked as that row.
+  const held = cand.personId ? (await db`select id, name from people where id = ${cand.personId} and not hidden`)[0] : undefined;
+  const person = held ? { id: held.id as string, name: held.name as string }
+    : cand.empty
     ? await upsertPerson({ name: s.name_input, confidence: 0.9 }, `rooms:session:${sessionId}`)
     : await upsertPerson({ name: cand.name, devpost: cand.devpost, github: cand.github, photoUrl: cand.photoUrl, headline: cand.headline, confidence: 0.95 }, cand.sources[0] ?? '');
   swarmForget(sessionId);

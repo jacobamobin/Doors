@@ -5,6 +5,8 @@ import { sql } from './sql';
 export interface Candidate {
   id: string; name: string; photoUrl: string | null; headline: string | null;
   devpost: string | null; github: string | null; sources: string[]; empty?: true;
+  /** A person we already hold (picked as that row, never a new one). */
+  personId?: string;
 }
 
 export const normName = (n: string) => n.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -23,6 +25,18 @@ export async function resolveCandidates(
   name: string,
   deps: { search: typeof searchWeb; fetch: typeof fetchPage } = { search: searchWeb, fetch: fetchPage },
 ): Promise<Candidate[]> {
+  return (await resolveCandidatesTimed(name, deps, Infinity)).candidates;
+}
+
+/**
+ * The candidates for a name within `budgetMs` (default 10 s): people we already hold first (no network), then Devpost and GitHub side by side.
+ * At the budget it returns what was found so far with partial: true (the page says it is still looking rather than waiting longer).
+ */
+export async function resolveCandidatesTimed(
+  name: string,
+  deps: { search: typeof searchWeb; fetch: typeof fetchPage } = { search: searchWeb, fetch: fetchPage },
+  budgetMs = Number(process.env.CANDIDATE_BUDGET_MS ?? 10_000),
+): Promise<{ candidates: Candidate[]; partial: boolean }> {
   const found: Candidate[] = [];
   const add = (c: Candidate) => { if (!found.some((f) => f.id === c.id || (c.devpost && f.devpost?.toLowerCase() === c.devpost.toLowerCase()))) found.push(c); };
 
@@ -33,23 +47,34 @@ export async function resolveCandidates(
     try {
       if (host.toLowerCase() === 'devpost.com') {
         const p = parseDevpostProfile((await deps.fetch(`https://devpost.com/${user}`)).html, user);
-        return [{ id: `devpost:${user.toLowerCase()}`, name: p.name, photoUrl: p.photoUrl, headline: p.headline, devpost: user, github: p.github, sources: [`https://devpost.com/${user}`] }, emptyCandidate(p.name)];
+          return { partial: false, candidates: [{ id: `devpost:${user.toLowerCase()}`, name: p.name, photoUrl: p.photoUrl, headline: p.headline, devpost: user, github: p.github, sources: [`https://devpost.com/${user}`] }, emptyCandidate(p.name)] };
       }
       const u = JSON.parse((await deps.fetch(`https://api.github.com/users/${user}`)).html);
-      return [{ id: `github:${user.toLowerCase()}`, name: u.name || user, photoUrl: u.avatar_url ?? null, headline: u.bio ?? null, devpost: null, github: user, sources: [`https://github.com/${user}`] }, emptyCandidate(u.name || user)];
-    } catch { return [emptyCandidate(name.slice(0, 80))]; }
+      return { partial: false, candidates: [{ id: `github:${user.toLowerCase()}`, name: u.name || user, photoUrl: u.avatar_url ?? null, headline: u.bio ?? null, devpost: null, github: user, sources: [`https://github.com/${user}`] }, emptyCandidate(u.name || user)] };
+    } catch { return { partial: false, candidates: [emptyCandidate(name.slice(0, 80))] }; }
   }
 
   // People we have already read about (no network).
   try {
     const toks = tokens(name).slice(0, 4);
     if (toks.length) {
-      const rows = await sql()`select name, devpost, github, photo_url, headline from people
-        where not hidden and devpost is not null and confidence >= 0.8 and lower(name) like any(${toks.map((t) => `%${t.replace(/[%_\\]/g, '')}%`)}::text[]) limit 40`;
-      for (const r of rows) if (nameMatches(name, r.name)) add({ id: `devpost:${String(r.devpost).toLowerCase()}`, name: r.name, photoUrl: r.photo_url, headline: r.headline, devpost: r.devpost, github: r.github, sources: [`https://devpost.com/${r.devpost}`] });
+      // Anyone we hold with a public profile or a tie (not only Devpost people): the most connected first.
+      const rows = await sql()`select p.id, p.name, p.devpost, p.github, p.photo_url, p.headline, p.source_url,
+          (select url from person_links l where l.person_id = p.id order by (l.platform in ('devpost', 'github', 'linkedin')) desc limit 1) as link,
+          (select count(*) from edges e where e.src_id = p.id or e.dst_id = p.id)::int as ties
+        from people p where not p.hidden and p.confidence >= 0.6 and lower(p.name) like any(${toks.map((t) => `%${t.replace(/[%_\\]/g, '')}%`)}::text[])
+          and (p.devpost is not null or p.github is not null or exists (select 1 from person_links l where l.person_id = p.id) or exists (select 1 from edges e where e.src_id = p.id))
+        order by ties desc limit 40`;
+      for (const r of rows) {
+        if (!nameMatches(name, r.name)) continue;
+        const src = r.devpost ? `https://devpost.com/${r.devpost}` : r.github ? `https://github.com/${r.github}` : (r.link as string | null) ?? (/^https?:/.test(String(r.source_url)) ? String(r.source_url) : null);
+        add({ id: r.devpost ? `devpost:${String(r.devpost).toLowerCase()}` : `person:${r.id}`, personId: r.id as string, name: r.name, photoUrl: r.photo_url, headline: r.headline,
+          devpost: r.devpost, github: r.github, sources: src ? [src] : [] });
+      }
     }
   } catch { /* the table lookup is a bonus */ }
 
+  const devpostPath = async () => {
   // Devpost: profile URLs from search, plus "@username" handles that appear next to the name in snippets.
   const usernames = new Set<string>();
   try {
@@ -86,6 +111,8 @@ export async function resolveCandidates(
     }
   }
 
+  };
+  const githubPath = async () => {
   // GitHub: top 3 by full name. A hit folds into a Devpost candidate that links the same login.
   try {
     const q = encodeURIComponent(`${name} in:fullname`);
@@ -101,6 +128,14 @@ export async function resolveCandidates(
       } catch { /* skip */ }
     }
   } catch { /* GitHub unavailable or rate limited */ }
-
-  return [...found.slice(0, 5), emptyCandidate(name)];
+  };
+  // Devpost and GitHub side by side, within the budget; whatever is found by then is returned.
+  let partial = false;
+  const all = Promise.all([devpostPath().catch(() => undefined), githubPath().catch(() => undefined)]);
+  if (Number.isFinite(budgetMs)) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    partial = await Promise.race([all.then(() => false), new Promise<boolean>((r) => { timer = setTimeout(() => r(true), budgetMs); })]);
+    clearTimeout(timer);
+  } else await all;
+  return { partial, candidates: [...found.slice(0, 6), emptyCandidate(name)] };
 }
