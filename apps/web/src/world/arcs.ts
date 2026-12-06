@@ -16,13 +16,15 @@ export interface ArcSpec {
   /** the two ends, for the flowing light's colours */
   ends?: [NodeRef, NodeRef];
   /** a fixed colour for the whole tie (the person page: orange to you, grey to their collaborators) */
-  tone?: 'accent' | 'soft' | 'grey';
+  tone?: 'accent' | 'soft' | 'grey' | 'ink';
   /** how high it rises: 'low' a gentle arch over the rooftops, 'flat' close to the ground (default: by span) */
   arch?: 'low' | 'flat';
   /** ties that start and end at the same place on screen (faces in one stack) draw once */
   merge?: boolean;
   /** px left clear at each end (the line stops at the face's edge instead of crossing it) */
   trim?: number;
+  /** a StreetPass tie: dark ink, dashed when brief, heavier the longer you were together, orange dots at the ends */
+  pass?: 'brief' | 'talked' | 'hung out';
 }
 
 /** how bright and thick a tie's flowing light runs */
@@ -42,16 +44,29 @@ interface Live {
 }
 
 const NS = 'http://www.w3.org/2000/svg';
-const TONE = { accent: '#d4552a', soft: '#e7a383', grey: '#bdb8b1' } as const;
-const TONE_LIN = { accent: new Color(TONE.accent), soft: new Color(TONE.soft), grey: new Color(TONE.grey) };
+const TONE = { accent: '#d4552a', soft: '#e7a383', grey: '#bdb8b1', ink: '#2b2824' } as const;
+const TONE_LIN = { accent: new Color(TONE.accent), soft: new Color(TONE.soft), grey: new Color(TONE.grey), ink: new Color(TONE.ink) };
+const PASS_W = { brief: 1.6, talked: 2.2, 'hung out': 3.4 } as const;
 /** how a tone sits on the SVG line */
-const toneStyle = (el: SVGPathElement, tone: ArcSpec['tone']) => {
+const toneStyle = (el: SVGPathElement, tone: ArcSpec['tone'], pass?: ArcSpec['pass']) => {
   el.style.stroke = tone ? TONE[tone] : '';
-  el.style.strokeWidth = tone === 'grey' ? '1.4' : tone === 'soft' ? '1.5' : tone === 'accent' ? '2.6' : '';
+  el.style.strokeWidth = pass ? String(PASS_W[pass]) : tone === 'grey' ? '1.4' : tone === 'soft' ? '1.5' : tone === 'accent' ? '2.6' : '';
+  if (pass) { el.setAttribute('marker-start', 'url(#arc-pass-dot)'); el.setAttribute('marker-end', 'url(#arc-pass-dot)'); }
+  else { el.removeAttribute('marker-start'); el.removeAttribute('marker-end'); }
 };
 /** How high an arc of this span peaks (m): routes clear the rooftops (the tallest towers are ~300 m) and long ones rise higher. */
 export const arcLift = (span: number, net = false, arch?: ArcSpec['arch']) => (net || arch === 'flat' ? Math.min(90, 8 + span * 0.1) : arch === 'low' ? Math.min(420, 40 + span * 0.12) : span < 1500 ? 30 + span * 0.22 : Math.min(5200, 360 + (span - 1500) * 0.2));
 const SAMPLES = 28;
+/** The polyline less its first `px` screen pixels (cut inside a segment, not at a sample: a long tie's first segment can be hundreds of px). */
+function clip(pts: { x: number; y: number }[], px: number) {
+  let left = px;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i], L = Math.hypot(b.x - a.x, b.y - a.y);
+    if (L >= left) { const k = left / (L || 1); return [{ x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k }, ...pts.slice(i)]; }
+    left -= L;
+  }
+  return [];
+}
 
 export class Arcs {
   private live = new Map<string, Live>();
@@ -63,6 +78,17 @@ export class Arcs {
   private seq = 0;
 
   constructor(private svg: SVGSVGElement, host: HTMLElement, private tint?: (n: NodeRef) => Color) {
+    // the StreetPass ties' end dots: small orange discs, the same size on screen whatever the line's width
+    if (!svg.querySelector('#arc-pass-dot')) {
+      const defs = document.createElementNS(NS, 'defs');
+      const m = document.createElementNS(NS, 'marker');
+      for (const [k, v] of Object.entries({ id: 'arc-pass-dot', viewBox: '0 0 10 10', refX: '5', refY: '5', markerWidth: '7', markerHeight: '7', markerUnits: 'userSpaceOnUse' })) m.setAttribute(k, v);
+      const c = document.createElementNS(NS, 'circle');
+      for (const [k, v] of Object.entries({ cx: '5', cy: '5', r: '4', fill: TONE.accent, stroke: '#fff', 'stroke-width': '1.5' })) c.setAttribute(k, v);
+      m.appendChild(c);
+      defs.appendChild(m);
+      svg.insertBefore(defs, svg.firstChild);
+    }
     this.tip = document.createElement('div');
     this.tip.className = 'arc-tip';
     host.appendChild(this.tip);
@@ -98,14 +124,14 @@ export class Arcs {
       const have = this.live.get(spec.key);
       if (have) {
         have.spec = spec;
-        toneStyle(have.el, spec.tone);
+        toneStyle(have.el, spec.tone, spec.pass);
         if (have.dying != null) { have.dying = null; have.born = now - 0.4; }
         return;
       }
       const el = document.createElementNS(NS, 'path');
       el.setAttribute('class', `arc arc-${spec.strength}`);
       el.setAttribute('pathLength', '1');
-      toneStyle(el, spec.tone);
+      toneStyle(el, spec.tone, spec.pass);
       const hit = document.createElementNS(NS, 'path');
       hit.setAttribute('class', 'arc-hit');
       hit.addEventListener('pointerenter', (e) => this.showTip(spec, e));
@@ -185,13 +211,9 @@ export class Arcs {
         pts.push(p);
       }
       const tr = l.spec.trim ?? 0;
-      const p0 = pts[0], p1 = pts[pts.length - 1];
-      let n = 0;
-      for (const p of pts) {
-        if (tr && (Math.hypot(p.x - p0.x, p.y - p0.y) < tr || Math.hypot(p.x - p1.x, p.y - p1.y) < tr)) continue;
-        d += (n++ ? 'L' : 'M') + p.x.toFixed(1) + ' ' + p.y.toFixed(1);
-      }
-      if (n < 2) ok = false;
+      const line = tr ? clip(clip(pts, tr).reverse(), tr).reverse() : pts;
+      line.forEach((p, i) => { d += (i ? 'L' : 'M') + p.x.toFixed(1) + ' ' + p.y.toFixed(1); });
+      if (line.length < 2) ok = false;
       if (!ok) { l.el.setAttribute('d', ''); l.hit.setAttribute('d', ''); l.pulse?.setAttribute('d', ''); l.halo?.setAttribute('d', ''); continue; }
       l.el.setAttribute('d', d);
       l.hit.setAttribute('d', d);
@@ -201,8 +223,18 @@ export class Arcs {
         // a grey or soft tie carries no light: the light is for the way to you
         if (t !== 'grey' && t !== 'soft') this.flows.push({ a, c: { x: cx, y: cy, z: cz }, b, ca: t ? TONE_LIN[t] : this.tint(l.spec.ends[0]), cb: t ? TONE_LIN[t] : this.tint(l.spec.ends[1]), power, alpha: fade, seed: l.seed });
       }
-      l.el.style.strokeDashoffset = String(1 - grow);
-      l.el.style.opacity = String(fade);
+      if (l.spec.pass === 'brief') {
+        // dashed: 6 px on, 5 off whatever the length on screen (pathLength is 1), fading in instead of drawing
+        let len = 0;
+        for (let i = 1; i < pts.length; i++) len += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+        len = Math.max(1, len);
+        l.el.style.strokeDasharray = `${(6 / len).toFixed(5)} ${(5 / len).toFixed(5)}`;
+        l.el.style.strokeDashoffset = '0';
+        l.el.style.opacity = String(fade * Math.min(1, grow));
+      } else {
+        l.el.style.strokeDashoffset = String(1 - grow);
+        l.el.style.opacity = String(fade);
+      }
       if (l.pulse) {
         l.pulse.setAttribute('d', d);
         l.pulse.style.opacity = String(grow > 0.97 ? fade : 0);

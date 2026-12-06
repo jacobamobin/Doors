@@ -22,6 +22,12 @@ export interface WorldApi {
   /** Stop drawing (true) and start again (false), e.g. under the landing story. Never plays the entrance. */
   setPaused(paused: boolean): void;
   /**
+   * StreetPass: a tie from you to each person you crossed paths with, in ink with orange end dots
+   * (dashed: brief, solid: talked, heavier: hung out), and a matching ring on their face. Shown with the
+   * default lineage, yields to answers and person pages, null clears. People not on the map are skipped.
+   */
+  setPassTies(passes: { personId: string; strength: 'brief' | 'talked' | 'hung out'; eventId?: string }[] | null): void;
+  /**
    * The person page: ties from that person to you (direct, else through people you both know) in
    * `toViewer`, ties to the people they built with in `others`; everyone else steps back. null clears.
    */

@@ -292,6 +292,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   let cityView = false;
   /** the person page's ties (see WorldApi.highlightPerson) */
   let personFocus: { id: string; toViewer: 'orange' | 'grey'; others: 'orange' | 'grey' } | null = null;
+  /** StreetPass ties (WorldApi.setPassTies), by person */
+  let passTies: Map<string, { strength: 'brief' | 'talked' | 'hung out'; eventId?: string }> | null = null;
   /** screen px covered by UI on each side (WorldApi.setInsets); null until the UI says */
   let uiInsets: { left: number; right: number; top: number; bottom: number } | null = null;
   /** 2D (straight down) or 3D (pitched): the user's choice, kept for the session */
@@ -611,6 +613,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         i++;
         d.x = p.x + p.ox; d.y = Math.max(4, p.y + 6 + p.oy + p.lift * 6); d.z = p.z + p.oz; d.size = dotPx(p);
         d.tile = p.tile; d.a = a; d.dim = dim; d.tier = p.tier; d.rank = p.rank;
+        d.pass = p.pass ?? 0;
         d.emph = Math.max(p.em, p.lift); d.born = p.born; d.bx = p.bx; d.by = p.by; d.bz = p.bz;
         dotList.push(d);
       }
@@ -1089,6 +1092,23 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         if (!shown(a.id)) continue;
         specs.push({ key: `lh:${id}`, from: () => stackPos(a), to: () => stackPos(b), ends: [a, b], tone: 'grey', arch: 'flat', merge: true, trim: 14, strength: 'net', evidence: e.evidence, sourceUrl: e.sourceUrl });
         nh++;
+      }
+    }
+    // StreetPass: you to each person you crossed paths with, in ink (not the lineage's orange), and a
+    // matching ring on their face. Shown with the lineage; an answer or a person page takes over.
+    const PASS_N = { brief: 1, talked: 2, 'hung out': 3 } as const;
+    for (const p of sprites.values()) p.pass = 0;
+    if (passTies && !sel && !hlHere && !pfRef && M) {
+      const meRef: NodeRef = { kind: 'person', id: g.meId };
+      for (const [id, t] of passTies) {
+        // a person not on the map (a sample pass is not in the graph) is skipped
+        const sp = sprites.get(id);
+        if (id === g.meId || !g.people[id] || !sp) continue;
+        sp.pass = PASS_N[t.strength] ?? 1;
+        const o: NodeRef = { kind: 'person', id };
+        const ev = t.eventId ? g.events[t.eventId]?.name : null;
+        const how = t.strength === 'hung out' ? 'Hung out with' : t.strength === 'talked' ? 'Talked with' : 'Crossed paths with';
+        specs.push({ key: `sp:${id}:${t.strength}`, from: () => posOf(meRef), to: () => posOf(o), tone: 'ink', pass: t.strength, arch: netOn ? 'flat' : 'low', trim: 16, strength: 'net', evidence: `${how} ${g.people[id].name}${ev ? ` at ${ev}` : ''} (StreetPass)`, sourceUrl: '' });
       }
     }
     // while the world builds, links draw themselves in as they are found: me to each room I was in,
@@ -2129,6 +2149,20 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       dockAt = 0;
     },
     setPaused(p) { setPaused(p); },
+    setPassTies(passes) {
+      if (!passes) passTies = null;
+      else {
+        const rank = { brief: 1, talked: 2, 'hung out': 3 } as const;
+        passTies = new Map();
+        // the strongest pass with each person stands
+        for (const p of passes) {
+          if (!p || typeof p.personId !== 'string' || !(p.strength in rank)) continue;
+          const was = passTies.get(p.personId);
+          if (!was || rank[p.strength] > rank[was.strength]) passTies.set(p.personId, { strength: p.strength, eventId: p.eventId });
+        }
+      }
+      layoutDirty = true;
+    },
     highlightPerson(id, o) {
       personFocus = id ? { id, toViewer: o?.toViewer ?? 'orange', others: o?.others ?? 'grey' } : null;
       layoutDirty = true;

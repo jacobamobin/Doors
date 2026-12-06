@@ -12,6 +12,8 @@ export interface PersonSprite {
   id: string;
   /** the face on top of the stack this one is in (city map), for ties drawn once per stack */
   head?: string;
+  /** StreetPass strength drawn on the face: 0 none, 1 brief, 2 talked, 3 hung out */
+  pass?: number;
   tile: number;
   // spring state
   x: number; y: number; z: number;

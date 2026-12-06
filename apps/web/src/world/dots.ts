@@ -27,6 +27,8 @@ export interface DotIn {
   a: number;
   /** 0 outside, 1 one hop, 2 known, 3 you */
   tier: number;
+  /** StreetPass: 0 none, 1 brief, 2 talked, 3 hung out (an ink ring outside the tier ring, dashed when brief) */
+  pass?: number;
   /** order within a stack: 0 on top */
   rank: number;
   /** 0..1: pulled forward (selection) */
@@ -130,6 +132,14 @@ export class DotLayer {
       a = max(a, ripple);
       rgb = mix(rgb, ringCol, ring);
       a = max(a, ring);
+      // StreetPass: an ink ring just outside the tier ring, as the tie is drawn (dashed brief, heavier longer)
+      const pass = iDat.w;
+      const pw = step(0.5, pass).mul(float(0.09).add(pass.mul(0.04)));
+      const p0 = rw.add(1.08);
+      const pdash = mix(dash, float(1), step(1.5, pass));
+      const pring = smoothstep(p0.sub(0.03), p0, r).mul(smoothstep(p0.add(pw).add(0.03), p0.add(pw), r)).mul(pdash).mul(step(0.5, pass));
+      rgb = mix(rgb, vec3(0.17, 0.157, 0.141), pring);
+      a = max(a, pring);
       rgb = mix(rgb, face, disc);
       a = max(a, disc);
       const alpha = a.mul(iCol.w).mul(fade).mul(float(1).sub(hidden));
@@ -175,7 +185,7 @@ export class DotLayer {
       const d = vis[i], o = i * 4;
       P[o] = d.x; P[o + 1] = d.y; P[o + 2] = d.z; P[o + 3] = d.size;
       C[o] = d.tile; C[o + 1] = d.dim ?? 0; C[o + 2] = 0; C[o + 3] = d.a;
-      D[o] = d.tier; D[o + 1] = d.emph; D[o + 2] = d.born; D[o + 3] = 0;
+      D[o] = d.tier; D[o + 1] = d.emph; D[o + 2] = d.born; D[o + 3] = d.pass ?? 0;
       S[o] = d.bx; S[o + 1] = d.by; S[o + 2] = d.bz; S[o + 3] = 0;
     }
     for (const a of [this.pos, this.col, this.dat, this.src]) { a.clearUpdateRanges(); a.addUpdateRange(0, n * 4); a.needsUpdate = true; }
