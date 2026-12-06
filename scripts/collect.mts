@@ -4,7 +4,7 @@
 // Stops at COLLECT_MAX_DB_GB (6) of database or a spend cap: COLLECT_EXA_USD 10, COLLECT_FIRECRAWL_CREDITS 20000 (key-wide balance), paced to last
 // until COLLECT_UNTIL (next 09:00 Toronto) at most COLLECT_MAX_PER_MIN (30) credits a minute. Run from rooms/: tsx --env-file=.env scripts/collect.mts
 import { randomUUID } from 'node:crypto';
-import { publishInflight, brightStats, BRIGHT_MAX, BrightBudget, brightConfigured, readSocialProfile, socialBacklog, BATCH_WIDTH, CreditPacer, SpendGuard, agentTotals, gpu, gpuConfigured, gpuStats, runBatch, seedA, seedB, seedC, sql } from '../packages/core/src/index';
+import { setDbInflight, publishInflight, brightStats, BRIGHT_MAX, BrightBudget, brightConfigured, readSocialProfile, socialBacklog, BATCH_WIDTH, CreditPacer, SpendGuard, agentTotals, gpu, gpuConfigured, gpuStats, runBatch, seedA, seedB, seedC, sql } from '../packages/core/src/index';
 
 const realFetch = globalThis.fetch;
 let openrouter = 0;
@@ -73,10 +73,11 @@ setInterval(async () => {
   try {
     // A live run, or a session picked moments ago whose run the worker is about to claim: yield before the claim, not after it.
     const [r] = await db`select (select count(*) from jobs where kind = 'swarm_run' and status = 'running' and locked_at > now() - interval '5 minutes')::int
-      + (select count(*) from sessions s where s.person_id is not null and s.status <> 'prewarm' and s.created_at > now() - interval '5 minutes'
-          and not exists (select 1 from jobs j where j.dedupe_key = 'swarm_run:' || s.id::text))::int as n`;
+      + (select count(*) from sessions s where s.status <> 'prewarm' and s.created_at > now() - interval '5 minutes'
+          and not exists (select 1 from jobs j where j.dedupe_key = 'swarm_run:' || s.id::text and j.status = 'done'))::int as n`;
     const live = (r.n as number) > 0;
-    if (live !== liveSeen) { gpu.live(live ? 1 : -1); liveSeen = live; log(live ? 'live run: collector paused' : 'live run over: collector resumes'); }
+    // A person typing a name, picking, or in a live run: no GPU slot for batch lanes, one database query at a time, the social backlog waits.
+    if (live !== liveSeen) { gpu.live(live ? 1 : -1); setDbInflight(live ? 1 : undefined); liveSeen = live; log(live ? 'live session: collector paused (GPU, DB 1, social)' : 'live session over: collector resumes'); }
   } catch { /* keep the last state */ }
 }, 500);
 // Our calls in flight, published every second: the worker counts them against the shared GPU ceiling.
@@ -120,6 +121,7 @@ void (async () => {
     if (!batch.length) { social.note = 'backlog empty'; await copyThumbs(); await sleep(300_000); continue; }
     for (const l of batch) {
       if (stop || !collectorBright.can()) break;
+      while (liveSeen && !stop) await sleep(1000);
       const r = await readSocialProfile(l.url, { budget: collectorBright, process: 'collector' }).catch(() => null);
       if (r?.status === 'ok') { social.read++; social.posts += r.posts; } else if (r?.status === 'blocked') social.blocked++;
     }
