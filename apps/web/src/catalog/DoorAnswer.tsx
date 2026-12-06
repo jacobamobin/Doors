@@ -87,10 +87,16 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
     if (!p) return null;
     const via = r.via ? g.people[r.via] : null;
     const isOpen = open === r.personId;
-    const ev = r.evidence[0];
+    const ev0 = r.evidence[0];
+    // a row that names its route ("via Aathithya") does not repeat it in the evidence ("With Aathithya Ananth: built
+    // X together" -> "Built X together")
+    const lead = via && ev0?.text ? /^([^:]{1,60}):\s+(.+)$/.exec(ev0.text) : null;
+    const ev = lead && lead[1].toLowerCase().includes(via!.name.split(' ')[0].toLowerCase()) ? { ...ev0, text: lead[2].charAt(0).toUpperCase() + lead[2].slice(1) } : ev0;
     // one line per fact: a role line that repeats the evidence with another prefix ("Judge: X" / "Headline: X") is shown once
     const roleLine = p.publicRole ?? p.role ?? p.headline?.split(' · ')[0] ?? p.school ?? null;
-    const small = roleLine && ev && sameFact(roleLine, ev.text) ? null : roleLine;
+    // ("Judge: Senior Consultant / CGI" next to "Judge at Hack the Valley X: Senior Consultant / CGI" says it twice)
+    const bare = (t: string) => t.replace(/^[^:]{1,60}:\s*/, '').trim().toLowerCase();
+    const small = roleLine && ev && (sameFact(roleLine, ev.text) || (bare(roleLine).length > 3 && bare(ev.text).includes(bare(roleLine)))) ? null : roleLine;
     const to = via ? via.name.split(' ')[0] : p.name.split(' ')[0];
     return (
       <div key={r.personId} className={`drow ${focus === r.personId ? 'hl' : ''} ${isOpen ? 'open' : ''}`} onPointerEnter={() => setFocus(r.personId)} onPointerLeave={() => setFocus(null)}>
@@ -128,7 +134,6 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
           shown[t.id].length ? (
             <div key={t.id} className={`tier t-${t.id}`}>
               <div className="th" title={t.hint}><i />{t.label}<span className="th-n tnum">{rows[t.id].length}</span>
-                <span className="th-faces" aria-hidden>{rows[t.id].slice(0, 5).map((r) => { const p = g.people[r.personId] ?? r.person; return p ? <Avatar key={r.personId} name={p.name} photoUrl={p.photoUrl} size={18} /> : null; })}</span>
               </div>
               {shown[t.id].map((r) => row(t.id, r))}
               {rows[t.id].length > CAP[t.id] && <More n={Math.min(40, rows[t.id].length) - CAP[t.id]} open={more === t.id} onClick={() => setMore(more === t.id ? null : t.id)} />}
