@@ -165,8 +165,20 @@ export function resolveFollowUp(textIn: string, g: Graph, ctx: ChatContext | nul
     }
     return { refs: [ref], text: out, plural: false };
   }
+  // An event or place card is open and the question is about an event without naming one ("Who should I team with?", "Who's going?",
+  // "Who are the judges?"): it is about the card on screen, not the event on now.
+  if (v && (v.kind === 'event' || v.kind === 'place') && EVENT_Q.test(text) && !NAMES_SOMETHING.test(text)) {
+    const nm = v.kind === 'event' ? g.events[v.id]?.name : g.places[v.id]?.name;
+    const prep = /\b(?:going|attending|coming|registered)\b/i.test(text) ? 'to' : 'at';
+    if (nm) return { refs: [v], text: `${text.replace(/[\s?.!]+$/, '')} ${prep} ${nm}?`, plural: false };
+  }
   return null;
 }
+
+/** A question about an event's people or programme that does not say which event. */
+const EVENT_Q = /\b(?:team(?:\s+up)?\s+with|teammates?|who should i (?:meet|talk to|know)|who(?:'s|\s+is|\s+are|\s+was|\s+were)\s+(?:going|attending|coming|registered|judging|hosting|speaking|running it)|who (?:went|attended|registered)|judges?|hosts?|organi[sz]ers?|sponsors?|prizes?|tracks?|speakers?|how many (?:people|registered)|what are people posting)\b/i;
+/** The question already names an event or place ("... at Hack the North", "... for GenAI Genesis"). */
+const NAMES_SOMETHING = /\b(?:at|for|in|from|to)\s+(?:[A-Z0-9][\w&'.-]*)/;
 
 // ---------------------------------------------------------------- ties between two people (every edge kind, with sources)
 
