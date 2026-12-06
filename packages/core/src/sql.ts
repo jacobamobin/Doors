@@ -11,7 +11,10 @@ let client: Client | null = null;
 // Bulk scripts (anything started from /scripts/) are background citizens: 2 queries in flight and a pool of 3, so the web server and the worker
 // keep their share of the pooler. Set DB_INFLIGHT / DB_POOL to override (the timing scripts do).
 const IS_SCRIPT = /[\\/]scripts[\\/]/.test(process.argv[1] ?? '');
-const LIMIT = Number(process.env.DB_INFLIGHT ?? (IS_SCRIPT ? 2 : 8));
+let LIMIT = Number(process.env.DB_INFLIGHT ?? (IS_SCRIPT ? 2 : 8));
+const BASE_LIMIT = LIMIT;
+/** Narrows (or restores, with no argument) this process's queries in flight: the collector drops to 1 while a live session runs. */
+export function setDbInflight(n = BASE_LIMIT) { LIMIT = Math.max(1, n); while (active < LIMIT && waiting.length) { waiting.shift()!(); } }
 let active = 0;
 const waiting: (() => void)[] = [];
 async function slot<T>(fn: () => PromiseLike<T>): Promise<T> {
