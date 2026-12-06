@@ -9,7 +9,7 @@ import { useMemo } from 'react';
 import { useRooms } from '@/state/store';
 import { Counter } from '../Panels';
 import { LogoTile, Faces, TileRow } from '../ring';
-import { laneLine, ownProfiles, panelProfiles, PROFILE_WORDS, type Profile, type ProfileState } from '../profiles';
+import { laneLine, ownProfiles, panelProfiles, tileStatus, type Profile, type ProfileState } from '../profiles';
 import { cleanMsg } from '../format';
 import { siteLabel, type Swarm, type SwarmAgent } from './data';
 
@@ -72,7 +72,8 @@ export function BuildPanel({ swarm, onSkip, leaving = false, title = 'Building y
     for (const a of own) {
       const name = siteLabel(a);
       const s = m.get(name) ?? { name, host: hostOf(a), n: 0, live: false };
-      s.n++; if (a.status === 'running' || a.status === 'extracting') s.live = true;
+      if (a.status === 'done' || a.status === 'cached') s.n++;
+      if (a.status === 'running' || a.status === 'extracting') s.live = true;
       m.set(name, s);
     }
     const by = evented ? null : swarm?.totals.bySite;
@@ -110,7 +111,8 @@ export function BuildPanel({ swarm, onSkip, leaving = false, title = 'Building y
       // a profile core says is not yours keeps none of the site's pages (they are other people's)
       const s = absent && swarm?.profiles?.length ? null : bySite.get(p.site);
       bySite.delete(p.site);
-      out.push({ site: p.site, host: p.host, n: s?.n ?? null, word: p.state === 'none' ? null : PROFILE_WORDS[p.state], dim: !s?.n && TONE[p.state] !== 'ok' && TONE[p.state] !== 'mem' && TONE[p.state] !== 'live', live: !!s?.live || p.state === 'reading' });
+      const t = tileStatus(s?.n ?? 0, !!s?.live, p.state);
+      out.push({ site: p.site, host: p.host, n: t.n, word: t.word, dim: t.n == null && !s?.live && TONE[p.state] !== 'ok' && TONE[p.state] !== 'mem', live: !!s?.live });
     }
     for (const s of bySite.values()) if (s.n > 0) out.push({ site: s.name, host: s.host, n: s.n, word: null, dim: false, live: s.live });
     return out.slice(0, 10);

@@ -56,6 +56,14 @@ const MARKS: Record<string, Mark> = {
       <ellipse cx="21.3" cy="12" rx="1.05" ry="4.7" fill="#000" />
     </>
   ),
+  // generic web pages: a neutral globe, never another brand's mark
+  web: () => (
+    <g fill="none" stroke="#6b6b76" strokeWidth="1.6">
+      <circle cx="12" cy="12" r="8.6" />
+      <ellipse cx="12" cy="12" rx="3.9" ry="8.6" />
+      <path d="M3.6 9.2h16.8M3.6 14.8h16.8" />
+    </g>
+  ),
 };
 
 /** core site keys, tile names and hosts to a mark */
@@ -66,6 +74,7 @@ const KEY: Record<string, string> = {
   youtube: 'youtube', 'youtube.com': 'youtube', 'youtu.be': 'youtube',
   medium: 'medium', 'medium.com': 'medium',
   imessage: 'imessage', gmail: 'gmail', 'gmail.com': 'gmail',
+  web: 'web',
 };
 
 export function brandKey(nameOrHost: string | null | undefined): string | null {
