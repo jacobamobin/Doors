@@ -781,6 +781,8 @@ export class Table {
     out.position.y = 0.04;
     const wrap = new THREE.Group();
     wrap.add(out);
+    // the exporter writes each object's own matrix, which three only fills in on an update
+    wrap.updateMatrixWorld(true);
     return wrap;
   }
 
