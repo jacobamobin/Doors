@@ -105,7 +105,7 @@ export function PathView({ from, to, given }: { from: string; to: string; given?
           </div>
         );
       })}
-      <div className="path-src">{steps.filter((s) => s.sourceUrl).map((s, i) => <SourceLink key={i} url={s.sourceUrl} />)}</div>
+      <div className="path-src">{[...new Set(steps.map((s) => s.sourceUrl).filter(Boolean))].map((u) => <SourceLink key={u} url={u} />)}</div>
     </div>
   );
 }
