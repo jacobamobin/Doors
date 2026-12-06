@@ -211,3 +211,7 @@ export async function fetchBriefing(sessionId: string, fetcher: typeof fetch = f
 
 /** The doors' identity, to tell a real change from the same doors served again. */
 export const doorIds = (b: Briefing) => b.doors.map((d) => d.id).join('|');
+
+/** Everything shown from a briefing: a new revision with the same doors can still change the lead's
+ * count, the stats or a door's tier and line. */
+export const briefingSig = (b: Briefing) => JSON.stringify([b.lead, b.stats ?? null, b.doors, b.chips]);

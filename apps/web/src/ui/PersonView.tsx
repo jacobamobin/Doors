@@ -101,6 +101,13 @@ function Sect({ title, children, show = true }: { title: string; children: React
 }
 
 /** The companion's person page. */
+/** Sources grouped by site, the biggest first. */
+function sites<T extends { url: string; domain?: string | null }>(list: T[]): { domain: string; pages: T[] }[] {
+  const by = new Map<string, T[]>();
+  for (const s of list) { const k = s.domain ?? host(s.url); (by.get(k) ?? by.set(k, []).get(k)!).push(s); }
+  return [...by].map(([domain, pages]) => ({ domain, pages })).sort((a, b) => b.pages.length - a.pages.length);
+}
+
 export function PersonView() {
   const id = usePersonView((s) => s.id);
   const trail = usePersonView((s) => s.trail);
@@ -110,7 +117,6 @@ export function PersonView() {
   const ask = useRooms((s) => s.ask);
   const graph = useRooms((s) => s.graph);
   const { d, err, busy } = usePerson(id);
-  const srcOf = useMemo(() => new Map((d?.sources ?? []).map((s) => [s.id, s])), [d]);
   if (!id) return null;
   const name = d?.person.name ?? graph?.people[id]?.name ?? '';
   const tv = d?.toViewer;
@@ -132,7 +138,7 @@ export function PersonView() {
             <div className="pv-id">
               <h2>{d.person.name}{d.person.sample && <span className="sp-tag">sample</span>}</h2>
               {d.person.headline && <p className="pv-head">{d.person.headline}</p>}
-              {d.person.location && <p className="pv-loc">{d.person.location}</p>}
+              {d.person.location && d.person.location.trim() !== d.person.headline?.trim() && <p className="pv-loc">{d.person.location}</p>}
             </div>
           </header>
           {tv && tv.tier !== 'self' && (
@@ -196,16 +202,17 @@ export function PersonView() {
           </Sect>
 
           <Sect title="Sources" show={d.sources.length > 0}>
+            {/* one chip per site with its page count (the first page opens; every page is in the title) */}
             <div className="pv-src">
-              {d.sources.slice(0, 16).map((s) => (
-                <a key={s.id} href={s.url} target="_blank" rel="noreferrer" className={`pv-s ${s.recalled ? 'mem' : s.readBy === 'qwen-telus' ? 'gpu' : ''}`}
-                  title={`${s.title ?? s.url}${s.recalled ? ' (from memory)' : s.readBy === 'qwen-telus' ? ' (read by an agent on TELUS GPUs)' : ''}`}>
-                  <i>{(s.domain ?? host(s.url)).charAt(0).toUpperCase()}</i><span>{s.domain ?? host(s.url)}</span>
+              {sites(d.sources).slice(0, 12).map((g) => (
+                <a key={g.domain} href={g.pages[0].url} target="_blank" rel="noreferrer" className={`pv-s ${g.pages.every((s) => s.recalled) ? 'mem' : g.pages.some((s) => s.readBy === 'qwen-telus') ? 'gpu' : ''}`}
+                  title={g.pages.map((s) => `${s.title ?? s.url}${s.recalled ? ' (from memory)' : s.readBy === 'qwen-telus' ? ' (read by an agent on TELUS GPUs)' : ''}`).join('\n')}>
+                  <i>{g.domain.charAt(0).toUpperCase()}</i><span>{g.domain}</span>{g.pages.length > 1 && <b className="tnum">{g.pages.length}</b>}
                 </a>
               ))}
             </div>
             <p className="pv-legend"><span className="mem" />memory<span className="gpu" />read on TELUS GPUs</p>
-            {srcOf.size > 16 && <p className="pv-more">+{srcOf.size - 16}</p>}
+            {sites(d.sources).length > 12 && <p className="pv-more">+{sites(d.sources).length - 12} sites</p>}
           </Sect>
           {trail.length > 0 && <button type="button" className="pv-backline" onClick={back}>Back to {first(graph?.people[trail[trail.length - 1]]?.name ?? 'the last person')}</button>}
         </>
