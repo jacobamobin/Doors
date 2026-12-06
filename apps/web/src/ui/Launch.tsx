@@ -279,7 +279,9 @@ const ICON_HOST: Record<string, string> = { Devpost: 'devpost.com', GitHub: 'git
 interface Site { site: string; host: string; pages: number; mem: number; reading: number; titles: string[] }
 
 function Tile({ s, now, i }: { s: Site; now: number; i: number }) {
-  const title = s.titles.length ? s.titles[Math.floor(now / 2600 + i) % s.titles.length] : null;
+  // a page's title, never a bare url
+  const titles = s.titles.filter((t) => !/^(https?:\/\/|www\.)|^[\w-]+(\.[\w-]+)+(\/\S*)?$/i.test(t.trim()));
+  const title = titles.length ? titles[Math.floor(now / 2600 + i) % titles.length] : null;
   return (
     <div className="lt" style={{ ['--i' as string]: i }}>
       <SiteLogo site={s.site} host={s.host} size={18} className="lt-ic" />
@@ -313,7 +315,7 @@ function ProfileChip({ p, wait }: { p: Profile; wait: boolean }) {
   return (
     <span className={`lp ${wait ? 'lp-wait' : `lp-${p.state}`}`} title={p.url ?? undefined}>
       <SiteLogo site={p.site} host={p.host} size={18} className="lp-ic" />
-      <span className="lp-tx"><b>{p.site}</b><span>{wait ? '\u00a0' : PROFILE_WORDS[p.state]}</span></span>
+      <span className="lp-tx"><b>{p.site}</b><span>{wait || p.state === 'none' ? '\u00a0' : PROFILE_WORDS[p.state]}</span></span>
     </span>
   );
 }
@@ -367,7 +369,7 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
   const projects = t?.projects ?? all.reduce((s, a) => s + (a.found?.projects ?? 0), 0);
   const climb = (v: number | null | undefined) => (v == null ? v : Math.round(v * ease));
   const counts: [string, number | null | undefined][] = [
-    ['people', climb(t?.people)], ['events', climb(t?.events)], ['projects', climb(projects)], ['ties', climb(graph ? graph.edges.length : null)], ['pages read', pages],
+    ['people', climb(t?.people)], ['events', climb(t?.events)], ['projects', climb(projects)], ['ties', climb(graph ? graph.edges.length : null)], ['pages', pages],
   ];
   const model = run?.model ?? all.find((a) => a.model)?.model ?? null;
   const where = run?.gpuLabel ?? null;
@@ -433,7 +435,7 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
   const you = picked?.photoUrl ?? (graph ? graph.people[graph.meId]?.photoUrl ?? null : null);
   const memN = nodes.filter((n) => n.state === 'mem').length;
 
-  // one number for the agents dispatched, in the heading and the first caption alike
+  // one number for the agents dispatched, in the heading
   const agentsN = live > 0 ? (width != null ? Math.max(width, live) : live) : width;
   const heading = runOver ? <><span className="tnum">{run?.peak ?? (lanes.length || run?.maxWidth || total)}</span> agents read <span className="tnum">{pages}</span> {pages === 1 ? 'page' : 'pages'}</>
     : live > 0 ? <>Dispatching <span className="tnum">{agentsN}</span> agents</>
@@ -455,13 +457,13 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
           {run?.modelCalls != null && (
             <div className="ln-calls" aria-label={`${run.modelCalls} model calls this run${run.inUse != null && run.maxWidth != null ? `, ${run.inUse} of ${run.maxWidth} GPU slots in use` : ''}`}>
               <b className="tnum"><Counter value={run.modelCalls} /></b><span>calls</span>
-              {run.inUse != null && run.maxWidth != null && <><span className="ln-sep" aria-hidden>·</span><b className="tnum"><Counter value={run.inUse} /></b><span>of {run.maxWidth} GPU slots</span></>}
-              {!!run.callsPerSecond && <small className="tnum">{fmtRate(run.callsPerSecond)} per second</small>}
+              {run.inUse != null && run.maxWidth != null && <><span className="ln-sep" aria-hidden>·</span><b className="tnum"><Counter value={run.inUse} />/{run.maxWidth}</b><span>slots</span></>}
+              {!!run.callsPerSecond && <small className="tnum">{fmtRate(run.callsPerSecond)}/s</small>}
             </div>
           )}
-          <p>{runOver ? 'Read' : 'Reading'} the public web for {first}{stored > 0 ? `, with ${plural(stored, 'page')} already in memory` : ''}.</p>
+          <p>{runOver ? 'Read' : 'Reading'} the public web for {first}.</p>
           <ol className="ln-steps" aria-label="Steps">
-            {[agentsN != null ? `Dispatching ${agentsN} agents` : 'Dispatching agents', 'Reading your profiles', 'Following who you built with', 'Checking every quote'].map((c, i) => (
+            {['Agents', 'Profiles', 'Teammates', 'Quotes'].map((c, i) => (
               <li key={i} className={i === phase ? 'on' : i < phase ? 'done' : ''} aria-current={i === phase ? 'step' : undefined}><i />{c}</li>
             ))}
           </ol>
@@ -472,9 +474,9 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
           <div className="ln-core">
             <AgentCloud nodes={nodes} you={you} youName={name} slots={opened} className="ln-cloud" label={`${live} agents working, ${memN} pages recalled from memory`} />
             <div className="ln-legend">
-              {live > 0 && <span><i className="k-live" /><b className="tnum">{live}</b> working now</span>}
-              {memN > 0 && <span><i className="k-mem" /><b className="tnum">{stored}</b> recalled from memory</span>}
-              {free > 0 && <span><i className="k-open" /><b className="tnum">{free}</b> slots ready</span>}
+              {live > 0 && <span><i className="k-live" /><b className="tnum">{live}</b> working</span>}
+              {memN > 0 && <span><i className="k-mem" /><b className="tnum">{stored}</b> recalled</span>}
+              {free > 0 && <span><i className="k-open" /><b className="tnum">{free}</b> free</span>}
             </div>
             {faces.length > 0 && <div className="ln-faces" aria-label="People found">{faces.map((q, i) => <FoundFace key={q.id} name={q.name} url={q.photoUrl!} i={i} />)}{withPhotos.length > faces.length && <span className="tnum">+{withPhotos.length - faces.length}</span>}</div>}
           </div>
@@ -482,17 +484,16 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
         </div>
         <div className="ln-counts">
           {counts.filter(([, v]) => v != null).map(([k, v]) => (
-            <div key={k}><b className="tnum"><Counter value={v as number} /></b><span>{k}</span>{k === 'pages read' && stored > 0 && <small className="ln-rec"><em className="sw-mem">memory</em> <span className="tnum">{stored}</span> recalled</small>}</div>
+            <div key={k}><b className="tnum"><Counter value={v as number} /></b><span>{k}</span></div>
           ))}
         </div>
         <footer className="ln-where">
           <div className="ln-run">
             {where && <span>Running on <b>{where}</b></span>}
             {model && <span>Model <b>{model}</b></span>}
-            {run?.width != null && run?.maxWidth != null && run.width > 0 && <span><b className="tnum">{run.width}</b> agents on <b className="tnum">{run.maxWidth}</b> slots</span>}
-            {tokens != null && tokens > 0 && <span><b className="tnum">{fmtTokens(tokens)}</b> tokens this run</span>}
+            {tokens != null && tokens > 0 && <span><b className="tnum">{fmtTokens(tokens)}</b> tokens</span>}
           </div>
-          <p>Pages are read and enriched by an open model on Canadian GPUs.</p>
+          <p>Open model, Canadian GPUs.</p>
         </footer>
       </div>
     </div>
@@ -523,7 +524,7 @@ function SourcesBeat({ t0, out, onOpen, onSkip }: { t0: number; out: boolean; on
       <div className="lnb-body">
         <div className="ln-head">
           <h1>What your agents read</h1>
-          <p><span className="tnum">{pages.length.toLocaleString('en-CA')}</span> {pages.length === 1 ? 'page' : 'pages'} from <span className="tnum">{sites}</span> {sites === 1 ? 'site' : 'sites'}, each fact kept with the page it came from.</p>
+          <p><span className="tnum">{pages.length.toLocaleString('en-CA')}</span> {pages.length === 1 ? 'page' : 'pages'} from <span className="tnum">{sites}</span> {sites === 1 ? 'site' : 'sites'}.</p>
         </div>
         <div className="lnb-rings"><SourceRings agents={agents} tracks={tracks} now={still ? Infinity : now} profiles={swarm?.profiles} /></div>
         <div className="lnb-go">

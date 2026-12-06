@@ -51,10 +51,13 @@ export function PersonRing({ name, photo, tone, sites, people, onOpen }: { name:
   const me = useImg(portraitSrc(photo, 192));
   const uid = `pr${useId().replace(/[^\w-]/g, '')}`;
   const ss = sites.slice(0, 8);
-  const ps = people.filter((p) => visibleName(p.name)).slice(0, 14);
+  // the outer ring only when it can read as a ring (three faces or more)
+  const all = people.filter((p) => visibleName(p.name));
+  const ps = all.length >= 3 ? all.slice(0, 14) : [];
   // tiles across the top of the inner ring; faces around the outer ring, starting at the bottom
   const tileAt = (k: number) => { const span = Math.min(Math.PI * 1.4, (ss.length - 1) * 0.62); const a = -Math.PI / 2 - span / 2 + (ss.length > 1 ? (span * k) / (ss.length - 1) : span / 2); return { x: C + Math.cos(a) * IN, y: C + Math.sin(a) * IN }; };
-  const faceAt = (k: number) => { const n = Math.max(ps.length, 10); const a = Math.PI / 2 + ((k % 2 ? 1 : -1) * Math.ceil(k / 2) * 2 * Math.PI) / n; return { x: C + Math.cos(a) * OUT, y: C + Math.sin(a) * OUT }; };
+  // side by side along the ring's lower arc, centred at the bottom, spreading round as there are more of them
+  const faceAt = (k: number) => { const step = Math.min((2 * Math.PI) / ps.length, 0.42); const a = Math.PI / 2 + (k - (ps.length - 1) / 2) * step; return { x: C + Math.cos(a) * OUT, y: C + Math.sin(a) * OUT }; };
   return (
     <svg className={`pr ${tone ? `t-${tone}` : ''}`} viewBox={`0 0 ${W} ${W}`} width={W} height={W} role="group" aria-label={`${name}: ${ss.length} profiles, ${ps.length} people they work with`}>
       {ss.length > 0 && <circle cx={C} cy={C} r={IN} className="pr-guide" />}

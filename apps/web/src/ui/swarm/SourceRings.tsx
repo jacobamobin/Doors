@@ -16,6 +16,7 @@ import { siteLabel, type SwarmAgent, type SwarmProfile } from './data';
 import type { Track } from './Swarm';
 import { iconSrc } from './Cloud';
 import { brandPaths } from '../brands';
+import { siteName } from '../ring';
 
 const C = 400;
 const YOU_R = 58;
@@ -46,7 +47,14 @@ function arcDots(n: number, a0: number, span: number) {
 }
 
 /** a tile's label, short enough never to reach the dots beside it */
-const short = (t: string) => (t.length > 14 ? `${t.slice(0, 13)}…` : t);
+/** the site's short name; when even that is long, its first words that fit (never a cut word) */
+const short = (t: string) => {
+  const n = siteName(t);
+  if (n.length <= 14) return n;
+  let out = '';
+  for (const w of n.split(' ')) { if ((out ? out.length + 1 : 0) + w.length > 14) break; out = out ? `${out} ${w}` : w; }
+  return out || n.slice(0, 14);
+};
 const ABSENT: ProfileState[] = ['notlinked', 'unconfirmed', 'none', 'unread'];
 
 function Tile({ s, x, y, live, i }: { s: Site; x: number; y: number; live: number; i: number }) {
