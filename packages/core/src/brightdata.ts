@@ -56,7 +56,7 @@ export type BrightResult = { status: 'ok'; row: Record<string, unknown>; page: P
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** One dataset request (`query` after dataset_id), with the scrape-or-snapshot dance. Rows, or a blocked reason. Counts and paces it. */
-async function brightRows(query: string, input: Record<string, unknown>[], o: { timeoutMs?: number; fetchImpl?: typeof fetch }): Promise<{ rows: Record<string, unknown>[] } | { reason: string }> {
+export async function brightRows(query: string, input: Record<string, unknown>[], o: { timeoutMs?: number; fetchImpl?: typeof fetch }): Promise<{ rows: Record<string, unknown>[] } | { reason: string }> {
   const key = process.env.BRIGHTDATA_API_KEY;
   if (!key) return { reason: 'Bright Data not configured' };
   if (brightCapReached()) return { reason: `Bright Data request cap (${BRIGHT_MAX}) reached` };
