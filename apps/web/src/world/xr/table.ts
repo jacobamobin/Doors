@@ -679,6 +679,59 @@ export class Table {
     return sp;
   }
 
+  /**
+   * A still copy of the table for Apple's Quick Look (USDZ): the map, its buildings, doors, ties and faces with
+   * plain materials, in metres, the table top resting at y = 0. No room, leg, buttons or card. Faces and labels
+   * (sprites here) become upright cards facing the way you look at the table.
+   */
+  exportModel(): THREE.Group {
+    this.root.updateMatrixWorld(true);
+    const out = new THREE.Group();
+    const inv = this.root.matrixWorld.clone().invert();
+    type Src = THREE.Material & { color?: THREE.Color; map?: THREE.Texture | null };
+    const made = new Map<THREE.Material, THREE.MeshStandardMaterial>();
+    const std = (m: Src, glow: boolean) => {
+      let s = made.get(m);
+      if (!s) {
+        const map = m.map ?? null;
+        s = new THREE.MeshStandardMaterial({ color: m.color?.clone() ?? new THREE.Color('#ffffff'), map, roughness: 0.85, metalness: 0, transparent: m.transparent, opacity: m.opacity, side: THREE.DoubleSide });
+        // photos and labels keep their own colours whatever the room's light
+        if (glow && map) { s.emissive = new THREE.Color('#ffffff'); s.emissiveMap = map; s.emissiveIntensity = 0.85; s.alphaTest = 0.05; }
+        made.set(m, s);
+      }
+      return s;
+    };
+    const skip = new Set<THREE.Object3D>([...this.buttons, ...(this.card ? [this.card] : [])]);
+    const card = new THREE.PlaneGeometry(1, 1);
+    const ws = new THREE.Vector3(), wp = new THREE.Vector3();
+    const take = (o: THREE.Object3D) => {
+      if (skip.has(o)) return;
+      if ((o as THREE.Sprite).isSprite) {
+        const sp = o as THREE.Sprite;
+        sp.getWorldScale(ws);
+        sp.getWorldPosition(wp).applyMatrix4(inv);
+        const w = ws.x / this.root.scale.x, h = ws.y / this.root.scale.y;
+        const m = new THREE.Mesh(card, std(sp.material as unknown as Src, true));
+        m.scale.set(w, h, 1);
+        m.position.set(wp.x + (0.5 - sp.center.x) * w, wp.y + (0.5 - sp.center.y) * h, wp.z);
+        out.add(m);
+        return;
+      }
+      if (!(o as THREE.Mesh).isMesh) return;
+      const src = o as THREE.Mesh;
+      const m = new THREE.Mesh(src.geometry, std(src.material as Src, false));
+      new THREE.Matrix4().multiplyMatrices(inv, src.matrixWorld).decompose(m.position, m.quaternion, m.scale);
+      out.add(m);
+    };
+    this.plate.traverseVisible(take);
+    this.turn.traverseVisible(take);
+    // the table top's underside sits 3.75 cm below its surface: lift it so it rests on what Quick Look puts it on
+    out.position.y = 0.04;
+    const wrap = new THREE.Group();
+    wrap.add(out);
+    return wrap;
+  }
+
   dispose() {
     for (const t of this.ties) { t.mesh.geometry.dispose(); t.mat.dispose(); }
     for (const d of this.disposables) d.dispose();
@@ -885,4 +938,36 @@ export async function runEmulated(hooks: XrHooks, done: () => void) {
     buttons: () => table.buttonBoxes(camera, wrap.clientWidth, wrap.clientHeight),
   };
   renderer.setAnimationLoop(() => { table.update(camera.position); renderer.render(table.scene, camera); });
+}
+
+/* ---------- Apple Quick Look (Vision Pro, iPhone, iPad) ---------- */
+/**
+ * The table as a USDZ model, opened in Quick Look: on Vision Pro it stands in your room with the Safari window
+ * still behind it (pinch and drag to move it, two hands to scale). `?ql=file` saves the file instead, for checking.
+ */
+export async function openQuickLook(hooks: XrHooks): Promise<void> {
+  const table = new Table(hooks.snapshot(), 0);
+  const eye = new THREE.Vector3(0, 1.6, 0);
+  table.update(eye);
+  // the faces' photos load on their own: give them a moment, then lay the fans out again
+  await new Promise((r) => setTimeout(r, 1500));
+  table.update(eye);
+  const { USDZExporter } = await import('three/addons/exporters/USDZExporter.js');
+  const model = table.exportModel();
+  const buf = await new USDZExporter().parseAsync(model as never, {
+    quickLookCompatible: true,
+    ar: { anchoring: { type: 'plane' }, planeAnchoring: { alignment: 'horizontal' } },
+  });
+  table.dispose();
+  const url = URL.createObjectURL(new Blob([buf], { type: 'model/vnd.usdz+zip' }));
+  const a = document.createElement('a');
+  if (new URLSearchParams(location.search).get('ql') === 'file') a.download = 'doors-map.usdz';
+  else a.rel = 'ar';
+  a.href = url;
+  // Safari opens Quick Look only for an ar link that holds an image
+  a.appendChild(document.createElement('img'));
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 120_000);
 }

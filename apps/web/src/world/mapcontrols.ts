@@ -103,7 +103,7 @@ export function mountMapControls(host: HTMLElement, on: { mode(m: ViewMode): voi
     const xr = on.xr;
     const b = document.createElement('button');
     b.type = 'button';
-    b.title = 'See the map as a model on a table, in your headset';
+    b.title = 'See the map as a 3D model in your room';
     b.innerHTML = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M8 1.8 13.6 5v6L8 14.2 2.4 11V5z"/><path d="M2.6 5.1 8 8.2l5.4-3.1M8 8.2v5.8"/></svg><span>View in space</span>';
     Object.assign(b.style, { height: coarse() ? '40px' : '34px', padding: '0 12px 0 10px', borderRadius: '999px', border: 'none', display: 'none', alignItems: 'center', gap: '6px', cursor: 'pointer', font, color: INK, ...surface } as Partial<CSSStyleDeclaration>);
     // straight from the click: Safari starts an immersive session only inside the gesture

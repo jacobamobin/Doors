@@ -1,5 +1,5 @@
 /**
- * The way into the tabletop view (Apple Vision Pro, any WebXR headset). Small and eager: the scene
+ * The way into the tabletop view: Apple's Quick Look where it exists (Vision Pro, iPhone, iPad), else any WebXR headset. Small and eager: the scene
  * itself (./table) loads only when someone steps in. `?xr=emu` runs the same scene in a desktop
  * overlay with the mouse, for checking it without a headset.
  */
@@ -10,9 +10,17 @@ const xrOf = () => (typeof navigator !== 'undefined' ? (navigator as unknown as 
 
 export const xrEmulated = () => typeof location !== 'undefined' && new URLSearchParams(location.search).get('xr') === 'emu';
 
+/** Apple's Quick Look can show a model in your space (Vision Pro, iPhone, iPad): an <a rel="ar"> link opens it */
+export const quickLook = () => {
+  if (typeof document === 'undefined') return false;
+  if (new URLSearchParams(location.search).get('ql') === 'file') return true;
+  const rl = document.createElement('a').relList as DOMTokenList | undefined;
+  return !!rl?.supports?.('ar');
+};
+
 /** true when this browser can show the table: an immersive headset session, or the desktop emulation */
 export async function xrAvailable(): Promise<boolean> {
-  if (xrEmulated()) return true;
+  if (xrEmulated() || quickLook()) return true;
   try {
     return (await xrOf()?.isSessionSupported('immersive-vr')) === true;
   } catch {
@@ -34,6 +42,14 @@ export function enterXr(hooks: XrHooks): void {
     import('./table')
       .then((m) => m.runEmulated(hooks, done))
       .catch((e) => { console.warn('xr: emulation failed', e); done(); });
+    return;
+  }
+  // Quick Look first: on Vision Pro the model stands in your room with the window behind it
+  if (quickLook()) {
+    import('./table')
+      .then((m) => m.openQuickLook(hooks))
+      .catch((e) => console.warn('xr: quick look failed', e))
+      .finally(done);
     return;
   }
   const xr = xrOf();
