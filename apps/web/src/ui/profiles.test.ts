@@ -18,7 +18,9 @@ test('own profiles: only a row says read; other people\'s pages do not count', (
     { kind: 'instagram profile', label: 'Reading Instagram: jacob', status: 'failed', title: 'Log in to Instagram', url: 'https://instagram.com/jacob', depth: 0 },
   ];
   const p = ownProfiles(rows, { Devpost: 'https://devpost.com/jacobamobin', GitHub: 'jacobamobin' });
-  assert.deepEqual(p.map((x) => x.state), ['recalled', 'read', 'none', 'blocked', 'none']);
+  // Instagram: no known handle, so the row is a search hit, not yours
+  assert.deepEqual(p.map((x) => x.state), ['recalled', 'read', 'none', 'none', 'none']);
+  assert.equal(ownProfiles(rows, { Instagram: 'jacob' })[3].state, 'blocked');
 });
 
 test('own profiles from core: its statuses are the truth (LinkedIn recalled, not "not found")', () => {
@@ -30,4 +32,15 @@ test('own profiles from core: its statuses are the truth (LinkedIn recalled, not
     { platform: 'instagram', url: 'https://instagram.com/jane', status: 'blocked' },
   ]);
   assert.deepEqual(list.map((p) => [p.site, p.state]), [['Devpost', 'recalled'], ['GitHub', 'notlinked'], ['LinkedIn', 'recalled'], ['Instagram', 'blocked'], ['TikTok', 'none']]);
+});
+
+test('own profiles from core: a "not attached" same-name hit never says Reading or Read', () => {
+  const list = profilesFromServer([
+    { platform: 'instagram', url: 'https://www.instagram.com/mayasiiingh/', status: 'not attached' },
+    { platform: 'tiktok', url: null, status: 'not linked' },
+    { platform: 'linkedin', url: 'https://www.linkedin.com/in/maya-singh/', status: 'not attached' },
+    { platform: 'linkedin', url: 'https://www.linkedin.com/in/mayasingh-mpp/', status: 'blocked' },
+    { platform: 'linkedin', url: 'https://www.linkedin.com/in/mayasingh95/', status: 'not attached' },
+  ]);
+  assert.deepEqual(list.map((p) => [p.site, p.state]), [['Devpost', 'none'], ['GitHub', 'none'], ['LinkedIn', 'blocked'], ['Instagram', 'unconfirmed'], ['TikTok', 'notlinked']]);
 });
