@@ -12,7 +12,7 @@
  * its place, then settles with a ripple. All of it runs in the shaders off one clock.
  */
 import * as THREE from 'three/webgpu';
-import { abs, atan, cameraPosition, clamp, dot, float, floor, fract, Fn, If, Discard, instancedDynamicBufferAttribute, length, max, mix, mod, mrt, sin, smoothstep, step, texture, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
+import { abs, atan, cameraPosition, clamp, dot, float, floor, fract, Fn, If, Discard, instancedDynamicBufferAttribute, length, max, mix, mod, sin, smoothstep, step, texture, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
 import type { Atlas } from './atlas';
 import { ACCENT } from './buildings';
 
@@ -76,9 +76,8 @@ export class DotLayer {
     const flying = float(1).sub(step(1, tr));
     const hidden = born.mul(step(age, 0)); // born in the future: not yet
     const isMe = step(2.5, iDat.x);
-    // you: one soft swell as you land, then still (nothing on the map breathes for ever)
-    const breathe = float(1).add(sin(clamp(age.sub(TRAVEL), 0, 1.2).mul(Math.PI / 1.2)).mul(0.08).mul(isMe).mul(born));
-    const size = iPos.w.mul(breathe).mul(float(1).add(flying.mul(0.15)));
+    // no swell: you are marked by a solid orange ring and the "You" pill
+    const size = iPos.w.mul(float(1).add(flying.mul(0.15)));
 
     const centre = Fn(() => {
       const tgt = iPos.xyz, s = iSrc.xyz;
@@ -125,10 +124,9 @@ export class DotLayer {
       const grey = dot(photo, vec3(0.299, 0.587, 0.114));
       const quiet = mix(photo, mix(vec3(grey), vec3(1, 1, 1), 0.3), dim.mul(0.75));
       const face = mix(vec3(1, 1, 1), quiet, inner);
-      // pulled forward: a soft accent glow behind the face
-      const glowA = smoothstep(1.7, 1.0, r).mul(max(emph, isMe.mul(0.7))).mul(0.35); // you always carry a soft warm halo
-      let rgb = mix(vec3(0.12, 0.1, 0.08), accent, glowA.div(max(sh.add(glowA), 0.001)));
-      let a = max(sh, glowA);
+      // no glow behind any face (you included): the ring alone marks it
+      let rgb: ReturnType<typeof vec3> = vec3(0.12, 0.1, 0.08);
+      let a = sh;
       rgb = mix(rgb, accent, ripple.div(max(a.add(ripple), 0.001)));
       a = max(a, ripple);
       rgb = mix(rgb, ringCol, ring);
@@ -147,11 +145,6 @@ export class DotLayer {
       If(alpha.lessThan(0.004), () => { Discard(); });
       return vec4(rgb, alpha);
     });
-    const glowOut = Fn(() => {
-      const q = uv().sub(0.5).mul(2 * Q);
-      const k = smoothstep(1.5, 0.8, length(q)).mul(flying.mul(0.5)).mul(iCol.w);
-      return vec4(vec3(ACCENT.r, ACCENT.g, ACCENT.b).mul(k), 1);
-    });
 
     const make = (xray: boolean) => {
       const m = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: false, depthTest: false });
@@ -159,7 +152,6 @@ export class DotLayer {
       m.positionNode = xray ? centre : toward(0.7);
       m.scaleNode = vec2(size.mul(pxScale).mul(Q));
       m.colorNode = colour(float(xray ? 0.42 : 1));
-      if (!xray) m.mrtNode = mrt({ emissive: glowOut() });
       const s = new THREE.Sprite(m);
       s.count = 0;
       s.frustumCulled = false;

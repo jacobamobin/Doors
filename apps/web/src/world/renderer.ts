@@ -3,14 +3,15 @@
  * Rendered with three.js WebGPURenderer (falls back to WebGL 2 automatically).
  */
 import * as THREE from 'three/webgpu';
-import { float, mix, positionLocal, smoothstep, uniform, vec3, vec4, color, time, sin, pass, mrt, output, emissive } from 'three/tsl';
-import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { float, mix, positionLocal, smoothstep, uniform, vec3, vec4, color, time, sin } from 'three/tsl';
 import type { Edge, NodeRef } from '@rooms/core';
 import { useRooms, rooms, type RoomsState } from '@/state/store';
 import { clock } from '@/state/clock';
 import { connectionsOf, eventTime, homeEvent, knows, otherEnd, pathBetween, refKey, sameRef } from '@/state/graph';
 import { startDrag } from '@/ui/drag';
-import { loadArea, groundMask, STAN_NEAR, STAN_COVERS } from './area';
+import { loadArea, groundMask, STAN_NEAR, STAN_COVERS, type Area } from './area';
+import { enterXr, xrAvailable } from './xr/enter';
+import type { XrPerson, XrPin, XrSnapshot, XrTie } from './xr/types';
 import { buildCity, ripple, cityFade, ACCENT } from './buildings';
 import { flat } from './light';
 import { mountMapControls, type ViewMode } from './mapcontrols';
@@ -174,16 +175,10 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     });
   }
   /**
-   * Bloom on the high tier: only what glows (door beams and caps, lit windows, the routes' beads)
-   * goes through it, read from an emissive target, so the paper-white city never smears.
+   * No bloom on any tier: the map is drawn crisp (glow read as decoration). Materials that still write
+   * an emissive output are stripped of it (see stripGlow), on every tier.
    */
   let glow: THREE.RenderPipeline | null = null;
-  if (fx === 'high') {
-    const scenePass = pass(scene, camera);
-    scenePass.setMRT(mrt({ output, emissive }));
-    const lit = scenePass.getTextureNode('emissive');
-    glow = new THREE.RenderPipeline(renderer, scenePass.getTextureNode('output').add(bloom(lit, 0.55, 0.3, 0.2)));
-  }
   if (fx === 'low') lowFx();
   /**
    * Frame-time probe: real frames (requestAnimationFrame to requestAnimationFrame), the last 240 kept
@@ -231,6 +226,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     return wetMask[(pz * MASK + px) * 4] > 128;
   };
 
+  /** the area the city was last built from (the headset table builds its model from it) */
+  let lastArea: Area | null = null;
   async function loadCity(o: LatLng) {
     if (areaFor && distanceM(areaFor, o) < 150) return;
     areaFor = o;
@@ -255,6 +252,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       const mask = groundMask(area, EXTENT, MASK);
       wetMask = mask.getContext('2d')!.getImageData(0, 0, MASK, MASK).data;
       const g = buildGround(mask, EXTENT);
+      lastArea = area;
       if (city) { scene.remove(city); city.geometry.dispose(); }
       scene.remove(ground);
       city = mesh;
@@ -279,7 +277,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   const youRing = new THREE.Mesh(new THREE.RingGeometry(0.86, 1, 96).rotateX(-Math.PI / 2), new THREE.MeshBasicNodeMaterial({ color: '#d4552a', transparent: true, opacity: 0.32, depthWrite: false }));
   youRing.position.y = 0.6;
   youRing.renderOrder = 2;
-  scene.add(youRing);
+  // no ground halo under you: your face's solid ring and the "You" pill mark you
 
   const atlas = new Atlas(1024);
   const people = new PeopleLayer(atlas, 2048);
@@ -327,6 +325,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     north: () => { camNote('compass: north up'); const s = rig.destination(); rig.glide({ ...s, heading: 0 }, 0.6); },
     home: () => { camNote('home button'); flyHome(); },
     turn: (rad) => rig.turn(rad),
+    xr: { available: xrAvailable, enter: () => enterXr({ snapshot: xrSnapshot, pause: (on) => { inXr = on; setPaused(on || pausedByUi); } }) },
   });
   rig.onTurned = () => mapUi.turned();
   mapUi.setMode(viewMode);
@@ -379,8 +378,6 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       m.colorNode = mix(upcoming ? color('#ffffff') : color(ACCENT), color(ACCENT), solid);
       // a beacon is a slim column of the accent, soft and fading toward its top (never a slab)
       m.opacityNode = mix(float(1).sub(y).pow(1.35).mul(upcoming ? 0.95 : 0.72), mix(float(0.8), float(0.12), y.pow(0.8)), solid).mul(opacity);
-      // the door's light blooms (see `glow`): strongest at its foot, fading up the beam
-      if (fx === 'high') m.mrtNode = mrt({ emissive: vec4((upcoming ? color('#ffffff') : color(ACCENT)).mul(float(1).sub(y).pow(2).mul(opacity).mul(0.55)), 1) });
       const beam = new THREE.Mesh(pillarGeo, m);
       beam.scale.set(7, 1, 7);
       beam.renderOrder = 3;
@@ -1237,6 +1234,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     // calm unless something is open: then its ties carry the one flow and the rest are dimmed
     arcs.calm = !dimming;
     arcs.set(specs, now);
+    drawnTies = specs;
   }
 
   /* ---------- store wiring ---------- */
@@ -1865,6 +1863,71 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     for (let i = n; i < edgePool.length; i++) { edgePool[i].style.opacity = '0'; edgePool[i].style.pointerEvents = 'none'; edgePool[i].dataset.id = ''; }
   }
 
+  /* ---------- the headset table (./xr) ---------- */
+  /** the map stops drawing while the table is up; the UI's own pause (the landing story) is kept apart */
+  let inXr = false, pausedByUi = false;
+  /** the ties the map drew last (the table draws the same ones) */
+  let drawnTies: ArcSpec[] = [];
+  /** a still copy of what the map shows, for the table: the area, faces, doors and the ties that are drawn */
+  function xrSnapshot(): XrSnapshot {
+    const s = rooms(), g = s.graph, ix = s.index, hl = s.highlight;
+    const heading = rig.current().heading;
+    if (!g || !ix) return { area: lastArea, origin, radius: EXTENT, heading, meId: '', people: [], pins: [], ties: [] };
+    const known = knows(g, ix);
+    const answer = new Set((hl?.nodes ?? []).map((n) => n.id));
+    const sel = s.selected?.kind === 'person' ? s.selected.id : null;
+    const evidence = (id: string) => {
+      const e = (hl?.edges ?? []).find((x) => x.src.id === id || x.dst.id === id)
+        ?? g.edges.find((x) => x.kind === 'teammate' && ((x.src.id === id && (x.dst.id === g.meId || known.has(x.dst.id))) || (x.dst.id === id && (x.src.id === g.meId || known.has(x.src.id)))));
+      return e?.evidence ?? '';
+    };
+    const people: XrPerson[] = [];
+    for (const [id, p] of sprites) {
+      const P = g.people[id];
+      if (!P) continue;
+      const inAnswer = answer.has(id) || id === sel;
+      if (id !== g.meId && p.tier < 1 && !inAnswer) continue;
+      const evs = [...(ix.attended.get(id) ?? [])];
+      const door = evs.find((e) => answer.has(e)) ?? homeEvent(g, ix, id) ?? null;
+      people.push({
+        id, name: P.name, photo: P.photoUrl, x: p.tx, z: p.tz, tier: id === g.meId ? 3 : p.tier, inAnswer,
+        why: id === g.meId ? 'You' : evidence(id) || P.role || P.headline || P.publicRole || '',
+        door: door ? g.events[door]?.name ?? '' : '',
+      });
+    }
+    const pins: XrPin[] = [];
+    for (const m of markers.values()) {
+      const hot = answer.has(m.id) || !!m.beacon;
+      if (!hot && m.ta < 0.1) continue;
+      const kids = m.label.children;
+      pins.push({ id: m.id, name: kids[0]?.textContent ?? m.id, sub: kids[1]?.textContent ?? '', x: m.spot.x, z: m.spot.z, hot });
+    }
+    pins.sort((a, b) => Number(b.hot) - Number(a.hot) || Math.hypot(a.x, a.z) - Math.hypot(b.x, b.z));
+    pins.length = Math.min(pins.length, 14);
+    const on = new Set([...people.map((p) => p.id), ...pins.map((p) => p.id)]);
+    const ties: XrTie[] = [];
+    const seen = new Set<string>();
+    const push = (a: string, b: string, tone: XrTie['tone'], main: boolean) => {
+      const k = a < b ? a + '|' + b : b + '|' + a;
+      if (a === b || seen.has(k) || !on.has(a) || !on.has(b) || ties.length >= 140) return;
+      seen.add(k);
+      ties.push({ a, b, tone, main });
+    };
+    // the ties the map is drawing, by their ends; else you to the people you built with, and theirs one hop on
+    for (const t of drawnTies) {
+      if (!t.ends || t.quiet) continue;
+      const main = t.strength === 'strong' || t.strength === 'confirmed' || t.strength === 'path';
+      const tone: XrTie['tone'] = t.tone === 'accent' || t.tone === 'ink' ? 'accent' : t.tone === 'soft' ? 'soft' : t.tone === 'grey' || t.strength === 'net' ? 'grey' : main ? 'accent' : 'soft';
+      push(t.ends[0].id, t.ends[1].id, tone, main);
+    }
+    if (hl) for (const e of hl.edges) push(e.src.id, e.dst.id, 'accent', true);
+    if (!ties.length) {
+      for (const e of g.edges) if (e.kind === 'teammate' && (e.src.id === g.meId || e.dst.id === g.meId)) push(e.src.id, e.dst.id, 'accent', true);
+      for (const e of g.edges) if (e.kind === 'teammate' && e.src.id !== g.meId && e.dst.id !== g.meId && (known.has(e.src.id) || known.has(e.dst.id))) push(e.src.id, e.dst.id, 'grey', false);
+    }
+    return { area: lastArea, origin, radius: EXTENT, heading, meId: g.meId, people, pins, ties };
+  }
+
   /* ---------- picking ---------- */
   const v3 = new THREE.Vector3();
   let W = host.clientWidth, H = host.clientHeight;
@@ -2380,7 +2443,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       arcs.free = uiInsets ? { l: uiInsets.left, t: uiInsets.top, r: uiInsets.right, b: uiInsets.bottom } : { l: 0, t: 0, r: 0, b: 0 };
     }
     arcs.update(clock.now, project);
-    flow.write(arcs.flows);
+    // ties are crisp lines: no light flowing along them
+    flow.write([]);
     if (netOn) drawHulls();
     if (glow) glow.render();
     else {
@@ -2418,7 +2482,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       uiInsets = ins ? { left: Math.max(0, ins.left ?? 0), right: Math.max(0, ins.right ?? 0), top: Math.max(0, ins.top ?? 0), bottom: Math.max(0, ins.bottom ?? 0) } : null;
       dockAt = 0;
     },
-    setPaused(p) { setPaused(p); },
+    setPaused(p) { pausedByUi = p; setPaused(p || inXr); },
     setPassTies(passes) {
       if (!passes) passTies = null;
       else {
@@ -2533,7 +2597,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       clearWorld(api);
     },
   };
-  if (fx === 'low') stripGlow(); // the faces and ties were made after the first sweep
+  stripGlow(); // the faces and ties were made after the first sweep
   // establishing shot: the city waits, high and still, behind the entry screen
   camNote('establishing shot');
   rig.set({ target: new THREE.Vector3(0, 0, 0), distance: 3100, tilt: 0.62, heading: 0.5 });

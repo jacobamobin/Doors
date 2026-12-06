@@ -31,8 +31,8 @@ export class Particles {
     mat.colorNode = Fn(() => {
       const d = length(uv().sub(0.5)).mul(2);
       const core = smoothstep(float(0.55), float(0.2), d);
-      const halo = smoothstep(float(1), float(0.3), d).mul(0.35);
-      return vec4(mix(vec3(ACCENT.r, ACCENT.g, ACCENT.b), vec3(1, 0.93, 0.88), core.mul(0.5)), core.add(halo).mul(life));
+      // a crisp spark: no soft halo round it
+      return vec4(vec3(ACCENT.r, ACCENT.g, ACCENT.b), core.mul(life));
     })();
     this.sprite = new THREE.Sprite(mat);
     this.sprite.count = N;
