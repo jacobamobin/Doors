@@ -36,7 +36,7 @@ const reaper = setInterval(async () => {
 // outside the job loop's slots. Ready never waits on it: its rows sit at depth 3.
 const liveRuns = new Set<string>();
 // The collector's calls in flight count against the same GPU ceiling (it publishes them every second; it also pauses for live runs).
-setInterval(async () => { try { gpu.external = await readExternalInflight(db as never); } catch { gpu.external = 0; } }, 1000);
+const externalPoll = setInterval(async () => { try { gpu.external = await readExternalInflight(db as never); } catch { gpu.external = 0; } }, 1000);
 const swarmLoop = gpuConfigured() && process.env.SWARM_OFF !== '1' ? setInterval(async () => {
   if (stopping) return;
   try {
@@ -91,6 +91,9 @@ while (running > 0) await sleep(200);
 clearInterval(reaper);
 if (swarmLoop) clearInterval(swarmLoop);
 clearInterval(slotLog);
+clearInterval(externalPoll);
 while (liveRuns.size) await sleep(200);
 await db.end();
 console.log('worker stopped, jobs run:', ran);
+// Every timer above is cleared and the pool is closed; exit anyway so a timer or socket left open in a library never holds the process.
+process.exit(0);
