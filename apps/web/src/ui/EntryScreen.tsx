@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
 import { Avatar, hostOf } from './Avatar';
 import { plain } from './format';
+import { brandIconSrc } from './brandIcons';
 
 const SITES = [
   { host: 'devpost.com', label: 'Devpost' },
@@ -67,7 +68,7 @@ export function Candidates() {
             const n = list && !still ? list.filter((c) => !c.empty && c.sources.some((u) => hostOf(u).endsWith(site.host))).length : null;
             return (
               <span key={site.host} className={`pb ${n == null ? 'live' : n ? 'hit' : 'miss'}`} style={{ animationDelay: `${i * 90}ms` }}>
-                <img src={`/portrait?u=${encodeURIComponent(`https://${site.host}/favicon.ico`)}&s=32`} alt="" />
+                <img src={brandIconSrc(site.host) ?? `/portrait?u=${encodeURIComponent(`https://${site.host}/favicon.ico`)}&s=32`} alt="" />
                 {site.label}
                 <b>{n == null ? <i className="spin" /> : n ? `${n} found` : 'none'}</b>
               </span>

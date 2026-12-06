@@ -11,26 +11,16 @@ import { create } from 'zustand';
 import { fetchPersonPosts, postsKey, useCity, type Platform, type Post, type PostsBy } from '@/state/city';
 import { useRooms } from '@/state/store';
 import { openPerson } from './openPerson';
+import { BrandGlyph } from './brands';
 
 const NAME: Record<Platform, string> = { instagram: 'Instagram', x: 'X', tiktok: 'TikTok', linkedin: 'LinkedIn', youtube: 'YouTube' };
 /** platforms whose embed loads reliably in a frame */
 const EMBEDS: ReadonlySet<Platform> = new Set(['instagram', 'youtube', 'tiktok']);
 const embeddable = (p: Post) => !!p.embedUrl && EMBEDS.has(p.platform);
 
+/** the platform's official glyph, in the text colour around it */
 export function PlatformIcon({ p, size = 14 }: { p: Platform; size?: number }) {
-  const s = { width: size, height: size };
-  switch (p) {
-    case 'instagram':
-      return <svg {...s} viewBox="0 0 16 16" fill="none" aria-hidden><rect x="2" y="2" width="12" height="12" rx="3.6" stroke="currentColor" strokeWidth="1.4" /><circle cx="8" cy="8" r="2.8" stroke="currentColor" strokeWidth="1.4" /><circle cx="11.6" cy="4.5" r="0.9" fill="currentColor" /></svg>;
-    case 'x':
-      return <svg {...s} viewBox="0 0 16 16" fill="none" aria-hidden><path d="M3 3l10 10M13 3 3 13" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
-    case 'tiktok':
-      return <svg {...s} viewBox="0 0 16 16" fill="none" aria-hidden><path d="M9.5 2v8.2a2.6 2.6 0 1 1-2.6-2.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /><path d="M9.5 2c.4 1.9 1.7 3 3.5 3.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>;
-    case 'linkedin':
-      return <svg {...s} viewBox="0 0 16 16" fill="none" aria-hidden><rect x="2" y="2" width="12" height="12" rx="2.4" stroke="currentColor" strokeWidth="1.4" /><path d="M5.2 7v4M5.2 5v.01M8 11V7m0 1.6c0-1 .8-1.6 1.6-1.6S11 7.6 11 8.6V11" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>;
-    case 'youtube':
-      return <svg {...s} viewBox="0 0 16 16" fill="none" aria-hidden><rect x="1.8" y="3.5" width="12.4" height="9" rx="2.6" stroke="currentColor" strokeWidth="1.4" /><path d="M6.8 6.2v3.6L9.8 8z" fill="currentColor" /></svg>;
-  }
+  return <BrandGlyph brand={p} size={size} />;
 }
 
 /* ---------- lightbox state ---------- */
