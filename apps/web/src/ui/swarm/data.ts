@@ -72,6 +72,8 @@ export interface Swarm {
     /** core's cumulative counters for this run (absent until core sends them; never computed here): model calls,
      * tool calls by tool, agent steps, and model calls per second now */
     modelCalls?: number | null; toolCalls?: Record<string, number> | null; steps?: number | null; callsPerSecond?: number | null;
+    /** distinct pages read, findings saved, of those verified, and the GPU ceiling (core #110; absent until sent) */
+    pagesRead?: number | null; findings?: number | null; verified?: number | null; ceiling?: number | null;
   } | null;
 }
 
@@ -151,9 +153,10 @@ function runOf(r: Record<string, unknown>, t: Record<string, unknown>, agents: S
   const model = sstr(o.model), gpuLabel = sstr(o.gpuLabel), active = typeof o.active === 'boolean' ? o.active : null;
   const planned = o.planned === true ? true : null, callsInFlight = num(o.gpuCallsInFlight), peak = num(o.peak);
   const modelCalls = num(o.modelCalls), steps = num(o.steps), callsPerSecond = num(o.callsPerSecond);
+  const pagesRead = num(o.pagesRead), findings = num(o.findings), verified = num(o.verified), ceiling = num(o.ceiling);
   const toolCalls = o.toolCalls && typeof o.toolCalls === 'object' ? Object.fromEntries(Object.entries(o.toolCalls as Record<string, unknown>).filter(([, v]) => num(v) != null)) as Record<string, number> : null;
   return width == null && tok == null && endsAt == null && maxWidth == null && modelCalls == null ? null
-    : { width, tokens: tok, endsAt, startedAt, maxWidth, inUse, model, gpuLabel, active, planned, callsInFlight, peak, modelCalls, toolCalls, steps, callsPerSecond };
+    : { width, tokens: tok, endsAt, startedAt, maxWidth, inUse, model, gpuLabel, active, planned, callsInFlight, peak, modelCalls, toolCalls, steps, callsPerSecond, pagesRead, findings, verified, ceiling };
 }
 
 function normalize(raw: unknown): Swarm | null {

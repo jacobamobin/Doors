@@ -12,10 +12,11 @@ import { isDemo, isFixture } from '@/state/api';
 import { world } from '@/world/instance';
 import { AnswerPanel } from './AnswerPanel';
 import { AskBar } from './AskBar';
-import { BuildProgress, Elapsed } from './Panels';
+import { Elapsed } from './Panels';
 import { useSwarm } from './swarm/data';
 import { AgentsPill, COLLAPSE_MS, SwarmView } from './swarm/Swarm';
 import { SwarmDock, SwarmStage } from './swarm/Stage';
+import { BuildPanel } from './swarm/BuildPanel';
 import { SheetHandle } from './Sheet';
 import { PersonView } from './PersonView';
 import { usePersonView } from '@/state/person';
@@ -413,7 +414,6 @@ export function Companion() {
   useViewKeys();
   const live = phase === 'building' || phase === 'ready';
   const answering = showAnswer && answers.length > 0;
-  const first = name.split(/\s+/)[0] || 'you';
 
   const openDoor = (d: BriefDoor) => {
     setActive(d.id);
@@ -433,7 +433,7 @@ export function Companion() {
   const person = !!personId && !answering;
 
   return (
-    <aside className={`companion reveal ${live ? '' : 'off'} ${answering || person ? 'answering' : ''}`} aria-label="Doors companion">
+    <aside className={`companion reveal ${live ? '' : 'off'} ${phase === 'building' || folding ? 'building' : ''} ${answering || person ? 'answering' : ''}`} aria-label="Doors companion">
       <SheetHandle />
       <header className="cp-hd">
         {answering || person ? (
@@ -445,7 +445,7 @@ export function Companion() {
           <div className="cp-brand"><DoorMark />Doors</div>
         )}
         <span className="cp-sp" />
-        {phase === 'building' && <span className="cp-status"><i className="dot live" />Searching <Elapsed from={builtAt} /></span>}
+        {phase === 'building' && <span className="cp-status bp-time" title="Time since your agents started"><Elapsed from={builtAt} /></span>}
         {phase === 'ready' && (
           <>
             {view === 'map' && (
@@ -463,13 +463,11 @@ export function Companion() {
 
       <div className="cp-body">
         {(phase === 'building' || folding) && (
-          <div className="cp-brief">
-            <p className="cp-lead">Reading the public web for {first}. Every room you have been in, and who was there.</p>
-            {swarm && swarm.agents.length > 0 ? <SwarmView swarm={swarm} collapsing={folding} canvas={false} /> : <BuildProgress />}
+          <>
+            <BuildPanel swarm={swarm} leaving={folding} onSkip={phase === 'building' && !isDemo() && swarm && swarm.agents.length > 0 ? skip : undefined} />
             {/* the agents themselves get the stage beside the panel while the world builds */}
             {swarm && swarm.agents.length > 0 && <SwarmStage swarm={swarm} folding={folding} />}
-            {phase === 'building' && !isDemo() && swarm && swarm.agents.length > 0 && <button className="btn sm cp-skip" onClick={skip}>Skip ahead</button>}
-          </div>
+          </>
         )}
         {phase === 'ready' && !folding && answering && <AnswerPanel />}
         {phase === 'ready' && !folding && person && <PersonView />}

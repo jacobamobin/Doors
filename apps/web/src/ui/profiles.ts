@@ -5,7 +5,7 @@
 
 export type ProfileState = 'read' | 'recalled' | 'reading' | 'blocked' | 'failed' | 'unread' | 'notlinked' | 'none';
 export interface ProfileRow { kind: string; label: string; status: string; url?: string | null; title?: string | null; depth?: number }
-export interface Profile { site: 'Devpost' | 'GitHub' | 'LinkedIn' | 'Instagram' | 'TikTok'; host: string; state: ProfileState; url: string | null }
+export interface Profile { site: 'Devpost' | 'GitHub' | 'LinkedIn' | 'Instagram' | 'TikTok' | 'X'; host: string; state: ProfileState; url: string | null }
 
 const SITES: { site: Profile['site']; host: string; re: RegExp }[] = [
   { site: 'Devpost', host: 'devpost.com', re: /devpost\.com/i },
@@ -13,6 +13,10 @@ const SITES: { site: Profile['site']; host: string; re: RegExp }[] = [
   { site: 'LinkedIn', host: 'linkedin.com', re: /linkedin\.com/i },
   { site: 'Instagram', host: 'instagram.com', re: /instagram\.com/i },
   { site: 'TikTok', host: 'tiktok.com', re: /tiktok\.com/i },
+];
+/** the six profiles the building panel shows, in its order (X only there: core lists it with the Bright Data profiles) */
+const PANEL_SITES: typeof SITES = [
+  SITES[2], { site: 'X', host: 'x.com', re: /(^|\.)(x|twitter)\.com/i }, SITES[3], SITES[4], SITES[1], SITES[0],
 ];
 
 const handleOf = (v: string | null | undefined) => (v ? v.replace(/^https?:\/\/(www\.)?[^/]+\//i, '').replace(/^@/, '').split(/[/?#]/)[0].toLowerCase() : '');
@@ -55,9 +59,9 @@ const RANK: ProfileState[] = ['read', 'recalled', 'reading', 'blocked', 'failed'
  * The same five profiles from core's own statuses (the source of truth once /swarm sends `profiles`). A
  * network core lists twice keeps its most telling status; one it does not list is 'none'.
  */
-export function profilesFromServer(list: { platform: string; url: string | null; status: string }[]): Profile[] {
-  return SITES.map(({ site, host }) => {
-    const mine = list.filter((p) => p.platform.toLowerCase() === site.toLowerCase()).map((p) => ({ p, st: SERVER_STATE[p.status] ?? 'none' }));
+export function profilesFromServer(list: { platform: string; url: string | null; status: string }[], sites = SITES): Profile[] {
+  return sites.map(({ site, host }) => {
+    const mine = list.filter((p) => p.platform.toLowerCase() === site.toLowerCase() || (site === 'X' && p.platform.toLowerCase() === 'twitter')).map((p) => ({ p, st: SERVER_STATE[p.status] ?? 'none' }));
     const best = mine.sort((a, b) => RANK.indexOf(a.st) - RANK.indexOf(b.st))[0];
     return { site, host, state: best?.st ?? 'none', url: best?.p.url ?? null };
   });
@@ -94,3 +98,6 @@ export function laneLine(label: string): string | null {
   if (/save|record|note/.test(tool)) return 'Saving a finding';
   return null;
 }
+
+/** LinkedIn, X, Instagram, TikTok, GitHub, Devpost with core's own status for each (the building panel's tiles) */
+export const panelProfiles = (list: { platform: string; url: string | null; status: string }[]): Profile[] => profilesFromServer(list, PANEL_SITES);
