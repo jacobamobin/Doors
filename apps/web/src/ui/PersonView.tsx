@@ -1,4 +1,5 @@
 'use client';
+import { visibleName } from './format';
 /**
  * A person's page in the companion: who they are, how you connect and the one thing to do about it, then
  * their socials, work and school, projects (with teammates you can walk to), events, the people they work
@@ -86,6 +87,8 @@ function usePerson(id: string | null) {
 
 function Face({ id, name, photo, sub }: { id: string; name: string; photo: string | null; sub?: string }) {
   const open = usePersonView((s) => s.open);
+  // a name that is only invisible characters is no one to show
+  if (!visibleName(name)) return null;
   return (
     <button type="button" className="pv-face" onClick={() => open(id)} title={`Open ${name}`}>
       <Avatar name={name} photoUrl={photo} size={34} />

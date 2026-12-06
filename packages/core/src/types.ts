@@ -1,5 +1,9 @@
 export type NodeKind = 'person' | 'event' | 'place' | 'company' | 'niche';
-export type EdgeKind = 'attended' | 'teammate' | 'works_at' | 'hosted' | 'role_at';
+export type EdgeKind = 'attended' | 'teammate' | 'works_at' | 'hosted' | 'role_at'
+  // Public-data ties between two people (graph.ts PERSON_TIE_KINDS); 'follows' is a one-way GitHub follow (ranking only).
+  | 'collaborator' | 'mutual_follow' | 'same_org' | 'coworker' | 'classmate' | 'follows'
+  // Named and tagged together in a public LinkedIn post (linkedinties.ts).
+  | 'post_mention';
 
 export interface NodeRef {
   kind: NodeKind;

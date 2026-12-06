@@ -151,7 +151,7 @@ export function MessagePreview({ toId, aboutId, target, mode, initial, person }:
       {d.blurb && (
         <div className={`blurb ${pending ? 'wait' : ''}`}>
           <div className="bh">
-            <span>{aboutId ? `A blurb ${to.name.split(' ')[0]} can forward` : `A blurb ${to.name.split(' ')[0]} can pass on`}</span>
+            <span>{aboutId ? `For ${to.name.split(' ')[0]} to forward` : `For ${to.name.split(' ')[0]} to pass on`}</span>
             <button className="btn xs" disabled={pending} onClick={() => copy(aboutId ? intro : d.blurb, 'link')}>{copied === 'link' ? 'Copied' : aboutId ? 'Copy intro link' : 'Copy blurb'}</button>
             {aboutId && <a className="btn xs ghost" href={intro} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }}>Preview</a>}
           </div>

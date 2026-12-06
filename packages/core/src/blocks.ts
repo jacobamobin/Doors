@@ -17,7 +17,9 @@ export type Block =
   | { type: 'schedule'; title: string; items: { eventId: string; peopleIds: string[] }[] }
   | { type: 'place'; placeId: string; note: string | null }
   | { type: 'door'; door: DoorResponse } // same shape /api/door returns
-  | { type: 'draft'; toId: string; aboutId: string | null; target: NodeRef | null; draft: { channel: Channel; subject: string | null; body: string; blurb: string } }
+  | { type: 'draft'; toId: string; aboutId: string | null; target: NodeRef | null; draft: { channel: Channel; subject: string | null; body: string; blurb: string };
+      /** Additive: the shared facts the draft may cite (from the graph: projects and events you share with the recipient, and they with the target). */
+      evidence?: string[] }
   | { type: 'cityEvents'; title: string; events: CityEvent[] } // Toronto tech events from the city layer (not in the graph)
   | { type: 'list'; title: string; items: { title: string; subtitle: string | null; url: string | null; nodes?: NodeRef[] }[]; more?: number } // up to 8 items, `more` counts the rest
   | { type: 'posts'; eventId: string; eventName: string; posts: EventPost[] }

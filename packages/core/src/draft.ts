@@ -22,6 +22,8 @@ export interface Draft {
 
 export interface DraftArgs {
   me: Person; to: Person; about: Person | null; target: NodeRef; targetName: string;
+  /** What the sender asked for when it is not an intro or a door: 'team' = team up (for `event` when known). Without it: catch up. */
+  purpose?: { kind: 'team' | 'meet'; event?: string | null } | null;
   evidence: string[]; channel: Channel;
   /** Real shared moments between me and the recipient, from sharedHistory. Kept for old callers; facts below supersede it. */
   moments?: string[];
@@ -125,7 +127,7 @@ function roles(a: DraftArgs) {
   const door = about ? (a.targetName && a.targetName !== about.name ? a.targetName : null) : (a.target.kind === 'event' || a.target.kind === 'place' || a.target.kind === 'company' || a.target.kind === 'niche' ? a.targetName : null);
   const doorKind = a.target.kind;
   const why = a.company?.tier === 'outside' ? a.company.fact ?? null : door ? a.evidence.find((e) => e.toLowerCase().includes(door.toLowerCase())) ?? null : null;
-  return { facts, sf, rf, about, af: about ? firstOf(about) : null, door, doorKind, why, company: a.company };
+  return { facts, sf, rf, about, af: about ? firstOf(about) : null, door, doorKind, why, company: a.company, purpose: about || door ? null : a.purpose ?? null };
 }
 type Roles = ReturnType<typeof roles>;
 
@@ -147,10 +149,12 @@ function askLine(r: Roles, forBlurb: boolean): string {
   }
   if (forBlurb) {
     if (door) return doorKind === 'place' ? `${sf} wants to learn about working at ${door}.` : `${sf} wants to hear how taking part in ${door} works.`;
-    return about ? `${sf} wants to meet ${af}.` : `${sf} would like to catch up with ${rf}.`;
+    return about ? `${sf} wants to meet ${af}.` : r.purpose?.kind === 'team' ? `${sf} would like to team up with ${rf}${r.purpose.event ? ` for ${r.purpose.event}` : ''}.` : `${sf} would like to catch up with ${rf}.`;
   }
   if (about) return `could you introduce me to ${about.name}${door ? ` for ${door}` : ''}?`;
   if (door) return doorKind === 'place' ? `could you tell me what working at ${door} is like?` : `could you tell me about ${door}, or help me get in?`;
+  if (r.purpose?.kind === 'team') return `want to team up${r.purpose.event ? ` for ${r.purpose.event}` : ''}?`;
+  if (r.purpose?.kind === 'meet') return `I'd like to introduce myself.`;
   return 'want to catch up?';
 }
 
@@ -215,16 +219,18 @@ function template(a: DraftArgs, r: Roles): { subject: string | null; body: strin
     }
   } else {
     const why = whyLine(r);
-    const tail = a.company?.tier === 'outside' ? '' : mineShort ? `We ${mineShort}.` : door && (r.doorKind === 'company' || r.doorKind === 'niche') && facts.meTo.events.length ? `We were both at ${facts.meTo.events.join(' and ')}.` : '';
+    const tail = a.company?.tier === 'outside' || r.purpose ? '' : mineShort ? `We ${mineShort}.` : door && (r.doorKind === 'company' || r.doorKind === 'niche') && facts.meTo.events.length ? `We were both at ${facts.meTo.events.join(' and ')}.` : '';
     const last = facts.meTo.latest;
-    const hello = last ? (a.channel === 'x' ? `We were both at ${last.name}${when(last.date) ? ` (${when(last.date)})` : ''}, how are you?` : `Want to catch up? We were both at ${last.name}${when(last.date) ? ` (${when(last.date)})` : ''}.`) : 'Want to catch up?';
+    const team = r.purpose?.kind === 'team' ? `Want to team up${r.purpose.event ? ` for ${r.purpose.event}` : ''}?`
+      : r.purpose?.kind === 'meet' ? `I'd like to introduce myself${last ? `: we're both at ${last.name}` : ''}. Would you be open to a quick chat?` : null;
+    const hello = team ? `${team}${r.purpose?.kind === 'team' && mineShort ? ` We ${mineShort}.` : ''}` : last ? (a.channel === 'x' ? `We were both at ${last.name}${when(last.date) ? ` (${when(last.date)})` : ''}, how are you?` : `Want to catch up? We were both at ${last.name}${when(last.date) ? ` (${when(last.date)})` : ''}.`) : 'Want to catch up?';
     const core = door ? cap1(ask) : hello;
     const whyShort = whyLine(r, true);
     if (ch === 'imessage') body = fit(cap, `Hey ${rf}, it's ${sf}. ${core} ${door ? why : ''} ${tail}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf}. ${core} ${door ? why : ''}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf}. ${core} ${door ? whyShort : ''} ${tail}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf}. ${core} ${door ? whyShort : ''}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf}. ${core}`);
     else if (ch === 'x') body = fit(cap, `${rf}, ${sf} here. ${core} ${tail}`.replace(/\s+/g, ' ').trim(), `${rf}, ${sf} here. ${core}`, `${rf}, ${sf} here. ${door ? cap1(ask) : 'How are you?'}`);
     else if (ch === 'instagram') body = fit(cap, `Hey ${rf}, it's ${sf} 🙂 ${core} ${door ? why : ''} ${tail}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf} 🙂 ${core} ${door ? why : ''}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf} 🙂 ${core} ${tail}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf} 🙂 ${core}`);
     else {
-      subject = door ? `${door}: a quick question` : 'Catching up';
+      subject = door ? `${door}: a quick question` : r.purpose?.kind === 'team' ? `Team up${r.purpose.event ? ` for ${r.purpose.event}` : ''}?` : r.purpose?.kind === 'meet' ? `Hello from ${sf}` : 'Catching up';
       body = [`Hi ${rf},`, '', `${core}`, door && why ? why : '', tail, '', 'Thanks,', sf].filter((x, i, arr) => x !== '' || (arr[i - 1] !== '' && i > 0)).join('\n');
     }
   }

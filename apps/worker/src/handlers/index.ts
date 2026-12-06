@@ -1,6 +1,6 @@
 import { answerAsk, runPersonAgents, type Handler, type JobKind } from '@rooms/core';
 import { devpostHackathon, devpostProfile, devpostProject } from './devpost';
-import { githubProfile } from './github';
+import { githubProfile, githubTiesHandler, linkedinTiesHandler } from './github';
 import { lumaEvent } from './luma';
 import { placeResearch } from './place';
 import { resolve } from './resolve';
@@ -17,6 +17,8 @@ export const handlers: Partial<Record<JobKind, Handler>> = {
   devpost_hackathon: devpostHackathon,
   luma_event: lumaEvent,
   github_profile: githubProfile,
+  github_ties: githubTiesHandler,
+  linkedin_ties: linkedinTiesHandler,
   web_page: webPage,
   place_research: placeResearch,
   // A chat question for the GPU swarm (ask_swarm): up to 64 answer agents, time-boxed, quotes checked in code.
