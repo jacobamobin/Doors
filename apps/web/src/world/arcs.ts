@@ -16,7 +16,13 @@ export interface ArcSpec {
   /** the two ends, for the flowing light's colours */
   ends?: [NodeRef, NodeRef];
   /** a fixed colour for the whole tie (the person page: orange to you, grey to their collaborators) */
-  tone?: 'accent' | 'grey';
+  tone?: 'accent' | 'soft' | 'grey';
+  /** how high it rises: 'low' a gentle arch over the rooftops, 'flat' close to the ground (default: by span) */
+  arch?: 'low' | 'flat';
+  /** ties that start and end at the same place on screen (faces in one stack) draw once */
+  merge?: boolean;
+  /** px left clear at each end (the line stops at the face's edge instead of crossing it) */
+  trim?: number;
 }
 
 /** how bright and thick a tie's flowing light runs */
@@ -36,15 +42,15 @@ interface Live {
 }
 
 const NS = 'http://www.w3.org/2000/svg';
-const TONE = { accent: '#d4552a', grey: '#bdb8b1' } as const;
-const TONE_LIN = { accent: new Color(TONE.accent), grey: new Color(TONE.grey) };
+const TONE = { accent: '#d4552a', soft: '#e7a383', grey: '#bdb8b1' } as const;
+const TONE_LIN = { accent: new Color(TONE.accent), soft: new Color(TONE.soft), grey: new Color(TONE.grey) };
 /** how a tone sits on the SVG line */
 const toneStyle = (el: SVGPathElement, tone: ArcSpec['tone']) => {
   el.style.stroke = tone ? TONE[tone] : '';
-  el.style.strokeWidth = tone === 'grey' ? '1.4' : tone === 'accent' ? '2.6' : '';
+  el.style.strokeWidth = tone === 'grey' ? '1.4' : tone === 'soft' ? '1.5' : tone === 'accent' ? '2.6' : '';
 };
 /** How high an arc of this span peaks (m): routes clear the rooftops (the tallest towers are ~300 m) and long ones rise higher. */
-export const arcLift = (span: number, net = false) => (net ? Math.min(90, 8 + span * 0.1) : span < 1500 ? 30 + span * 0.22 : Math.min(5200, 360 + (span - 1500) * 0.2));
+export const arcLift = (span: number, net = false, arch?: ArcSpec['arch']) => (net || arch === 'flat' ? Math.min(90, 8 + span * 0.1) : arch === 'low' ? Math.min(420, 40 + span * 0.12) : span < 1500 ? 30 + span * 0.22 : Math.min(5200, 360 + (span - 1500) * 0.2));
 const SAMPLES = 28;
 
 export class Arcs {
@@ -146,6 +152,7 @@ export class Arcs {
 
   update(now: number, project: (v: Vector3) => { x: number; y: number; ok: boolean }) {
     this.flows.length = 0;
+    const drawn = new Set<string>();
     for (const [k, l] of this.live) {
       const a = l.spec.from(), b = l.spec.to();
       const t = Math.max(0, now - l.born);
@@ -156,27 +163,43 @@ export class Arcs {
         if (fade <= 0) { l.el.remove(); l.hit.remove(); l.pulse?.remove(); l.halo?.remove(); this.live.delete(k); }
         continue;
       }
+      if (l.spec.merge) {
+        const pa = project(a), pb = project(b);
+        const q = (p: { x: number; y: number }) => `${Math.round(p.x / 10)},${Math.round(p.y / 10)}`;
+        const key = q(pa) + '>' + q(pb), rev = q(pb) + '>' + q(pa);
+        if (drawn.has(key) || drawn.has(rev) || key === rev) { l.el.setAttribute('d', ''); l.hit.setAttribute('d', ''); continue; }
+        drawn.add(key);
+      }
       const dx = b.x - a.x, dz = b.z - a.z;
       const span = Math.hypot(dx, dz);
-      const lift = arcLift(span, l.spec.strength === 'net');
+      const lift = arcLift(span, l.spec.strength === 'net', l.spec.arch);
       const cx = (a.x + b.x) / 2, cy = Math.max(a.y, b.y) + lift, cz = (a.z + b.z) / 2;
       let d = '';
       let ok = true;
+      const pts: { x: number; y: number }[] = [];
       for (let i = 0; i <= SAMPLES; i++) {
         const s = i / SAMPLES, u = 1 - s;
         const v = { x: u * u * a.x + 2 * u * s * cx + s * s * b.x, y: u * u * a.y + 2 * u * s * cy + s * s * b.y, z: u * u * a.z + 2 * u * s * cz + s * s * b.z } as Vector3;
         const p = project(v);
         if (!p.ok) ok = false;
-        d += (i ? 'L' : 'M') + p.x.toFixed(1) + ' ' + p.y.toFixed(1);
+        pts.push(p);
       }
+      const tr = l.spec.trim ?? 0;
+      const p0 = pts[0], p1 = pts[pts.length - 1];
+      let n = 0;
+      for (const p of pts) {
+        if (tr && (Math.hypot(p.x - p0.x, p.y - p0.y) < tr || Math.hypot(p.x - p1.x, p.y - p1.y) < tr)) continue;
+        d += (n++ ? 'L' : 'M') + p.x.toFixed(1) + ' ' + p.y.toFixed(1);
+      }
+      if (n < 2) ok = false;
       if (!ok) { l.el.setAttribute('d', ''); l.hit.setAttribute('d', ''); l.pulse?.setAttribute('d', ''); l.halo?.setAttribute('d', ''); continue; }
       l.el.setAttribute('d', d);
       l.hit.setAttribute('d', d);
       const power = POWER[l.spec.strength];
       if (this.tint && power > 0 && l.spec.ends && grow > 0.9) {
         const t = l.spec.tone;
-        // a grey tie carries no light: the light is for the way to you
-        if (t !== 'grey') this.flows.push({ a, c: { x: cx, y: cy, z: cz }, b, ca: t ? TONE_LIN[t] : this.tint(l.spec.ends[0]), cb: t ? TONE_LIN[t] : this.tint(l.spec.ends[1]), power, alpha: fade, seed: l.seed });
+        // a grey or soft tie carries no light: the light is for the way to you
+        if (t !== 'grey' && t !== 'soft') this.flows.push({ a, c: { x: cx, y: cy, z: cz }, b, ca: t ? TONE_LIN[t] : this.tint(l.spec.ends[0]), cb: t ? TONE_LIN[t] : this.tint(l.spec.ends[1]), power, alpha: fade, seed: l.seed });
       }
       l.el.style.strokeDashoffset = String(1 - grow);
       l.el.style.opacity = String(fade);

@@ -5,10 +5,8 @@
  * white rim and a soft shadow; tier is the ring: solid orange for people you know, dashed orange for
  * one hop, a thin grey line for outside; your own face is larger with an ink ring.
  *
- * Buildings never hide a face. Two draws share the instance buffers: a see-through pass with no
- * depth test at reduced opacity, then the depth-tested pass at full strength, so a face behind a
- * tower shows as a ghost and one in the open as itself. The depth-tested sprite is moved along its
- * view ray toward the camera by its own radius, so the ground never clips its lower half.
+ * Buildings never hide a face: people are the point of the map, so faces draw over the city with no
+ * depth test, sorted far to near among themselves. (`xray` is kept for callers but no longer drawn.)
  *
  * Arrival: a face travels from `src` (the panel's edge, where the agents work) along a lifted arc to
  * its place, then settles with a ripple. All of it runs in the shaders off one clock.
@@ -145,7 +143,7 @@ export class DotLayer {
     });
 
     const make = (xray: boolean) => {
-      const m = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: false, depthTest: !xray });
+      const m = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: false, depthTest: false });
       m.sizeAttenuation = false;
       m.positionNode = xray ? centre : toward(0.7);
       m.scaleNode = vec2(size.mul(pxScale).mul(Q));
@@ -155,6 +153,7 @@ export class DotLayer {
       s.count = 0;
       s.frustumCulled = false;
       s.renderOrder = xray ? 11 : 12;
+      if (xray) s.visible = false;
       return s;
     };
     this.xray = make(true);

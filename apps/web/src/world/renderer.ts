@@ -5,7 +5,7 @@
 import * as THREE from 'three/webgpu';
 import { float, mix, positionLocal, smoothstep, uniform, vec3, vec4, color, time, sin, pass, mrt, output, emissive } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
-import type { NodeRef } from '@rooms/core';
+import type { Edge, NodeRef } from '@rooms/core';
 import { useRooms, rooms, type RoomsState } from '@/state/store';
 import { clock } from '@/state/clock';
 import { connectionsOf, eventTime, homeEvent, knows, otherEnd, pathBetween, refKey, sameRef } from '@/state/graph';
@@ -264,7 +264,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   youRing.renderOrder = 2;
   scene.add(youRing);
 
-  const atlas = new Atlas(2048);
+  const atlas = new Atlas(1024);
   const people = new PeopleLayer(atlas, 2048);
   scene.add(people.shadows, people.sprite);
   const particles = new Particles();
@@ -418,7 +418,9 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   const dotClock = () => performance.now() / 1000;
   /** a face's diameter (px): a little smaller far out, a little larger close in, within bounds */
   let faceBase = 26;
-  const dotPx = (p: PersonSprite) => faceBase * (p.tier === 3 ? 1.3 : 1) * (p.tda > 0.05 && p.da < 0.95 ? 1 - 0.22 * Math.min(1, (1 - p.da) / 0.7) : 1) * (1 + p.em * 0.22) * (1 + p.lift * 0.18);
+  /** people are the hero: you largest, then people you know, one hop, everyone else */
+  const TIER_PX = [0.78, 1, 1.24, 1.5];
+  const dotPx = (p: PersonSprite) => faceBase * TIER_PX[p.tier] * (p.tda > 0.05 && p.da < 0.95 ? 1 - 0.22 * Math.min(1, (1 - p.da) / 0.7) : 1) * (1 + p.em * 0.22) * (1 + p.lift * 0.18);
   let births = 0;
   const bearV = new THREE.Vector3();
   /** a face's arrival: from the panel's edge, where the agents work, along a lifted arc to its place */
@@ -438,6 +440,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   const stackList: PersonSprite[] = [];
   /** faces shown on a stack before the rest fold into its "+N" chip */
   const STACK = 3;
+  /** each face in a stack sits this many face widths right of the one above it */
+  const STACK_STEP = 0.58;
   /** a stack fanned out by a click on its chip; it folds again when the zoom moves on */
   let fanned: { id: string; d: number } | null = null;
   const chipPool: HTMLButtonElement[] = [];
@@ -476,7 +480,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
    */
   function stackPeople(dt: number) {
     const d = rig.current().distance;
-    faceBase = Math.min(30, Math.max(18, 30 - Math.log2(Math.max(1, d / 1200)) * 3.2));
+    faceBase = Math.min(36, Math.max(24, 36 - Math.log2(Math.max(1, d / 1200)) * 3.2));
     if (fanned && Math.abs(Math.log(d / fanned.d)) > 0.4) fanned = null;
     camRight.setFromMatrixColumn(camera.matrixWorld, 0);
     camUp.setFromMatrixColumn(camera.matrixWorld, 1);
@@ -522,7 +526,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
           if (i > 0) { const ring = i <= 6 ? 1 : 2, slots = ring === 1 ? 6 : 12, j = ring === 1 ? i - 1 : i - 7, a = (j / slots) * Math.PI * 2 + (ring === 2 ? Math.PI / 12 : 0); ox = Math.cos(a) * sz * 1.08 * ring; oy = Math.sin(a) * sz * 1.08 * ring; }
           if (i > 18) show = 0;
         } else {
-          ox = Math.min(i, shown - 1) * sz * 0.36;
+          // fanned enough that each of the top faces reads as a photo, not a sliver
+          ox = Math.min(i, shown - 1) * sz * STACK_STEP;
           show = i < shown ? 1 : 0;
         }
         const wpp = camera.position.distanceTo(stackV.set(p.x, p.y, p.z)) * (fov() / H);
@@ -530,13 +535,14 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         p.ox += (tx - p.ox) * k; p.oy += (ty - p.oy) * k; p.oz += (tz - p.oz) * k;
         p.so += (show - p.so) * k;
         p.rank = i;
+        p.head = c.head.id;
       });
       if (!fan && n > shown) {
         const b = chipFor(chips++);
         b.dataset.head = c.head.id;
         b.textContent = `+${n - STACK}`;
         b.title = `${n} people here: show them`;
-        b.style.transform = `translate3d(${(c.x + (STACK - 1) * sz * 0.36 + sz * 0.5 + 3).toFixed(1)}px, ${(c.y - 10).toFixed(1)}px, 0)`;
+        b.style.transform = `translate3d(${(c.x + (STACK - 1) * sz * STACK_STEP + sz * TIER_PX[c.members[Math.min(n, STACK) - 1].tier] * 0.5 + 3).toFixed(1)}px, ${(c.y - 10).toFixed(1)}px, 0)`;
         // the chip waits for its faces: none before the stack has landed
         const landed = c.head.born < 0 || dotClock() > c.head.born + 0.5;
         b.style.opacity = landed ? String(Math.min(1, c.head.da)) : '0';
@@ -550,6 +556,17 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     let n = 0;
     const hl = rooms().highlight;
     const taken: [number, number, number, number][] = [];
+    // you are always marked: "You" under your own face
+    const mine = me();
+    if (dotsOn() && mine && mine.onScreen && mine.so > 0.5) {
+      const y = mine.sy + dotPx(mine) / 2 + 5, r = dotPx(mine) / 2;
+      taken.push([mine.sx - 16, y, 32, 15], [mine.sx - r, mine.sy - r, r * 2, r * 2]);
+      const el = nameFor(n++);
+      if (el.textContent !== 'You') el.textContent = 'You';
+      el.style.color = '#b8461f';
+      el.style.transform = `translate3d(${mine.sx.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, 0)`;
+      el.style.opacity = '1';
+    }
     if (dotsOn() && hl) {
       const g = rooms().graph;
       for (const node of hl.nodes) {
@@ -562,8 +579,10 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         const r: [number, number, number, number] = [p.sx - w / 2, y, w, 15];
         if (taken.some((t) => r[0] < t[0] + t[2] && t[0] < r[0] + r[2] && r[1] < t[1] + t[3] && t[1] < r[1] + r[3])) continue;
         taken.push(r);
+        if (node.id === mine?.id) continue;
         const el = nameFor(n++);
         if (el.textContent !== name) el.textContent = name;
+        el.style.color = '#26262c';
         el.style.transform = `translate3d(${p.sx.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, 0)`;
         el.style.opacity = '1';
       }
@@ -742,10 +761,23 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   }
 
   function posOf(n: NodeRef): THREE.Vector3 | null {
-    if (n.kind === 'person') { const p = sprites.get(n.id); return p && p.s > 0.05 ? new THREE.Vector3(p.x, p.y, p.z) : null; }
+    if (n.kind === 'person') {
+      const p = sprites.get(n.id);
+      if (!p) return null;
+      // on the city map a tie ends on the face as drawn (its stack offset included)
+      if (dotsOn()) return p.da > 0.05 ? new THREE.Vector3(p.x + p.ox, Math.max(4, p.y + 6 + p.oy), p.z + p.oz) : null;
+      return p.s > 0.05 ? new THREE.Vector3(p.x, p.y, p.z) : null;
+    }
     const m = markers.get(n.id);
     if (!m) return null;
     return new THREE.Vector3(m.spot.x, m.kind === 'event' ? Math.max(8, m.height * m.rise * 0.55) : 34, m.spot.z);
+  }
+
+  /** a person's tie end on the city map, at the top face of their stack: ties into one stack draw once */
+  function stackPos(n: NodeRef): THREE.Vector3 | null {
+    const p = n.kind === 'person' ? sprites.get(n.id) : null;
+    const h = p && dotsOn() && p.head ? sprites.get(p.head) : null;
+    return h && h.da > 0.05 ? new THREE.Vector3(h.x + h.ox, Math.max(4, h.y + 6 + h.oy), h.z + h.oz) : posOf(n);
   }
 
   function relayout() {
@@ -758,10 +790,17 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     const known = knows(g, ix);
     // one hop: someone a person you know has a tie with
     const hop = new Set<string>();
+    /** one hop: the tie that leads to them (from someone you know), for the default lineage lines */
+    const hopVia = new Map<string, Edge>();
     for (const e of g.edges) {
       if (e.src.kind !== 'person' || e.dst.kind !== 'person') continue;
-      if (known.has(e.src.id) && !known.has(e.dst.id)) hop.add(e.dst.id);
-      else if (known.has(e.dst.id) && !known.has(e.src.id)) hop.add(e.src.id);
+      if (e.src.id === g.meId || e.dst.id === g.meId) continue;
+      const far = known.has(e.src.id) && !known.has(e.dst.id) ? e.dst.id : known.has(e.dst.id) && !known.has(e.src.id) ? e.src.id : null;
+      if (!far) continue;
+      hop.add(far);
+      const was = hopVia.get(far);
+      // the strongest way in wins: a teammate over a shared event
+      if (!was || (e.kind === 'teammate' && was.kind !== 'teammate')) hopVia.set(far, e);
     }
     const { spots, homeless } = eventSpots(origin, g, wet);
     // venue-less events take the next dry slot on the arc and keep it
@@ -1016,6 +1055,38 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     if (hl) {
       hl.edges.forEach((e) => specs.push({ key: `hl:${refKey(e.src)}>${refKey(e.dst)}:${e.confirmed ? 'c' : e.kind === 'role_at' ? 'd' : 'p'}`, from: () => posOf(e.src), to: () => posOf(e.dst), ends: [e.src, e.dst], strength: e.confirmed ? 'confirmed' : e.kind === 'role_at' ? 'dashed' : 'path', evidence: e.evidence, sourceUrl: e.sourceUrl }));
     }
+    // Nothing asked: your lineage. You to the people you know (orange), and each of them on to the
+    // people they lead to (one hop, lighter and thinner), so who leads to whom reads from the default
+    // camera. An answer, a selection or a person page takes over; closing it comes back here.
+    // (the network view draws the same lineage, flat, over its rooms)
+    if (!sel && !hlHere && !pfRef && (s.phase !== 'building' || netOn) && M) {
+      const meRef: NodeRef = { kind: 'person', id: g.meId };
+      const mates = ix.mates.get(g.meId);
+      const shown = (id: string) => s.revealed.has(id) && !!g.people[id];
+      // people you built with first, then people you shared a room with, most recent rooms first
+      const knownList = [...known].filter(shown).sort((a, b) => Number(!!mates?.has(b)) - Number(!!mates?.has(a)) || a.localeCompare(b));
+      const direct = new Map<string, Edge>();
+      for (const e of connectionsOf(g, meRef)) { const o = otherEnd(e, meRef); if (o.kind === 'person' && (!direct.has(o.id) || e.kind === 'teammate')) direct.set(o.id, e); }
+      let nk = 0;
+      for (const id of knownList) {
+        if (nk >= (netOn ? 40 : 60)) break;
+        const o: NodeRef = { kind: 'person', id };
+        const e = direct.get(id);
+        const ev = e ? null : [...(ix.attended.get(id) ?? [])].find((x) => mineSet.has(x));
+        const evidence = e?.evidence ?? (ev && g.events[ev] ? `You were both at ${g.events[ev].name}` : 'Someone you know');
+        specs.push({ key: `ln:${id}`, from: () => stackPos(meRef), to: () => stackPos(o), ends: [meRef, o], tone: mates?.has(id) ? 'accent' : 'soft', arch: netOn ? 'flat' : 'low', merge: true, trim: netOn ? 20 : 14, strength: mates?.has(id) ? 'weak' : 'net', evidence, sourceUrl: e?.sourceUrl ?? '' });
+        nk++;
+      }
+      let nh = 0;
+      for (const [id, e] of hopVia) {
+        if (nh >= 90) break;
+        if (!shown(id)) continue;
+        const a: NodeRef = known.has(e.src.id) ? e.src : e.dst, b: NodeRef = { kind: 'person', id };
+        if (!shown(a.id)) continue;
+        specs.push({ key: `lh:${id}`, from: () => stackPos(a), to: () => stackPos(b), ends: [a, b], tone: 'grey', arch: 'flat', merge: true, trim: 14, strength: 'net', evidence: e.evidence, sourceUrl: e.sourceUrl });
+        nh++;
+      }
+    }
     // while the world builds, links draw themselves in as they are found: me to each room I was in,
     // and me to each person I built something with
     // the network view shows who built with whom
@@ -1030,7 +1101,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         specs.push({ key: `n:${k}`, from: () => posOf(e.src), to: () => posOf(e.dst), strength: 'net', evidence: e.evidence, sourceUrl: e.sourceUrl });
       }
     }
-    if (s.phase === 'building' && !sel && !hl) {
+    if (s.phase === 'building' && !netOn && !sel && !hl) {
       const me: NodeRef = { kind: 'person', id: g.meId };
       for (const e of g.edges) {
         if (specs.length >= 48) break;
@@ -1919,10 +1990,15 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     cands.sort((a, b) => b.pri - a.pri);
     const placed: [number, number, number, number][] = [];
     const faces: [number, number, number, number][] = [];
-    if (asDots) { for (const p of list) if (p.onScreen && p.da * p.so > 0.5) { const r = dotPx(p) / 2 + 3; faces.push([p.sx - r, p.sy - r, r * 2, r * 2]); } }
+    if (asDots) {
+      for (const p of list) if (p.onScreen && p.da * p.so > 0.5) { const r = dotPx(p) / 2 + 3; faces.push([p.sx - r, p.sy - r, r * 2, r * 2]); }
+      // the stacks' "+N" chips and the names under faces are part of the people too
+      for (const b of chipPool) if (b.style.opacity !== '0') { const m = /translate3d\(([-\d.]+)px, ([-\d.]+)px/.exec(b.style.transform); if (m) faces.push([+m[1], +m[2], 34, 20]); }
+    }
     else for (const p of list) if (p.onScreen && p.ta > 0.5) faces.push([p.sx - 15, p.sy - 15, 30, 30]);
     // a budget: a handful of room names at once (the most relevant), the rest fade until asked about
-    const LABEL_BUDGET = 5;
+    // fewer at the default zoom (people first), more as you come in
+    const LABEL_BUDGET = cityView ? Math.round(Math.min(7, Math.max(2, 2 + (4200 - rig.current().distance) / 600))) : 5;
     let budget = LABEL_BUDGET;
     const clash = (r: [number, number, number, number], set: [number, number, number, number][], pad: number) =>
       set.some((p) => r[0] < p[0] + p[2] + pad && p[0] < r[0] + r[2] + pad && r[1] < p[1] + p[3] + pad && p[1] < r[1] + r[3] + pad);
@@ -2005,7 +2081,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       } else { c.m.label.style.opacity = '0'; c.m.lr = null; }
     }
     { const d = rig.current().distance; gta.draw(project, d, chrome, [...placed, ...cityLayer.taken, ...(asDots ? faces : [])], TOP, (d * fov()) / H); }
-    cityLayer.draw(project, (d) => H / (fov() * Math.max(1, d)), chrome, placed, camera.position, TOP);
+    cityLayer.draw(project, (d) => H / (fov() * Math.max(1, d)), chrome, asDots ? [...placed, ...faces] : placed, camera.position, TOP);
     if (tagFor) {
       const p = sprites.get(tagFor);
       if (p && p.onScreen) tag.style.transform = `translate3d(${p.sx.toFixed(1)}px, ${(p.sy + (PORTRAIT_PX * (1 + p.lift * 0.35)) / 2 + 8).toFixed(1)}px, 0)`;

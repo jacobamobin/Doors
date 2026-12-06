@@ -1,11 +1,12 @@
 import { loadImage } from '@/ui/images';
 /**
- * Portrait atlas: one canvas of 64 px tiles (photo, or initials on a soft tint) uploaded as a single
+ * Portrait atlas: one canvas of 96 px tiles (photo, or initials on a soft tint) uploaded as a single
  * texture, so every person on the map is one instanced draw.
  */
 import * as THREE from 'three/webgpu';
 
-export const TILE = 64;
+/** 96 px: a face is drawn up to ~48 CSS px, ~96 device px on a 2x screen, so the photo stays crisp */
+export const TILE = 96;
 
 export function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -38,7 +39,7 @@ export class Atlas {
   private pendingFlush = false;
 
   constructor(capacity: number) {
-    this.cols = 64;
+    this.cols = 32;
     this.rows = Math.max(8, 2 ** Math.ceil(Math.log2(Math.ceil(capacity / this.cols))));
     this.canvas = document.createElement('canvas');
     this.canvas.width = this.cols * TILE;
