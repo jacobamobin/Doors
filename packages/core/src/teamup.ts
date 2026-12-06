@@ -12,7 +12,10 @@ export function eventFromTeamUp(g: Graph, text: string): Event | null {
   const words = m[1].toLowerCase().split(/[^a-z0-9]+/).filter((w) => w && !STOP.has(w));
   if (!words.length) return null;
   const hits = Object.values(g.events).filter((e) => words.every((w) => e.name.toLowerCase().includes(w)));
-  return hits.sort((x, y) => x.name.length - y.name.length)[0] ?? null;
+  // on now or coming up first (a team-up is for the next one), then the shortest name
+  const now = Date.now();
+  const live = (e: Event) => (Date.parse(e.endsAt ?? e.startsAt ?? '') >= now ? 0 : 1);
+  return hits.sort((x, y) => live(x) - live(y) || x.name.length - y.name.length)[0] ?? null;
 }
 
 const first = (n: string) => n.split(' ')[0];
