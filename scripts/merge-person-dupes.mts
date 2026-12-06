@@ -3,11 +3,13 @@
 // For each loser: edges, person_links, company_people, project_members, niche_people, post_mentions, event_posts, intros, StreetPass
 // encounters and session_items are repointed to the winner (a row that would collide with one the winner already has is soft-hidden or left
 // on the loser); missing profile fields are copied to the winner; the loser is hidden (people.hidden = true). A loser that is a session's,
-// an account's or a StreetPass opt-in's own person is skipped. Also fixes the HackAI Toronto end time (Luma: Sun Dec 6, 3:00 p.m. ET).
+// an account's or a StreetPass opt-in's own person is skipped.
 // Everything for one group runs in one transaction.
 import { sql } from '../packages/core/src/index';
 
 const apply = process.argv.includes('--apply');
+// --only=<label>: just that group (e.g. --only='Jacob Mobin')
+const only = process.argv.find((a) => a.startsWith('--only='))?.slice(7) ?? null;
 const GROUPS: { label: string; winner: string; losers: string[] }[] = [
   // Devpost-backed (Bin Buddy, GitHub, mutual follow) <- the empty LinkedIn post mention (linkedin.com/in/aathi-ananth)
   { label: 'Aathithya Ananth', winner: 'c0f6b2c5-be47-41db-8a49-42a0da557b17', losers: ['08ac7219-da0a-4f93-89ca-9b9f72f71a80'] },
@@ -18,7 +20,6 @@ const GROUPS: { label: string; winner: string; losers: string[] }[] = [
   // the founder's own row <- a second "Jacob Mobin" row (skipped automatically if it owns a session or account)
   { label: 'Jacob Mobin', winner: 'b57501fd-bb7f-4a53-8770-2a661b45f96a', losers: ['7b003c86-1b27-4ed3-9bc6-fa652d480f8e'] },
 ];
-const HACKAI = { id: '2ea644e0-23f8-49e1-876c-5641d199fbf1', from: '2026-12-07T01:00:00.000Z', to: '2026-12-06T20:00:00.000Z' };
 const FIELDS = ['headline', 'photo_url', 'devpost', 'github', 'linkedin', 'x', 'instagram', 'site', 'email', 'location', 'bio', 'company', 'job_title', 'school', 'public_role'] as const;
 
 const db = sql();
@@ -66,7 +67,7 @@ async function mergeOne(t: Tx, w: string, l: string) {
   await t`update people set hidden = true where id = ${l}`;
 }
 
-for (const grp of GROUPS) {
+for (const grp of GROUPS.filter((g) => !only || g.label === only)) {
   const rows = await db`select id, name, hidden, confidence, devpost, github, linkedin, headline from people where id = any(${[grp.winner, ...grp.losers]}::uuid[])`;
   const win = rows.find((r) => r.id === grp.winner);
   console.log(`\n== ${grp.label}: winner ${grp.winner} ${win ? `(${win.name}; devpost ${win.devpost ?? '-'}, github ${win.github ?? '-'}, hidden ${win.hidden})` : 'NOT FOUND'}`);
@@ -87,13 +88,5 @@ for (const grp of GROUPS) {
   }
 }
 
-const [ev] = await db`select id, name, starts_at, ends_at from events where id = ${HACKAI.id}`;
-console.log(`\n== ${ev?.name ?? 'HackAI'}: starts ${ev?.starts_at?.toISOString?.()}, ends ${ev?.ends_at?.toISOString?.()} -> ends ${HACKAI.to} (Luma: Fri Dec 4 8:00 p.m. to Sun Dec 6 3:00 p.m. ET)`);
-console.log(`   SQL: update events set ends_at = '${HACKAI.to}' where id = '${HACKAI.id}' and ends_at = '${HACKAI.from}';`);
-if (apply && ev) {
-  const r = await db`update events set ends_at = ${HACKAI.to} where id = ${HACKAI.id} and ends_at = ${HACKAI.from} returning id`;
-  console.log(`   updated ${r.length} row`);
-}
-console.log(apply ? '\nApplied. Restart nothing: graphs are re-read within seconds.' : '\nDry run: nothing written. Run with --apply to merge.');
 await db.end();
 process.exit(0);
