@@ -2196,3 +2196,17 @@ html.landing.ld-focus .world { --ld-z: 1.1; }
 .ln-counts small.ln-rec span { font-size: inherit; color: var(--ink); font-weight: 600; }
 /* dock: starting state reads as live, not as winding down */
 .swd-live.s-end { color: var(--muted); }
+
+/* launch slot grid: every cell shows at every width (cells shrink to fit; no bar fallback) */
+.ln-banks { width: 100%; max-width: 640px; margin-inline: auto; gap: 16px; }
+.ln-bank { flex: 1 1 0; min-width: 0; max-width: 304px; }
+.ln-cells { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 4px; }
+.ln-cells li { width: auto; height: auto; aspect-ratio: 1; }
+.ln-bar { display: none; }
+@media (max-width: 700px) {
+  .ln-banks { flex-direction: column; align-items: stretch; gap: 8px; }
+  .ln-bank { max-width: none; }
+  .ln-cells { display: grid; grid-template-columns: repeat(32, minmax(0, 1fr)); gap: 2px; }
+  .ln-cells li { border-radius: 2px; }
+  .ln-bar { display: none; }
+}

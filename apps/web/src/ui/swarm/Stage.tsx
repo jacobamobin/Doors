@@ -157,6 +157,7 @@ const FINISHING_MS = 15_000;
 export function SwarmDock({ swarm }: { swarm: Swarm }) {
   const [open, setOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const worked = useRef<number | string | null>(null);
   const graph = useRooms((s) => s.graph);
   const run = swarm.run;
   const t = swarm.totals;
@@ -175,10 +176,20 @@ export function SwarmDock({ swarm }: { swarm: Swarm }) {
   if (!live && !open) return null;
   // what the run is doing: starting (no slot in use yet), reading, or finishing (the server says it is
   // ending, or its last seconds)
-  const working = Math.max(fleet ? fleet.totals.active : t.running, run?.inUse ?? 0);
-  const width = run?.width ?? fleet?.width ?? null;
-  const state: 'start' | 'read' | 'end' = ending || (endsAt != null && endsAt - now < FINISHING_MS) ? 'end' : working > 0 ? 'read' : 'start';
-  const label = state === 'end' ? 'Finishing' : state === 'read' ? 'Still reading' : width != null ? `Dispatching ${width} agents` : 'Dispatching agents';
+  // the run's width can narrow under load while slots it already started are still draining (the server
+  // then reports more slots in use than its width): the denominator is never below what is working.
+  // Lanes only the event stream still counts never raise it past the server's own figures.
+  const seen = Math.max(fleet ? fleet.totals.active : t.running, run?.inUse ?? 0);
+  const rawWidth = run?.width ?? fleet?.width ?? null;
+  const working = rawWidth != null ? Math.min(seen, Math.max(rawWidth, run?.inUse ?? 0)) : seen;
+  const width = rawWidth != null ? Math.max(rawWidth, working) : null;
+  // once any agent has worked in this run it never goes back to "Dispatching": a moment with no slot
+  // in use mid-run is "Between pages"
+  const runKey = run?.startedAt ?? 'run';
+  if (working > 0 || (fleet?.totals.fetches ?? 0) > 0) worked.current = runKey;
+  const hasWorked = worked.current === runKey;
+  const state: 'start' | 'read' | 'gap' | 'end' = ending || (endsAt != null && endsAt - now < FINISHING_MS) ? 'end' : working > 0 ? 'read' : hasWorked ? 'gap' : 'start';
+  const label = state === 'end' ? 'Finishing' : state === 'read' ? 'Still reading' : state === 'gap' ? 'Between pages' : width != null ? `Dispatching ${width} agents` : 'Dispatching agents';
   const pages = swarm.agents.filter((a) => a.status === 'done' || a.status === 'cached').length;
   return (
     <>
@@ -186,7 +197,7 @@ export function SwarmDock({ swarm }: { swarm: Swarm }) {
         fleet ? (
           <button type="button" className="sw-dock big" onClick={() => setOpen(true)} aria-label="Open the live agents">
             <span className={`swd-live s-${state}`}><span className="sw-pdot live" />{label}</span>
-            <span className="swd-main"><b className="tnum"><Counter value={working} /></b><span>of <b className="tnum">{width ?? fleet.width}</b> agents working<small>on {run?.gpuLabel ?? 'TELUS GPUs'}</small></span></span>
+            <span className="swd-main"><b className="tnum"><Counter value={working} /></b><span>of <b className="tnum">{width ?? Math.max(fleet.width, working)}</b> agents working<small>on {run?.gpuLabel ?? 'TELUS GPUs'}</small></span></span>
             <span className="swd-c"><b className="tnum">{fmtTokens(run?.tokens ?? fleet.totals.tokens)}</b> tokens</span>
             <span className="swd-c"><b className="tnum"><Counter value={fleet.totals.fetches} /></b> pages</span>
             <span className="swd-c"><b className="tnum"><Counter value={fleet.totals.verified} /></b> verified ties</span>
