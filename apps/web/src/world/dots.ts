@@ -27,6 +27,8 @@ export interface DotIn {
   a: number;
   /** 0 outside, 1 one hop, 2 known, 3 you */
   tier: number;
+  /** StreetPass: 0 none, 1 brief, 2 talked, 3 hung out (an ink ring outside the tier ring, dashed when brief) */
+  pass?: number;
   /** order within a stack: 0 on top */
   rank: number;
   /** 0..1: pulled forward (selection) */
@@ -74,7 +76,8 @@ export class DotLayer {
     const flying = float(1).sub(step(1, tr));
     const hidden = born.mul(step(age, 0)); // born in the future: not yet
     const isMe = step(2.5, iDat.x);
-    const breathe = float(1).add(sin(now.mul(1.7)).mul(0.04).mul(isMe));
+    // you: one soft swell as you land, then still (nothing on the map breathes for ever)
+    const breathe = float(1).add(sin(clamp(age.sub(TRAVEL), 0, 1.2).mul(Math.PI / 1.2)).mul(0.08).mul(isMe).mul(born));
     const size = iPos.w.mul(breathe).mul(float(1).add(flying.mul(0.15)));
 
     const centre = Fn(() => {
@@ -110,10 +113,10 @@ export class DotLayer {
       const known = step(1.5, tier).mul(float(1).sub(isMe));
       const hop = step(0.5, tier).mul(float(1).sub(step(1.5, tier)));
       const out = float(1).sub(step(0.5, tier));
-      const rw = isMe.mul(0.2).add(known.mul(0.15)).add(hop.mul(0.13)).add(out.mul(0.06));
+      const rw = isMe.mul(0.24).add(known.mul(0.15)).add(hop.mul(0.13)).add(out.mul(0.06));
       const ringA = known.add(hop.mul(dash)).add(out.mul(0.55)).add(isMe);
       const ring = smoothstep(0.99, 1.02, r).mul(smoothstep(rw.add(1.02), rw.add(0.99), r)).mul(ringA).mul(float(1).sub(iCol.y.mul(0.55)));
-      const ringCol = isMe.greaterThan(0.5).select(vec3(0.1, 0.09, 0.085), out.greaterThan(0.5).select(vec3(0.62, 0.6, 0.58), accent));
+      const ringCol = isMe.greaterThan(0.5).select(accent, out.greaterThan(0.5).select(vec3(0.62, 0.6, 0.58), accent));
       // the face: photo inside a clean white rim
       const disc = smoothstep(1.0, 0.95, r);
       const inner = smoothstep(0.86, 0.82, r);
@@ -123,13 +126,21 @@ export class DotLayer {
       const quiet = mix(photo, mix(vec3(grey), vec3(1, 1, 1), 0.3), dim.mul(0.75));
       const face = mix(vec3(1, 1, 1), quiet, inner);
       // pulled forward: a soft accent glow behind the face
-      const glowA = smoothstep(1.7, 1.0, r).mul(emph).mul(0.35);
+      const glowA = smoothstep(1.7, 1.0, r).mul(max(emph, isMe.mul(0.7))).mul(0.35); // you always carry a soft warm halo
       let rgb = mix(vec3(0.12, 0.1, 0.08), accent, glowA.div(max(sh.add(glowA), 0.001)));
       let a = max(sh, glowA);
       rgb = mix(rgb, accent, ripple.div(max(a.add(ripple), 0.001)));
       a = max(a, ripple);
       rgb = mix(rgb, ringCol, ring);
       a = max(a, ring);
+      // StreetPass: an ink ring just outside the tier ring, as the tie is drawn (dashed brief, heavier longer)
+      const pass = iDat.w;
+      const pw = step(0.5, pass).mul(float(0.09).add(pass.mul(0.04)));
+      const p0 = rw.add(1.08);
+      const pdash = mix(dash, float(1), step(1.5, pass));
+      const pring = smoothstep(p0.sub(0.03), p0, r).mul(smoothstep(p0.add(pw).add(0.03), p0.add(pw), r)).mul(pdash).mul(step(0.5, pass));
+      rgb = mix(rgb, vec3(0.17, 0.157, 0.141), pring);
+      a = max(a, pring);
       rgb = mix(rgb, face, disc);
       a = max(a, disc);
       const alpha = a.mul(iCol.w).mul(fade).mul(float(1).sub(hidden));
@@ -175,7 +186,7 @@ export class DotLayer {
       const d = vis[i], o = i * 4;
       P[o] = d.x; P[o + 1] = d.y; P[o + 2] = d.z; P[o + 3] = d.size;
       C[o] = d.tile; C[o + 1] = d.dim ?? 0; C[o + 2] = 0; C[o + 3] = d.a;
-      D[o] = d.tier; D[o + 1] = d.emph; D[o + 2] = d.born; D[o + 3] = 0;
+      D[o] = d.tier; D[o + 1] = d.emph; D[o + 2] = d.born; D[o + 3] = d.pass ?? 0;
       S[o] = d.bx; S[o + 1] = d.by; S[o + 2] = d.bz; S[o + 3] = 0;
     }
     for (const a of [this.pos, this.col, this.dat, this.src]) { a.clearUpdateRanges(); a.addUpdateRange(0, n * 4); a.needsUpdate = true; }

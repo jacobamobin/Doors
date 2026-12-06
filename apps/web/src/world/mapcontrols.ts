@@ -14,6 +14,8 @@ export interface MapControlsUi {
   /** stand clear of something docked bottom right (its top edge, px from the bottom) */
   setBottom(px: number): void;
   setRight(px: number): void;
+  /** the map was turned by hand: the hint has done its job and fades for good */
+  turned(): void;
   dispose(): void;
 }
 
@@ -21,7 +23,7 @@ const INK = '#26262c', MUTED = '#6b6a70', ACCENT = '#d4552a';
 const font = '600 12px/1 Inter, system-ui, sans-serif';
 const surface = { background: 'rgba(255,255,255,0.96)', boxShadow: '0 1px 2px rgba(20,20,30,0.08), 0 4px 14px rgba(20,20,30,0.08), inset 0 0 0 1px rgba(20,20,30,0.07)' };
 
-export function mountMapControls(host: HTMLElement, on: { mode(m: ViewMode): void; north(): void; home(): void }): MapControlsUi {
+export function mountMapControls(host: HTMLElement, on: { mode(m: ViewMode): void; north(): void; home(): void; turn?(rad: number): void }): MapControlsUi {
   const box = document.createElement('div');
   Object.assign(box.style, { position: 'absolute', right: '16px', bottom: '34px', transition: 'opacity 0.25s, bottom 0.3s', display: 'flex', alignItems: 'center', gap: '8px', zIndex: '5', pointerEvents: 'auto' } as Partial<CSSStyleDeclaration>);
   box.setAttribute('role', 'toolbar');
@@ -42,9 +44,33 @@ export function mountMapControls(host: HTMLElement, on: { mode(m: ViewMode): voi
     return b;
   };
   const home = round('Back to the default view', '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M2.5 7.2 8 2.8l5.5 4.4V13a.6.6 0 0 1-.6.6H9.6V10H6.4v3.6H3.1a.6.6 0 0 1-.6-.6z"/></svg>', on.home);
-  const compass = round('North up', '<svg width="16" height="16" viewBox="0 0 16 16"><g class="n"><path d="M8 1.8 10.4 8H5.6z" fill="' + ACCENT + '"/><path d="M8 14.2 5.6 8h4.8z" fill="#c9c6c1"/></g></svg>', on.north);
+  const compass = round('North up (drag to turn the map)', '<svg width="16" height="16" viewBox="0 0 16 16"><g class="n"><path d="M8 1.8 10.4 8H5.6z" fill="' + ACCENT + '"/><path d="M8 14.2 5.6 8h4.8z" fill="#c9c6c1"/></g></svg>', on.north);
   const needle = compass.querySelector('g') as SVGGElement;
   needle.style.transformOrigin = '8px 8px';
+  // the compass is also a dial: drag round it (or sideways) to turn the map; a click still sets north up
+  {
+    let from: number | null = null, moved = 0, lastX = 0;
+    const angleAt = (e: PointerEvent) => { const r = compass.getBoundingClientRect(); return Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)); };
+    compass.style.touchAction = 'none';
+    compass.addEventListener('pointerdown', (e) => { from = angleAt(e); lastX = e.clientX; moved = 0; compass.setPointerCapture(e.pointerId); });
+    compass.addEventListener('pointermove', (e) => {
+      if (from == null) return;
+      const a = angleAt(e);
+      let d = a - from;
+      if (d > Math.PI) d -= 2 * Math.PI; else if (d < -Math.PI) d += 2 * Math.PI;
+      // close to the centre the angle is noise: read a sideways drag instead
+      const r = compass.getBoundingClientRect(), far = Math.hypot(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2)) > 10;
+      const turn = far ? d : (e.clientX - lastX) * 0.012;
+      from = a; lastX = e.clientX;
+      moved += Math.abs(turn);
+      if (moved > 0.04) on.turn?.(turn);
+    });
+    const end = () => { from = null; };
+    compass.addEventListener('pointerup', end);
+    compass.addEventListener('pointercancel', end);
+    // a drag is not a click
+    compass.addEventListener('click', (e) => { if (moved > 0.04) { e.stopImmediatePropagation(); e.preventDefault(); } moved = 0; }, { capture: true });
+  }
 
   const pill = document.createElement('div');
   pill.setAttribute('role', 'radiogroup');
@@ -64,6 +90,17 @@ export function mountMapControls(host: HTMLElement, on: { mode(m: ViewMode): voi
   pill.append(b2, b3);
   box.append(home, compass, pill);
   host.appendChild(box);
+
+  // a quiet hint over the controls until the map has been turned once (then never again)
+  const SEEN = 'doors.turned';
+  let seen = false;
+  try { seen = localStorage.getItem(SEEN) === '1'; } catch { /* storage off: show it */ }
+  const touch = typeof window !== 'undefined' && (navigator.maxTouchPoints > 0 && matchMedia('(pointer: coarse)').matches);
+  const safari = typeof window !== 'undefined' && 'GestureEvent' in window;
+  const hint = document.createElement('div');
+  hint.textContent = touch || safari ? 'Drag to move · twist two fingers to rotate' : 'Drag to move · right-drag or ⌥-drag to rotate';
+  Object.assign(hint.style, { position: 'absolute', right: '2px', bottom: '44px', whiteSpace: 'nowrap', pointerEvents: 'none', font: '500 11.5px/1 Inter, system-ui, sans-serif', color: MUTED, padding: '6px 10px', borderRadius: '999px', background: 'rgba(255,255,255,0.86)', boxShadow: '0 1px 2px rgba(20,20,30,0.06), inset 0 0 0 1px rgba(20,20,30,0.06)', opacity: seen ? '0' : '1', transition: 'opacity 0.6s' } as Partial<CSSStyleDeclaration>);
+  if (!seen) box.appendChild(hint);
 
   const onKey = (e: KeyboardEvent) => {
     if (e.key !== 't' && e.key !== 'T') return;
@@ -98,6 +135,13 @@ export function mountMapControls(host: HTMLElement, on: { mode(m: ViewMode): voi
     setVisible(v) {
       box.style.opacity = v ? '1' : '0';
       box.style.visibility = v ? 'visible' : 'hidden';
+    },
+    turned() {
+      if (seen) return;
+      seen = true;
+      try { localStorage.setItem(SEEN, '1'); } catch { /* fine */ }
+      hint.style.opacity = '0';
+      setTimeout(() => hint.remove(), 700);
     },
     dispose() {
       window.removeEventListener('keydown', onKey);
