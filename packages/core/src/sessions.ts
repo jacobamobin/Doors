@@ -63,7 +63,9 @@ export async function pickCandidate(sessionId: string, candidateId: string): Pro
   if (!s) return { error: 'unknown session' };
   // "Start with just my name" never waits for the lookup: it needs nothing the lookup finds.
   const got = candidateId === 'empty' ? null : await getCandidates(sessionId);
-  const cand = candidateId === 'empty' ? emptyCandidate(s.name_input) : got?.status === 'ready' ? got.candidates.find((c) => c.id === candidateId) : undefined;
+  // An id from the capped list (people we hold) is still accepted after the full list replaced it, but only for this name.
+  const cand = candidateId === 'empty' ? emptyCandidate(s.name_input)
+    : (got?.status === 'ready' ? got.candidates.find((c) => c.id === candidateId) : undefined) ?? (await heldCandidates(s.name_input)).find((c) => c.id === candidateId);
   if (!cand) return { error: 'unknown candidate' };
   const db = sql();
   // A person we already hold is picked as that row.
@@ -72,6 +74,8 @@ export async function pickCandidate(sessionId: string, candidateId: string): Pro
     : cand.empty
     ? await upsertPerson({ name: s.name_input, confidence: 0.9 }, `rooms:session:${sessionId}`)
     : await upsertPerson({ name: cand.name, devpost: cand.devpost, github: cand.github, photoUrl: cand.photoUrl, headline: cand.headline, confidence: 0.95 }, cand.sources[0] ?? '');
+  // Idempotent: the same pick sent again (a retry after a dropped reply) changes nothing and starts nothing twice.
+  if (s.person_id === person.id && s.status !== 'candidates') return { personId: person.id };
   swarmForget(sessionId);
   await Promise.all([
     db`update sessions set person_id = ${person.id}, status = 'picked' where id = ${sessionId}`,
