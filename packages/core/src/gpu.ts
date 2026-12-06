@@ -16,7 +16,7 @@ export class GpuBusy extends Error { override name = 'GpuBusy'; }
 export interface LimiterOpts { cap: number; start?: number; floor?: number; recoverMs?: number; p95Ms?: number; now?: () => number;
   /** Never probe above this many calls in flight (the hub's measured knee is ~64 in all). */
   ceiling?: number;
-  /** Recovery step interval after a halving caused only by the hub refusing (409/429/503): fast, additive. */
+  /** Recovery step interval after a halving caused only by the hub refusing (409/429/502/503/504): fast, additive. */
   quickRecoverMs?: number;
   random?: () => number }
 
@@ -80,7 +80,7 @@ export class GpuLimiter {
   /** Why the width last halved or was clamped, and when (for the run's width row). */
   lastTroubleReason: string | null = null;
   /**
-   * The hub refused or was slow. A refusal (409/429/503) also pauses new calls briefly: Retry-After when sent, else ~1 s, with 50-150% jitter
+   * The hub refused or was slow. A refusal (409/429/502/503/504) also pauses new calls briefly: Retry-After when sent, else ~1 s, with 50-150% jitter
    * so lanes do not return in lockstep. One burst halves the width once (at most every 3 s); after a refusal-only halving the width climbs
    * back fast (8 slots every quickRecoverMs), after a timeout or slow p95 slowly (every recoverMs).
    */
@@ -89,7 +89,8 @@ export class GpuLimiter {
     this.lastTrouble = t;
     const kind = /^HTTP (\d+)/.exec(reason)?.[1] ?? (/timed out/.test(reason) ? 'timeout' : /p95/.test(reason) ? 'p95' : 'other');
     this.errors[kind] = (this.errors[kind] ?? 0) + 1;
-    const refusal = kind === '409' || kind === '429' || kind === '503';
+    // 502/504 from the gateway in front of the hub are the same kind of transient push-back.
+    const refusal = ['409', '429', '502', '503', '504'].includes(kind);
     if (refusal) {
       const base = retryAfterMs != null && retryAfterMs > 0 ? Math.min(retryAfterMs, 30_000) : 1000;
       const until = t + base * (0.5 + this.random());
