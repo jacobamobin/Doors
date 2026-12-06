@@ -118,26 +118,24 @@ function SignUpPanel({ onClose, onLanding, onWantName, onSaved, saved }: { onClo
             <div className="su-copy">
               <h3>StreetPass</h3>
               <p className="su-how">Here is how it works.</p>
-              <p className="su-one">Who you crossed paths with, then the follow-up.</p>
-              <ul className="su-facts chips" aria-label="StreetPass privacy">
-                <li title="Two members within about 40 m for 5 minutes count as a pass"><b>40 m</b> · 5 min</li>
-                <li title="Off until you turn it on, for this session">Off by default</li>
-                <li title="Works only while your location is shared">Location on only</li>
-                <li title="Positions are rounded to about 11 m">Rounded <b>11 m</b></li>
-                <li title="Pings are kept 24 hours">Kept <b>24 h</b></li>
-                <li title="“Forget my passes” deletes them all">Forget = delete all</li>
+              <p>With an account and location sharing on, Doors notices when you and another member are in the same place at the same time (within about 40 m and 5 minutes). So it knows you were at an event together even when nothing on the web says so. Ask “Who did I meet today?” and it lists who you crossed paths with and drafts the follow-up.</p>
+              <ul className="su-facts">
+                <li>Off until you turn it on, for this session.</li>
+                <li>Works only while your location is shared.</li>
+                <li>Positions are rounded to about 11 m and kept 24 hours.</li>
+                <li>“Forget my passes” deletes them all.</li>
               </ul>
             </div>
           </article>
           <article className="su-card">
             <KeepVisual />
             <h3>Keep your world</h3>
-            <p className="su-one">Doors, drafts and people, kept updating.</p>
+            <p>Your doors, drafts and people are saved and keep updating as agents find more.</p>
           </article>
           <article className="su-card muted">
             <CalVisual />
             <h3>Connect your calendar <span className="su-soon">Coming soon</span></h3>
-            <p className="su-one">Who to meet at your next events.</p>
+            <p>Doors will read your upcoming events to suggest who to meet there.</p>
           </article>
         </div>
         <footer className="su-ft">

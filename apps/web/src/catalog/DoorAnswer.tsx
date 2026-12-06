@@ -127,9 +127,7 @@ export function DoorAnswer({ door, mode }: { door: DoorResponse; mode: 'in' | 'h
         ) : TIERS.map((t) =>
           shown[t.id].length ? (
             <div key={t.id} className={`tier t-${t.id}`}>
-              <div className="th" title={t.hint}><i />{t.label}<span className="th-n tnum">{rows[t.id].length}</span>
-                <span className="th-faces" aria-hidden>{rows[t.id].slice(0, 5).map((r) => { const p = g.people[r.personId] ?? r.person; return p ? <Avatar key={r.personId} name={p.name} photoUrl={p.photoUrl} size={18} /> : null; })}</span>
-              </div>
+              <div className="th"><i />{t.label}<small>{t.hint}</small></div>
               {shown[t.id].map((r) => row(t.id, r))}
               {rows[t.id].length > CAP[t.id] && <More n={Math.min(40, rows[t.id].length) - CAP[t.id]} open={more === t.id} onClick={() => setMore(more === t.id ? null : t.id)} />}
             </div>

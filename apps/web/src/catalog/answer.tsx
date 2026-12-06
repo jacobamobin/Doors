@@ -43,8 +43,6 @@ function tidy(blocks: Block[]): Block[] {
     const draft = blocks.find((b) => b.type === 'draft');
     blocks = blocks.filter((b) => b.type !== 'draft').map((b) => (b === intro && draft ? ({ ...b, draft } as Block) : b));
   }
-  // an intro card draws its own route: a separate path block to the same person says it twice
-  if (intro && intro.type === 'intro') blocks = blocks.filter((b) => !(b.type === 'path' && b.toId === intro.personId));
   const door = blocks.find((b) => b.type === 'door');
   if (!door || door.type !== 'door') return blocks;
   const inDoor = new Set([...door.door.known, ...door.door.oneHop, ...door.door.outside].map((r) => r.personId));
