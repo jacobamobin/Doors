@@ -53,6 +53,9 @@ type Stage = 'seq' | 'hold' | 'reveal';
 
 /** set by the sequence each frame: when its fully lit state began */
 let litSince: number | null = null;
+/** set by the sequence: the run had already ended when the sequence opened (its minimum is then shorter) */
+let runOver = false;
+const OVER_MIN_MS = 2500;
 
 const cover = (on: boolean) => { try { world()?.setCovered(on); } catch { /* the map may not be up */ } };
 
@@ -76,6 +79,7 @@ export function Launch() {
     if (p === 'candidates' && phase === 'building') {
       setT0(performance.now());
       litSince = null;
+      runOver = false;
       setStage('seq');
       setSeq('on');
       skipped.current = false;
@@ -109,10 +113,11 @@ export function Launch() {
       const n = performance.now();
       const el = n - t0;
       const s = useRooms.getState();
-      if (stage === 'seq' && el >= LAUNCH_MIN_MS && s.launchHold) s.holdReady(false);
+      const min = runOver ? OVER_MIN_MS : LAUNCH_MIN_MS;
+      if (stage === 'seq' && el >= min && s.launchHold) s.holdReady(false);
       // the fully lit state is read for LAUNCH_LIT_MS first (a late burst of pages pushes it back, up to the hand-over)
       const read = litSince != null && n - litSince >= LAUNCH_LIT_MS;
-      if (s.phase === 'ready' && (stage === 'hold' || skipped.current || (el >= LAUNCH_MIN_MS && (read || el >= LAUNCH_MAX_MS)))) { reveal(); return; }
+      if (s.phase === 'ready' && (stage === 'hold' || skipped.current || (el >= min && (read || runOver || el >= LAUNCH_MAX_MS)))) { reveal(); return; }
       // on a phone the sequence itself is the compact fleet view: it stays, with its progress line, until ready
       if (stage === 'seq' && el >= LAUNCH_MAX_MS && window.innerWidth > 700) {
         setStage('hold');
@@ -230,15 +235,26 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
   const now = performance.now();
   const el = now - t0;
   const all = useMemo(() => (swarm?.agents ?? []).filter((a) => a.url || a.title), [swarm?.agents]);
+  const run = swarm?.run;
+  // the run starts at the pick, so the sequence often opens well into it: then everything already in is shown
+  // at once (no climb), and a run that has already ended shows its finished totals and hands over sooner
+  const joined = useRef<'start' | 'mid' | 'over' | null>(null);
+  if (joined.current == null && swarm) {
+    const started = run?.startedAt ?? null;
+    const pickedAt = useRooms.getState().pickedAt;
+    joined.current = run?.active === false && started != null && !run?.planned ? 'over'
+      : (started != null && Date.now() - started > 4000) || (pickedAt != null && t0 - pickedAt > 4000) ? 'mid' : 'start';
+  }
+  const late = joined.current === 'mid' || joined.current === 'over';
+  runOver = joined.current === 'over';
   // the session's pages appear one by one across the minimum (recalled ones marked memory)
   const { at, litAt } = paced(t0, all.map((a) => a.id), now, STREAM_MS);
-  const shown = still ? all : all.filter((a) => (at.get(a.id) ?? Infinity) <= now);
-  const lit = still || now >= litAt;
+  const shown = still || late ? all : all.filter((a) => (at.get(a.id) ?? Infinity) <= now);
+  const lit = still || late || now >= litAt;
   if (lit && litSince == null) litSince = now;
   if (!lit) litSince = null;
   const p = lit ? 1 : Math.min(1, el / STREAM_MS);
   const ease = 1 - Math.pow(1 - p, 2);
-  const run = swarm?.run;
   const width = run?.width || fleet?.width || null;
   const t = swarm?.totals;
   const pages = all.filter((a) => a.status === 'done' || a.status === 'cached').length;
@@ -312,10 +328,11 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
   const you = picked?.photoUrl ?? (graph ? graph.people[graph.meId]?.photoUrl ?? null : null);
   const memN = nodes.filter((n) => n.state === 'mem').length;
 
-  const heading = live > 0 ? <>Dispatching <span className="tnum">{width != null ? Math.max(width, live) : live}</span> agents</>
+  const heading = runOver ? <><span className="tnum">{run?.peak ?? (lanes.length || run?.maxWidth || total)}</span> agents read <span className="tnum">{pages}</span> {pages === 1 ? 'page' : 'pages'}</>
+    : live > 0 ? <>Dispatching <span className="tnum">{width != null ? Math.max(width, live) : live}</span> agents</>
     : width != null ? <>Dispatching <span className="tnum">{width}</span> agents</>
     : run?.maxWidth != null ? <>Starting up to <span className="tnum">{run.maxWidth}</span> agents</>
-    : recalled > 0 ? <>Recalling <span className="tnum">{recalled}</span> {recalled === 1 ? 'page' : 'pages'} from memory</>
+    : stored > 0 ? <>Recalling <span className="tnum">{stored}</span> {stored === 1 ? 'page' : 'pages'} from memory</>
     : 'Starting your agents';
 
   return (
@@ -328,7 +345,7 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
         <div className="ln-head">
           <span className="ln-kicker"><span className="sw-pdot live" />{where ? `Live on ${where}` : 'Live'}{fleet?.mock && <span className="flt-mock">mock data</span>}</span>
           <h1>{heading}</h1>
-          <p>Reading the public web for {first}{recalled > 0 ? `, with ${plural(recalled, 'page')} already in memory` : ''}.</p>
+          <p>{runOver ? 'Read' : 'Reading'} the public web for {first}{stored > 0 ? `, with ${plural(stored, 'page')} already in memory` : ''}.</p>
           {el >= LAUNCH_MAX_MS && <p className="ln-hold">Your doors open as soon as the first results are in.</p>}
         </div>
         <ProfileRow rows={swarm?.agents ?? []} />
@@ -338,7 +355,7 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
             <AgentCloud nodes={nodes} you={you} youName={name} slots={opened} className="ln-cloud" label={`${live} agents working, ${memN} pages recalled from memory`} />
             <div className="ln-legend">
               {live > 0 && <span><i className="k-live" /><b className="tnum">{live}</b> working now</span>}
-              {memN > 0 && <span><i className="k-mem" /><b className="tnum">{recalled}</b> recalled from memory</span>}
+              {memN > 0 && <span><i className="k-mem" /><b className="tnum">{stored}</b> recalled from memory</span>}
               {free > 0 && <span><i className="k-open" /><b className="tnum">{free}</b> slots ready</span>}
             </div>
             {faces.length > 0 && <div className="ln-faces" aria-label="People found">{faces.map((q, i) => <FoundFace key={q.id} name={q.name} url={q.photoUrl!} i={i} />)}{withPhotos.length > faces.length && <span className="tnum">+{withPhotos.length - faces.length}</span>}</div>}
