@@ -360,7 +360,10 @@ function useLiveRun(active: boolean, sessionId: string | null): Live | null {
           const a = changes[0], b = changes[changes.length - 1];
           const tps = changes.length >= 2 && b.tok > a.tok && b.at - a.at > 500 ? ((b.tok - a.tok) * 1000) / (b.at - a.at) : null;
           const running = run?.active !== false;
-          if (!stop) setLive({ width: running ? num(run?.width) : null, inUse: running ? num(run?.slotsInUse) : null, tokens: tok, tps: running ? tps : null });
+          // the same agent count as the launch screen: the run's own size (all its lanes start; each waits its turn for a model call)
+          const size = Math.max(num(run?.maxWidth) ?? 0, num(run?.width) ?? 0) || null;
+          const busy = num(run?.slotsInUse) ?? num(run?.inUse);
+          if (!stop) setLive({ width: running ? size : null, inUse: running && busy != null ? (size != null ? Math.min(busy, size) : busy) : null, tokens: tok, tps: running ? tps : null });
         }
       } catch { /* the slide shows only what it read */ }
       if (!stop) timer = setTimeout(read, 1500);
