@@ -99,3 +99,20 @@ test('fleet: core stream lines are a fallback', () => {
   assert.equal(f.agents[6].verified, 1);
   assert.equal(f.agents[6].cur!.steps[1].url, 'https://x.com/bo');
 });
+
+test("fleet: core's agent events with their fields in data (phase, ok, fromSlot, finding)", () => {
+  const evs = [
+    { seq: 1, at: at(0), agent: 'agent_profile', status: 'running', message: 'Lane 2: search_web Ada', url: null, data: { phase: 'start', callId: 'c1', slot: 2, role: 'profile', tool: 'search_web', query: 'Ada' } },
+    { seq: 2, at: at(1), agent: 'agent_profile', status: 'running', message: 'Lane 2: search_web Ada', url: null, data: { phase: 'end', callId: 'c1', slot: 2, tool: 'search_web', ms: 700, ok: true, tokens: { in: 90, out: 10 } } },
+    { seq: 3, at: at(2), agent: 'agent_profile', status: 'running', message: 'Lane 2: save_finding', url: null, data: { phase: 'end', callId: 'c2', slot: 2, tool: 'save_finding', ok: true, finding: { claim: 'Ada judged X', quote: 'Judges: Ada', source: 'https://x.dev', verified: true, newPerson: false } } },
+    { seq: 4, at: at(3), agent: 'agent_ties', status: 'running', message: 'Lane 9: fetch_page', url: null, data: { phase: 'start', callId: 'c3', slot: 9, tool: 'fetch_page', url: 'https://x.dev', fromSlot: 2 } },
+  ];
+  const f = fleetFromEvents(evs)!;
+  assert.ok(f);
+  const two = f.agents.find((a) => a.slot === 2)!;
+  assert.equal(two.verified, 1);
+  assert.equal(two.last?.finding?.quote, 'Judges: Ada');
+  assert.equal(f.agents.find((a) => a.slot === 9)!.state, 'fetch');
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.handoffs[0].from, 2);
+});

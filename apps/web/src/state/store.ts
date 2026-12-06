@@ -54,6 +54,10 @@ export interface RoomsState {
   /** clock time the build started and the time phase became ready */
   builtAt: number | null;
   readyAt: number | null;
+  /** a session from the URL is being reopened (the landing page waits instead of flashing) */
+  resuming: boolean;
+  /** the launch sequence is on screen: the build may not go ready before its minimum duration */
+  launchHold: boolean;
 
   start(name: string, loc: { lat: number; lng: number }, located?: boolean): Promise<void>;
   /** turn location sharing on or off for the running session */
@@ -62,6 +66,8 @@ export interface RoomsState {
   /** Reopen a session from the URL (?s=<id>) after a reload or Back. */
   resume(id: string): Promise<void>;
   skip(): void;
+  /** Hold or release the move to ready (the launch sequence's minimum duration). Releasing goes ready if the build already settled. */
+  holdReady(on: boolean): void;
   select(n: NodeRef | null): void;
   hover(n: NodeRef | null): void;
   setHighlight(h: RoomsState['highlight']): void;
@@ -92,6 +98,8 @@ let readySyncing = false;
  * after a pick (before the build's jobs are queued) must not end the build */
 let readySince: number | null = null;
 let answerId = 1;
+/** the build settled while the launch sequence held it */
+let readyWanted = false;
 
 export const useRooms = create<RoomsState>((set, get) => {
   const refetch = async () => {
@@ -199,10 +207,34 @@ export const useRooms = create<RoomsState>((set, get) => {
 
   const goReady = () => {
     if (get().phase !== 'building') return;
+    if (get().launchHold) { readyWanted = true; return; }
     set({ phase: 'ready', readyAt: clock.now });
   };
 
 
+
+  const doResume = async (id: string) => {
+      const a = await api();
+      let loc: { lat: number; lng: number; located?: boolean } | null = null;
+      try { loc = JSON.parse(sessionStorage.getItem('rooms:loc:' + id) ?? 'null'); } catch { /* none */ }
+      try {
+        const raw = await a.graph(id);
+        if (!raw?.meId || !raw.people[raw.meId]) throw new Error('no world yet');
+        set({ sessionId: id, name: raw.people[raw.meId].name, origin: loc ? { lat: loc.lat, lng: loc.lng } : { lat: 43.6453, lng: -79.3806 }, located: loc?.located ?? true, phase: 'building', builtAt: clock.now, pickedEmpty: false });
+        lastAgentAt = clock.now;
+        buildDone = null; firmReady = false; hasReady = false; readySince = null;
+        openStream(a, id);
+        await refetch();
+        // a world you have already watched build comes back whole
+        const { revealed } = get();
+        for (const k of queue.splice(0)) revealed.set(k, clock.now);
+        set({ revealVersion: get().revealVersion + 1 });
+        watchBuild(true);
+      } catch {
+        // gone or never built: start fresh
+        forget();
+      }
+    };
 
   return {
     phase: 'enter',
@@ -231,6 +263,8 @@ export const useRooms = create<RoomsState>((set, get) => {
     error: null,
     builtAt: null,
     readyAt: null,
+    resuming: false,
+    launchHold: false,
 
     async start(name, loc, located = true) {
       set({ name: name.trim(), origin: loc, located, phase: 'candidates', candidates: null, error: null });
@@ -262,6 +296,7 @@ export const useRooms = create<RoomsState>((set, get) => {
       const id = get().sessionId;
       if (!id) return;
       const empty = !!get().candidates?.find((c) => c.id === candidateId)?.empty;
+      readyWanted = false;
       set({ phase: 'building', builtAt: clock.now, pickedEmpty: empty });
       lastAgentAt = clock.now;
       buildDone = null;
@@ -293,29 +328,16 @@ export const useRooms = create<RoomsState>((set, get) => {
     },
 
     async resume(id) {
-      const a = await api();
-      let loc: { lat: number; lng: number; located?: boolean } | null = null;
-      try { loc = JSON.parse(sessionStorage.getItem('rooms:loc:' + id) ?? 'null'); } catch { /* none */ }
-      try {
-        const raw = await a.graph(id);
-        if (!raw?.meId || !raw.people[raw.meId]) throw new Error('no world yet');
-        set({ sessionId: id, name: raw.people[raw.meId].name, origin: loc ? { lat: loc.lat, lng: loc.lng } : { lat: 43.6453, lng: -79.3806 }, located: loc?.located ?? true, phase: 'building', builtAt: clock.now, pickedEmpty: false });
-        lastAgentAt = clock.now;
-        buildDone = null; firmReady = false; hasReady = false; readySince = null;
-        openStream(a, id);
-        await refetch();
-        // a world you have already watched build comes back whole
-        const { revealed } = get();
-        for (const k of queue.splice(0)) revealed.set(k, clock.now);
-        set({ revealVersion: get().revealVersion + 1 });
-        watchBuild(true);
-      } catch {
-        // gone or never built: start fresh
-        forget();
-      }
+      set({ resuming: true });
+      try { await doResume(id); } finally { set({ resuming: false }); }
+    },
+    holdReady(on) {
+      set({ launchHold: on });
+      if (!on && readyWanted) { readyWanted = false; goReady(); }
     },
 
     skip() {
+      if (get().launchHold) set({ launchHold: false });
       const { revealed } = get();
       for (const k of queue.splice(0)) revealed.set(k, clock.now);
       set({ revealVersion: get().revealVersion + 1 });

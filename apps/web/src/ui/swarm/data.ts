@@ -53,7 +53,11 @@ export interface Swarm {
   /** bumps when verified ties change what the briefing can say */
   revision?: number | null;
   /** the live run: how many lanes it has now, tokens spent, when it ends */
-  run?: { width: number | null; tokens: number | null; endsAt: number | null; startedAt: number | null } | null;
+  run?: {
+    width: number | null; tokens: number | null; endsAt: number | null; startedAt: number | null;
+    /** core's run fields: the most lanes it may grow to, lanes busy now, the model id as the endpoint reports it, where it runs */
+    maxWidth?: number | null; inUse?: number | null; model?: string | null; gpuLabel?: string | null; active?: boolean | null;
+  } | null;
 }
 
 /** the queue's own words for a result it already had */
@@ -118,10 +122,12 @@ function runOf(r: Record<string, unknown>, t: Record<string, unknown>, agents: S
   const o = (r.run && typeof r.run === 'object' ? r.run : {}) as Record<string, unknown>;
   const slots = agents.map((a) => a.slot).filter((x): x is number => x != null);
   const width = num(o.width) ?? num(o.slots) ?? num(r.width) ?? num(t.width) ?? num(t.slots) ?? (slots.length ? Math.max(...slots) + (slots.includes(0) ? 1 : 0) : null);
-  const tok = num(o.tokens) ?? num(t.tokens) ?? (agents.some((a) => a.tokens != null) ? agents.reduce((s, a) => s + (a.tokens ?? 0), 0) : null);
+  const tok = num(o.tokensThisRun) ?? num(o.tokens) ?? num(t.tokens) ?? (agents.some((a) => a.tokens != null) ? agents.reduce((s, a) => s + (a.tokens ?? 0), 0) : null);
   const endsAt = tms(o.endsAt) ?? tms(r.endsAt) ?? tms(o.deadline);
   const startedAt = tms(o.startedAt) ?? tms(r.startedAt);
-  return width == null && tok == null && endsAt == null ? null : { width, tokens: tok, endsAt, startedAt };
+  const maxWidth = num(o.maxWidth), inUse = num(o.slotsInUse) ?? num(o.inUse);
+  const model = sstr(o.model), gpuLabel = sstr(o.gpuLabel), active = typeof o.active === 'boolean' ? o.active : null;
+  return width == null && tok == null && endsAt == null && maxWidth == null ? null : { width, tokens: tok, endsAt, startedAt, maxWidth, inUse, model, gpuLabel, active };
 }
 
 function normalize(raw: unknown): Swarm | null {
