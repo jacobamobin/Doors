@@ -6,6 +6,8 @@ import { clock } from '@/state/clock';
 import { isDemo } from '@/state/api';
 import { hostOf } from './Avatar';
 import { parseUrl } from './url';
+import { LogoTile, Faces, TileRow } from './ring';
+import { sourceOf } from './swarm/data';
 import { loadImage } from './images';
 import { cleanMsg, plural } from './format';
 import { laneLine } from './profiles';
@@ -201,6 +203,13 @@ function Favicon({ url }: { url: string }) {
   );
 }
 
+/** the people a page named, as their faces (events as a count beside them) */
+function SourceFaces({ ids, events }: { ids: string[]; events: number }) {
+  const g = useRooms((s) => s.graph);
+  const people = g ? ids.map((id) => g.people[id]).filter((p): p is NonNullable<typeof p> => !!p && p.id !== g.meId).map((p) => ({ id: p.id, name: p.name, photoUrl: p.photoUrl ?? null })) : [];
+  return <span className="sc-found">{people.length > 0 && <Faces people={people} size={20} max={5} />}{events > 0 && <span className="sc-ev tnum">{plural(events, 'event')}</span>}</span>;
+}
+
 export function SourcesPanel() {
   const phase = useRooms((s) => s.phase);
   const evs = useRooms((s) => s.agentEvents);
@@ -246,12 +255,24 @@ export function SourcesPanel() {
     }
     return out;
   }, [evs, graph]);
+  // the sites those pages are on, as the ring's logo tiles with their page counts
+  const sites = useMemo(() => {
+    const m = new Map<string, { site: string; host: string | null; n: number; live: boolean }>();
+    for (const s of sources) {
+      const site = sourceOf(s.url);
+      const x = m.get(site) ?? { site, host: hostOf(s.url), n: 0, live: false };
+      x.n += s.count; if (s.status === 'running') x.live = true;
+      m.set(site, x);
+    }
+    return [...m.values()].sort((a, b) => b.n - a.n).slice(0, 8);
+  }, [sources]);
   // once ready it is a pill above the answer column, so an answer never has to hide it
   const show = (phase === 'building' || phase === 'ready') && sources.length > 0 && (phase === 'ready' || answers === 0);
   return (
     <div className={`side right glass reveal ${show ? '' : 'off'} ${phase === 'ready' ? 'ticker' : ''}`}>
       <div className="side-hd"><b>Sources</b><span className="sp" /><span className="tnum"><Counter value={sources.reduce((n, s) => n + s.count, 0)} /> pages</span></div>
       <div className="side-body">
+        {sites.length > 1 && <TileRow label="Pages by site">{sites.map((x, k) => <LogoTile key={x.site} site={x.site} host={x.host} n={x.n} live={x.live} i={k} />)}</TileRow>}
         {sources.slice(0, 40).map((s) => (
           <a key={s.url} className="scard" href={s.url} target="_blank" rel="noreferrer">
             <span className="host"><Favicon url={s.url} />{hostOf(s.url)}{s.count > 1 && <em className="cnt">{plural(s.count, 'page')}</em>}</span>
@@ -262,7 +283,7 @@ export function SourcesPanel() {
                 : s.result && s.result !== s.title && !/^Reading/.test(s.result)
                   ? s.result.replace(/^[^:]{0,80}:\s*/, '')
                   : s.people.size || s.events.size
-                    ? `Found ${[s.people.size ? plural(s.people.size, 'person', 'people') : '', s.events.size ? plural(s.events.size, 'event') : ''].filter(Boolean).join(', ')}`
+                    ? <SourceFaces ids={[...s.people]} events={s.events.size} />
                     : 'Read'}
             </div>
           </a>

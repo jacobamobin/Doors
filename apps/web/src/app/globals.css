@@ -2630,3 +2630,57 @@ html.presenter-hold .pr-hint.held i { animation-play-state: running !important; 
 .pv-ic { background: none; width: auto; height: auto; }
 .pv-ic svg, .pv-ic img { display: block; border-radius: 4px; }
 .pv-ic i { font-style: normal; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 4px; background: var(--ink); color: #fff; font-size: 10px; font-weight: 700; }
+
+/* ── ring language (ui/ring.tsx): sites as square logo tiles with a number, people as faces in rings ── */
+.rt-row { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap: 12px 6px; }
+.rt { display: flex; flex-direction: column; align-items: center; gap: 5px; min-width: 0; animation: rtin 0.26s var(--ease-out) both; animation-delay: calc(var(--i, 0) * 30ms); }
+.rt-a { display: contents; color: inherit; text-decoration: none; }
+.rt-box { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; width: 54px; height: 54px; border-radius: 14px; background: #fff; box-shadow: inset 0 0 0 1px rgba(20,20,30,0.1); }
+.rt-ic { display: grid; place-items: center; width: 20px; height: 20px; }
+.rt-ic svg, .rt-ic img { display: block; width: 20px; height: 20px; border-radius: 4px; object-fit: contain; }
+.rt-ic i { font-style: normal; font-size: 15px; font-weight: 650; color: var(--muted); }
+.rt-n { font-size: 13px; font-weight: 700; line-height: 1; color: var(--ink); }
+.rt-w { max-width: 100%; margin-top: -3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; line-height: 1.1; color: var(--faint); }
+.rt-nm { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; font-weight: 550; color: var(--ink); }
+.rt.live .rt-box { box-shadow: inset 0 0 0 1.5px rgba(var(--acc), 0.7); }
+.rt.live .rt-n { color: var(--accent-ink); }
+.rt.dim { opacity: 0.5; }
+.rt-a:hover .rt-box, a.rt-a:focus-visible .rt-box { box-shadow: inset 0 0 0 1px rgba(20,20,30,0.3); }
+@keyframes rtin { from { opacity: 0; transform: scale(0.94); } }
+.rt-faces { display: inline-flex; align-items: center; }
+.rt-face { display: inline-flex; border-radius: 50%; box-shadow: 0 0 0 2px #fff; }
+.rt-face + .rt-face { margin-left: calc(var(--fs, 26px) * -0.28); }
+.rt-more { margin-left: 8px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.bp-found { display: flex; }
+@media (prefers-reduced-motion: reduce) { .rt { animation: none; } }
+.side-body > .rt-row { margin: 2px 0 12px; grid-template-columns: repeat(auto-fill, minmax(56px, 1fr)); }
+.side-body > .rt-row .rt-box { width: 46px; height: 46px; border-radius: 12px; }
+.sc-found { display: inline-flex; align-items: center; gap: 8px; }
+.sc-ev { font-size: 12px; color: var(--muted); }
+/* person page header: photo in a ring of their profiles and the people they work with */
+.pv-hd.ring { flex-direction: column; gap: 6px; text-align: center; }
+.pv-hd.ring .pv-id h2 { justify-content: center; }
+.pr { display: block; max-width: 100%; height: auto; overflow: visible; }
+.pr-guide { fill: none; stroke: rgba(20,20,30,0.07); stroke-width: 1; }
+.pr-tile { cursor: pointer; }
+.pr-tile-bg { fill: #fff; stroke: rgba(20,20,30,0.12); stroke-width: 1; }
+.pr-tile:hover .pr-tile-bg, .pr-tile:focus-visible .pr-tile-bg { stroke: rgba(20,20,30,0.4); }
+.pr-tile-l { font-size: 13px; font-weight: 650; fill: var(--muted); }
+.pr-face { cursor: pointer; outline: none; }
+.pr-face-ring { fill: #f3f1ee; stroke: rgba(20,20,30,0.14); stroke-width: 1; }
+.pr-face:hover .pr-face-ring, .pr-face:focus-visible .pr-face-ring { stroke: var(--ink); stroke-width: 1.5; }
+.pr-face-t { font-size: 10px; font-weight: 600; fill: var(--muted); }
+.pr-me-rim { fill: #fff; stroke: rgba(20,20,30,0.14); stroke-width: 1; }
+.pr.t-known .pr-me-rim { stroke: var(--accent); stroke-width: 2; }
+.pr-me-bg { fill: #ece9e4; }
+.pr-me-t { font-size: 22px; font-weight: 650; fill: var(--muted); }
+/* door and answer cards: the lead as a face or a logo tile; source links carry the site's logo */
+.dt-lead { flex: none; display: grid; place-items: center; margin-top: 2px; }
+.dt-lead.face { width: 34px; height: 34px; }
+.dt-lead.tile { width: 34px; height: 34px; border-radius: 10px; background: #fff; box-shadow: inset 0 0 0 1px rgba(20,20,30,0.1); }
+.door-tile { grid-template-columns: 34px 1fr auto; }
+.src-ic, .srci-ic { display: inline-grid; place-items: center; width: 12px; height: 12px; flex: none; }
+.src-ic svg, .src-ic img, .srci-ic svg, .srci-ic img { display: block; width: 12px; height: 12px; border-radius: 2px; }
+.src-ic i, .srci-ic i { font-style: normal; font-size: 9px; font-weight: 700; color: var(--muted); }
+.crow .src svg, .crow .src img { width: 12px; height: 12px; }
+.srci { background: #fff; box-shadow: inset 0 0 0 1px rgba(20,20,30,0.1); }
