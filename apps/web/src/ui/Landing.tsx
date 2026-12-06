@@ -294,8 +294,8 @@ export function Landing() {
         <HeroField />
         <div className="ld-wash" aria-hidden />
         <form className="ld-form" onSubmit={(e) => { e.preventDefault(); void go(); }}>
-          <h1>Reach anyone through people you <em>already know.</em></h1>
-          <p className="ld-promise">Doors finds who you know, who they know, and writes the intro.</p>
+          <h1>The internet knows more about you than you do. <em>Use it.</em></h1>
+          <p className="ld-promise">Reach people through those you already know.</p>
           <div className="ld-box">
             <input ref={input} className="ld-input" placeholder={ph} value={name} onChange={(e) => { setName(e.target.value); setHint(false); }}
               onFocus={() => document.documentElement.classList.add('ld-focus')} onBlur={() => document.documentElement.classList.remove('ld-focus')}
