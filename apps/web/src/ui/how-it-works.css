@@ -37,12 +37,14 @@
 
 /* shared graphic bits */
 .hw-cap { font-size: 13px; font-weight: 600; fill: var(--ink); letter-spacing: -0.01em; }
-.hw-cap.lt { fill: var(--faint); font-weight: 500; }
+.hw-cap-lt { fill: var(--faint); font-weight: 500; }
 .hw-cap.sm { font-size: 12px; fill: var(--muted); font-weight: 500; }
 .hw-lbl { font-size: 13px; font-weight: 600; fill: var(--muted); }
 
 /* 1. private by design */
-.hw-ca { fill: rgba(var(--acc), 0.08); stroke: rgba(var(--acc), 0.4); stroke-width: 1; stroke-linejoin: round; }
+.hw-ca { fill: rgba(var(--acc), 0.06); stroke: rgba(var(--acc), 0.55); stroke-width: 1.1px; vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
+.hw-priv { max-width: 780px; margin: 0 auto; }
+.hw-pill rect { fill: #fff; stroke: rgba(20, 20, 30, 0.08); filter: drop-shadow(0 4px 10px rgba(20, 20, 30, 0.08)); }
 .hw-node { fill: var(--accent); }
 .hw-lock { fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; }
 .hw-lock rect { fill: #fff; stroke: none; }
@@ -65,7 +67,7 @@
 .hw-card { fill: #fff; stroke: rgba(20, 20, 30, 0.08); filter: drop-shadow(0 14px 30px rgba(20, 20, 30, 0.1)); }
 .hw-av { fill: rgba(var(--acc), 0.18); }
 .hw-sk { fill: rgba(20, 20, 30, 0.16); }
-.hw-sk.lt { fill: rgba(20, 20, 30, 0.08); }
+.hw-sk-lt { fill: rgba(20, 20, 30, 0.08); }
 .hw-chip { fill: var(--accent); }
 .hw-chip.ghost { fill: #fff; stroke: rgba(20, 20, 30, 0.14); }
 .hw-chip-ic { fill: none; stroke: #fff; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
@@ -158,8 +160,9 @@
 @keyframes hw-rise { from { opacity: 0; translate: 0 12px; } }
 @keyframes hw-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
 /* 1 */
-.hw-slide.on .hw-ca { animation: hw-fade 1s var(--ease-out) 0.1s both; }
-.hw-slide.on .hw-node, .hw-slide.on .hw-lock, .hw-slide.on .hw-cap:not(.sm) { animation: hw-rise 0.6s var(--spring-pop) 0.8s both; }
+.hw-slide.on .hw-ca { stroke-dasharray: 1 0; animation: hw-ca-in 1.8s var(--ease-out) 0.1s both; }
+@keyframes hw-ca-in { 0% { stroke-dasharray: 0 1; fill-opacity: 0; } 55% { fill-opacity: 0; } 100% { stroke-dasharray: 1 0; fill-opacity: 1; } }
+.hw-slide.on .hw-node, .hw-slide.on .hw-lock, .hw-slide.on .hw-pill { animation: hw-rise 0.6s var(--spring-pop) 0.8s both; }
 .hw-slide.on .hw-glow { animation: hw-fade 0.6s var(--ease-out) 0.9s both, hw-breathe 2.6s ease-in-out 1.5s infinite; }
 .hw-slide.on .hw-page { animation: hw-flow 3.1s var(--ease-io) calc(var(--d) + 1.3s) infinite; }
 .hw-slide.on .hw-link { animation: hw-fade 0.5s var(--ease-out) 2.3s both, hw-dash 1.2s linear 2.3s infinite; }
