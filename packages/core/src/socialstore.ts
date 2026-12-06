@@ -3,9 +3,11 @@
 // Identity rule: only URLs already in person_links are read, and the result is attached only to the people whose person_links hold it.
 // Never by name or photo. A private or blocked profile stores nothing but its status.
 import { sql } from './sql';
-import { brightPlatformOf, brightPosts, brightProfile, brightSummary, BrightBudget, brightStats, type BrightResult } from './brightdata';
+import { brightPlatformOf, brightPosts, brightProfile, brightRecentPosts, brightSummary, BrightBudget, brightStats, type BrightResult } from './brightdata';
 import { classifyLink } from './profiles';
 import { storeProfilePage } from './profilestore';
+
+const summaryPosts = (r: Record<string, unknown>) => r.posts_count ?? r.post_count ?? 0;
 
 export type SocialOutcome = { status: 'ok'; posts: number; people: number; result: BrightResult } | { status: 'blocked' | 'not tied' | 'no budget'; reason: string; result?: BrightResult };
 
@@ -39,7 +41,13 @@ export async function readSocialProfile(rawUrl: string, o: { budget?: BrightBudg
   }
   await storeProfilePage(r.page, r.page.title);
   const summary: Record<string, unknown> = { status: 'ok', url, ...brightSummary(platform, r.row), fetchedAt: at };
-  const posts = brightPosts(platform, r.row);
+  let posts = brightPosts(platform, r.row);
+  // No posts on the profile record (X often, Instagram sometimes): one posts request for the latest few, within the same budget.
+  if (!posts.length && (platform === 'x' || platform === 'instagram') && b.can() && (Number(summaryPosts(r.row)) > 0)) { b.take();
+    const got = await brightRecentPosts(url);
+    posts = got ?? [];
+    await db`insert into brightdata_ledger (platform, url, status, person_id, process) values (${platform + '_posts'}, ${url}, ${got ? 'ok' : 'failed'}, ${people[0].person_id}, ${o.process ?? null})`.catch(() => null);
+  }
   for (const p of people) {
     await db`update people set social = coalesce(social, '{}'::jsonb) || jsonb_build_object(${platform}::text, ${db.json({ ...summary, handle: p.handle } as never)}::jsonb),
       profiles_read = coalesce(profiles_read, '{}'::jsonb) || jsonb_build_object(${platform}::text, ${at}::text) where id = ${p.person_id}`.catch(() => null);

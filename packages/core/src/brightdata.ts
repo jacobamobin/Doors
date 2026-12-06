@@ -1,7 +1,8 @@
 // Public profiles (and the recent posts each profile record carries) on LinkedIn, Instagram, X and TikTok through Bright Data's per-site scrapers (Web Scraper API, datasets v3).
 // Docs: https://docs.brightdata.com/products/scrapers/linkedin/send-first-request, .../instagram/send-first-request,
 // https://docs.brightdata.com/api-reference/scrapers/social-media-apis/tiktok-profiles-collect-by-url,
-// https://docs.brightdata.com/api-reference/scrapers/social-media-apis/twitter-profiles-collect-by-url (X profile + posts array),
+// https://docs.brightdata.com/api-reference/scrapers/social-media-apis/twitter-profiles-collect-by-url (X profile + posts array: only with
+// the max_number_of_posts input, docs.brightdata.com/scrapers/x.com.json),
 // Price (brightdata.com/pricing/web-scraper): $1.50 per 1,000 records pay as you go; one profile (with its posts) is one record.
 // https://docs.brightdata.com/products/scrapers/scrapers-library/async-requests.
 // POST /datasets/v3/scrape?dataset_id=...&format=json answers within a minute (200 + rows), or 202 + snapshot_id: then
@@ -54,28 +55,25 @@ export type BrightResult = { status: 'ok'; row: Record<string, unknown>; page: P
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** One profile through Bright Data, within `timeoutMs` (default 75 s). Never throws: a failure is { status: 'blocked', reason }. */
-export async function brightProfile(url: string, o: { timeoutMs?: number; fetchImpl?: typeof fetch } = {}): Promise<BrightResult> {
-  const platform = brightPlatformOf(url);
-  if (!platform) return { status: 'blocked', reason: 'not a profile url Bright Data serves' };
+/** One dataset request (`query` after dataset_id), with the scrape-or-snapshot dance. Rows, or a blocked reason. Counts and paces it. */
+async function brightRows(query: string, input: Record<string, unknown>[], o: { timeoutMs?: number; fetchImpl?: typeof fetch }): Promise<{ rows: Record<string, unknown>[] } | { reason: string }> {
   const key = process.env.BRIGHTDATA_API_KEY;
-  if (!key) return { status: 'blocked', reason: 'Bright Data not configured' };
-  if (brightCapReached()) return { status: 'blocked', reason: `Bright Data request cap (${BRIGHT_MAX}) reached` };
+  if (!key) return { reason: 'Bright Data not configured' };
+  if (brightCapReached()) return { reason: `Bright Data request cap (${BRIGHT_MAX}) reached` };
   const f = o.fetchImpl ?? fetch;
-  const deadline = Date.now() + (o.timeoutMs ?? 75_000);
   const headers = { authorization: `Bearer ${key}`, 'content-type': 'application/json' };
-  const left = () => Math.max(1000, deadline - Date.now());
   brightStats.requests++;
   await paced();
+  const deadline = Date.now() + (o.timeoutMs ?? 75_000);
+  const left = () => Math.max(1000, deadline - Date.now());
   try {
-    const res = await f(`${BASE}/scrape?dataset_id=${DATASET[platform]}&format=json&include_errors=true`, {
-      method: 'POST', headers, body: JSON.stringify([{ url }]), signal: AbortSignal.timeout(left()) });
+    const res = await f(`${BASE}/scrape?dataset_id=${query}&format=json&include_errors=true`, { method: 'POST', headers, body: JSON.stringify(input), signal: AbortSignal.timeout(left()) });
     let rows: unknown;
     if (res.status === 202) {
       const { snapshot_id: id } = (await res.json()) as { snapshot_id?: string };
       if (!id) throw new Error('202 without snapshot_id');
       for (;;) {
-        if (Date.now() > deadline) { brightStats.timeouts++; return { status: 'blocked', reason: 'Bright Data timed out' }; }
+        if (Date.now() > deadline) { brightStats.timeouts++; return { reason: 'Bright Data timed out' }; }
         await sleep(3000);
         const p = await f(`${BASE}/progress/${id}`, { headers, signal: AbortSignal.timeout(left()) });
         const st = ((await p.json().catch(() => ({}))) as { status?: string }).status;
@@ -89,17 +87,44 @@ export async function brightProfile(url: string, o: { timeoutMs?: number; fetchI
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       rows = await res.json();
     }
-    const row = (Array.isArray(rows) ? rows[0] : rows) as Record<string, unknown> | undefined;
-    const why = !row ? 'no data returned' : row.error || row.error_code ? String(row.error ?? row.error_code).slice(0, 120) : row.is_private === true || row.private_account === true ? 'private account' : null;
-    if (why) { brightStats.blocked++; return { status: 'blocked', reason: why }; }
-    brightStats.ok++;
-    return { status: 'ok', row: row!, page: { url, html: '', markdown: brightMarkdown(platform, row!), title: brightTitle(platform, row!) } };
+    return { rows: arr(Array.isArray(rows) ? rows : [rows]) };
   } catch (e) {
     const n = (e as Error)?.name;
-    if (n === 'TimeoutError' || n === 'AbortError') { brightStats.timeouts++; return { status: 'blocked', reason: 'Bright Data timed out' }; }
+    if (n === 'TimeoutError' || n === 'AbortError') { brightStats.timeouts++; return { reason: 'Bright Data timed out' }; }
     brightStats.failed++;
-    return { status: 'blocked', reason: String((e as Error)?.message ?? e).slice(0, 120) };
+    return { reason: String((e as Error)?.message ?? e).slice(0, 120) };
   }
+}
+
+/** One profile through Bright Data, within `timeoutMs` (default 75 s). Never throws: a failure is { status: 'blocked', reason }. */
+export async function brightProfile(url: string, o: { timeoutMs?: number; fetchImpl?: typeof fetch } = {}): Promise<BrightResult> {
+  const platform = brightPlatformOf(url);
+  if (!platform) return { status: 'blocked', reason: 'not a profile url Bright Data serves' };
+  const r = await brightRows(DATASET[platform], [{ url, ...(platform === 'x' ? { max_number_of_posts: 10 } : {}) }], o);
+  if ('reason' in r) return { status: 'blocked', reason: r.reason };
+  const row = r.rows[0];
+  const why = !row ? 'no data returned' : row.error || row.error_code ? String(row.error ?? row.error_code).slice(0, 120) : row.is_private === true || row.private_account === true ? 'private account' : null;
+  if (why) { brightStats.blocked++; return { status: 'blocked', reason: why }; }
+  brightStats.ok++;
+  return { status: 'ok', row: row!, page: { url, html: '', markdown: brightMarkdown(platform, row!), title: brightTitle(platform, row!) } };
+}
+
+/** Posts scrapers, discover by profile: X and Instagram only (a fixed small count; billed per post record). */
+const POSTS: Partial<Record<BrightPlatform, { query: string; input: Record<string, unknown> }>> = {
+  x: { query: 'gd_lwxkxvnf1cynvib9co&type=discover_new&discover_by=profile_url', input: { num_of_posts: 5 } },
+  instagram: { query: 'gd_lk5ns7kz21pck8jpis&type=discover_new&discover_by=url', input: { num_of_posts: 6 } },
+};
+/** Recent posts from a profile when its profile record carried none (one more request; at most 5-6 post records). Pure mapping via brightPosts. */
+export async function brightRecentPosts(url: string, o: { timeoutMs?: number; fetchImpl?: typeof fetch } = {}): Promise<BrightPost[] | null> {
+  const platform = brightPlatformOf(url);
+  const spec = platform ? POSTS[platform] : undefined;
+  if (!platform || !spec) return null;
+  const r = await brightRows(spec.query, [{ url, ...spec.input }], o);
+  if ('reason' in r) return null;
+  const rows = r.rows.filter((x) => !x.error && !x.error_code);
+  // The posts scrapers return one row per post, shaped like a profile record's post items (url / description / date_posted / photos).
+  return brightPosts(platform, { posts: rows.map((x) => ({ ...x, post_url: x.url, image: Array.isArray(x.photos) ? x.photos[0] : undefined,
+    caption: x.description ?? x.caption, image_url: x.thumbnail ?? x.display_url ?? (Array.isArray(x.photos) ? x.photos[0] : undefined), datetime: x.date_posted })) });
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : '');
