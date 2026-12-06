@@ -357,7 +357,7 @@ async function aboutPerson(g: Graph, p: Person, step: (s: Step) => void): Promis
   const role = cur[0]?.text ?? roleLine(p);
   const ties = p.id === g.meId ? [] : tiesBetween(g, g.meId, p.id);
   const tieLine = ties.length ? tieSummary(ties) : '';
-  const school = p.school ? ` and studies at ${p.school}` : '';
+  const school = p.school && !(role ?? '').toLowerCase().includes(p.school.toLowerCase()) ? ` and studies at ${p.school}` : '';
   const lead = role ? `${p.name}: ${role.replace(/^./, (c) => c.toUpperCase())}${school}.` : projects.length ? `${p.name} builds at hackathons: ${plural(projects.length, 'project')} on Devpost${school}.` : `The public pages I have read don't say what ${p.name} does yet.`;
   const second = p.id === g.meId ? '' : tieLine ? ` You ${tieLine.replace(/^both /, 'both ')}.` : ' I have no public tie between you yet.';
   const items: { title: string; subtitle: string | null; url: string | null }[] = [];
