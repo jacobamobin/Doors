@@ -10,12 +10,33 @@ export interface Area {
   seeds: [number, number][];
 }
 
-export async function loadArea(origin: LatLng): Promise<Area> {
+/** the pre-warmed area round Stan HQ: a static file, fetched once and kept */
+let stanArea: Promise<CompactArea> | null = null;
+const stanHq = () => {
+  stanArea ??= fetch('/buildings/stan-hq.json').then((r) => { if (!r.ok) throw new Error('buildings ' + r.status); return r.json() as Promise<CompactArea>; });
+  stanArea.catch(() => { stanArea = null; });
+  return stanArea;
+};
+/** metres from Stan HQ within which the pre-warmed area is the whole answer */
+export const STAN_NEAR = 600;
+/** metres from Stan HQ within which the pre-warmed area still covers most of the view (a first pass) */
+export const STAN_COVERS = 2400;
+
+/**
+ * The area round `origin`. `quick`: only the pre-warmed Stan HQ file, re-anchored on `origin` (instant,
+ * covers the core of downtown), for the first frames while the live area (an Overpass query, which can
+ * take 15 s cold) is on its way.
+ */
+export async function loadArea(origin: LatLng, quick = false): Promise<Area> {
   const s = toLocal(STAN_HQ, origin);
-  const near = Math.hypot(s.x, s.z) < 600;
-  const res = await fetch(near ? '/buildings/stan-hq.json' : `/api/buildings?lat=${origin.lat}&lng=${origin.lng}&with=ground`);
-  if (!res.ok) throw new Error('buildings ' + res.status);
-  const a = (await res.json()) as CompactArea;
+  const near = Math.hypot(s.x, s.z) < STAN_NEAR;
+  let a: CompactArea;
+  if (near || quick) a = await stanHq();
+  else {
+    const res = await fetch(`/api/buildings?lat=${origin.lat}&lng=${origin.lng}&with=ground`);
+    if (!res.ok) throw new Error('buildings ' + res.status);
+    a = (await res.json()) as CompactArea;
+  }
   const o = toLocal(origin, a.origin);
   const conv = (r: number[], from = 0) => {
     const out = new Float32Array(r.length - from);
