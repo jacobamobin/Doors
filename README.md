@@ -8,6 +8,29 @@ Type your name. Agents read the public web (Devpost and Luma first), rebuild the
 
 Built at HackAI Toronto @ Stan, Dec 5–6 2026.
 
+## Screenshots
+
+![Type your name](docs/screenshots/landing.jpg)
+*Type your name. Doors finds your public profiles and asks you to pick yours.*
+
+![Your network on a 3D map of Toronto](docs/screenshots/map.jpg)
+*Every event you have been to sits where it happened, with the people you shared it with.*
+
+![Who can get me hired at RBC?](docs/screenshots/rbc-door.jpg)
+*"Who can get me hired at RBC?": who you already know there, and who is one hop away.*
+
+![A drafted intro](docs/screenshots/draft.jpg)
+*Drafts are researched and checked: every name and shared history comes from a stored fact.*
+
+![Who have I built the most with?](docs/screenshots/built-with.jpg)
+*"Who have I built the most with?", counted from public Devpost projects, each with its source.*
+
+![A person page](docs/screenshots/person.jpg)
+*A person page: how you know them, where they work and study, and what they built, with their ties on the map.*
+
+![StreetPass](docs/screenshots/streetpass.jpg)
+*StreetPass (opt-in on both sides) remembers who you crossed paths with at an event. Rows tagged "sample" are demo data.*
+
 ## Layout
 
 - `apps/web` – Next.js site and API routes
