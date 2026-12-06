@@ -5,6 +5,10 @@
  * own width, its GPU banks, the pages its agents read grouped by site (pages already in memory are marked
  * Recalled, with no durations), and its totals. Pages already in memory appear with the swarm reveal animation.
  *
+ * Everything streams across the minimum: the session's pages (stored ones marked memory) appear one by one, the
+ * counters climb to the real totals, and the slot grid is drawn from the first frame (idle until the run reports
+ * its width and slots in use). The fully lit state holds LAUNCH_LIT_MS before the reveal so it can be read.
+ *
  * Ready before the minimum: the build is held (store.holdReady) until the minimum, then revealed.
  * Not ready by LAUNCH_MAX_MS: the sequence hands over to the fleet view, which stays until the build is ready.
  * Reveal: the map is uncovered (its entrance plays) with an orange ripple from you as the doors appear.
@@ -17,14 +21,19 @@ import { Counter } from './Panels';
 import { DoorMark } from './Companion';
 import { useLatestSwarm, type SwarmAgent } from './swarm/data';
 import { useFleet } from './swarm/Fleet';
-import { useLaunches } from './swarm/Swarm';
 import { pageTitle } from './swarm/Stage';
 import type { Fleet, FleetState } from './swarm/fleet-data';
 
 /** launch sequence minimum duration */
-export const LAUNCH_MIN_MS = 5000;
+export const LAUNCH_MIN_MS = 6000;
+/** the fully lit state is held this long before the reveal */
+export const LAUNCH_LIT_MS = 1000;
+/** pages and counters stream in until this point (then the fully lit state holds) */
+const STREAM_MS = LAUNCH_MIN_MS - LAUNCH_LIT_MS;
 /** after this the launch sequence hands over to the fleet view until the build is ready */
-export const LAUNCH_MAX_MS = 7000;
+export const LAUNCH_MAX_MS = 8000;
+/** the slot grid before the run reports its own size (core's run.maxWidth) */
+const DEFAULT_SLOTS = 128;
 const FADE_MS = 650;
 
 const reduced = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -33,6 +42,26 @@ const fmtTokens = (v: number) => (v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1
 const plural = (v: number, one: string, many = one + 's') => `${v.toLocaleString('en-CA')} ${v === 1 ? one : many}`;
 
 type Stage = 'seq' | 'hold' | 'reveal';
+
+/**
+ * When each page appears: pages seen together are spread evenly up to the end of the stream (or, for a burst that
+ * arrives late, over the next 1.2 s), after the ones already scheduled. litAt is when the last one is in.
+ */
+const pacing = { t0: 0, at: new Map<string, number>(), last: 0 };
+function paced(t0: number, ids: string[], now: number): { at: Map<string, number>; litAt: number } {
+  if (pacing.t0 !== t0) { pacing.t0 = t0; pacing.at = new Map(); pacing.last = t0 + 250; }
+  const fresh = ids.filter((id) => !pacing.at.has(id));
+  if (fresh.length) {
+    const from = Math.max(now, pacing.last);
+    const end = Math.max(t0 + STREAM_MS, from + 1200);
+    const gap = (end - from) / fresh.length;
+    fresh.forEach((id, i) => pacing.at.set(id, from + (i + 1) * gap));
+    pacing.last = end;
+  }
+  return { at: pacing.at, litAt: Math.max(t0 + STREAM_MS, pacing.last) };
+}
+/** set by the sequence each frame: when its fully lit state began */
+let litSince: number | null = null;
 
 const cover = (on: boolean) => { try { world()?.setCovered(on); } catch { /* the map may not be up */ } };
 
@@ -55,6 +84,7 @@ export function Launch() {
     prev.current = phase;
     if (p === 'candidates' && phase === 'building') {
       setT0(performance.now());
+      litSince = null;
       setStage('seq');
       setSeq('on');
       skipped.current = false;
@@ -89,7 +119,9 @@ export function Launch() {
       const el = n - t0;
       const s = useRooms.getState();
       if (stage === 'seq' && el >= LAUNCH_MIN_MS && s.launchHold) s.holdReady(false);
-      if (s.phase === 'ready' && (stage === 'hold' || el >= LAUNCH_MIN_MS || skipped.current)) { reveal(); return; }
+      // the fully lit state is read for LAUNCH_LIT_MS first (a late burst of pages pushes it back, up to the hand-over)
+      const read = litSince != null && n - litSince >= LAUNCH_LIT_MS;
+      if (s.phase === 'ready' && (stage === 'hold' || skipped.current || (el >= LAUNCH_MIN_MS && (read || el >= LAUNCH_MAX_MS)))) { reveal(); return; }
       // on a phone the sequence itself is the compact fleet view: it stays, with its progress line, until ready
       if (stage === 'seq' && el >= LAUNCH_MAX_MS && window.innerWidth > 700) {
         setStage('hold');
@@ -150,16 +182,19 @@ const LIVE: FleetState[] = ['search', 'fetch', 'read', 'save', 'verify', 'think'
  * The run's slots: every slot it may grow to, in halves by slot range (the endpoint does not say which GPU served
  * a call), lit as each lane starts work.
  */
-function Banks({ fleet, total, boot }: { fleet: Fleet; total: number; boot: boolean }) {
-  const bySlot = new Map(fleet.agents.map((a) => [a.slot, a]));
-  const base = fleet.agents.some((a) => a.slot === 0) ? 0 : 1;
-  const per = fleet.perGpu || 64;
+function Banks({ fleet, total, width, inUse, boot }: { fleet: Fleet | null; total: number; width: number | null; inUse: number | null; boot: boolean }) {
+  const lanes = fleet?.agents ?? [];
+  const bySlot = new Map(lanes.map((a) => [a.slot, a]));
+  const base = lanes.length && !lanes.some((a) => a.slot === 0) ? 1 : 0;
+  const per = fleet?.perGpu || 64;
+  // without per-lane events, the run's own count of slots in use lights that many (which slot is not reported)
+  const countOnly = !lanes.length && inUse != null;
   const halves = Array.from({ length: Math.max(1, Math.ceil(total / per)) }, (_, g) => g);
   return (
     <div className={`ln-banks ${boot ? 'boot' : ''}`}>
       {halves.map((g) => {
         const slots = Array.from({ length: Math.min(per, total - g * per) }, (_, i) => base + g * per + i);
-        const busy = slots.filter((s) => { const a = bySlot.get(s); return !!a && LIVE.includes(a.state); }).length;
+        const busy = countOnly ? Math.max(0, Math.min(slots.length, (inUse ?? 0) - g * per)) : slots.filter((s) => { const a = bySlot.get(s); return !!a && LIVE.includes(a.state); }).length;
         return (
           <div key={g} className="ln-bank">
             <div className="ln-bank-hd"><b>Slots {slots[0]}–{slots[slots.length - 1]}</b><span className="tnum">{busy} working</span></div>
@@ -167,7 +202,9 @@ function Banks({ fleet, total, boot }: { fleet: Fleet; total: number; boot: bool
             <ol className="ln-cells">
               {slots.map((s, i) => {
                 const a = bySlot.get(s);
-                const st = !a ? 'idle' : LIVE.includes(a.state) ? 'live' : a.state === 'recalled' ? 'recalled' : a.state === 'failed' ? 'failed' : a.state === 'done' ? 'done' : 'idle';
+                const n = s - base;
+                const st = countOnly ? (n < (inUse ?? 0) ? 'live' : width != null && n < width ? 'open' : 'idle')
+                  : !a ? (width != null && n < width ? 'open' : 'idle') : LIVE.includes(a.state) ? 'live' : a.state === 'recalled' ? 'recalled' : a.state === 'failed' ? 'failed' : a.state === 'done' ? 'done' : 'idle';
                 return <li key={s} className={`c-${st}`} style={{ ['--i' as string]: i }} />;
               })}
             </ol>
@@ -216,26 +253,33 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
   const still = useMemo(reduced, []);
   const [, tick] = useState(0);
   useEffect(() => { const id = setInterval(() => tick((n) => n + 1), 150); return () => clearInterval(id); }, []);
-  const el = performance.now() - t0;
-  const all = swarm?.agents ?? [];
-  // pages already in memory arrive with the swarm reveal animation; live reads as they happen
-  const tracks = useLaunches(all);
-  const at = still ? Infinity : performance.now();
-  const shown = all.filter((a) => (tracks.get(a.id)?.launch ?? 0) <= at);
-  const width = swarm?.run?.width ?? fleet?.width ?? null;
-  const t = swarm?.totals;
-  const climb = el > 700 || still;
-  const pages = shown.filter((a) => a.status === 'done' || a.status === 'cached').length;
-  const recalled = shown.filter((a) => a.status === 'cached').length;
-  const projects = t?.projects ?? shown.reduce((s, a) => s + (a.found?.projects ?? 0), 0);
-  const cells: [string, number | null | undefined][] = [
-    ['people', t?.people], ['events', t?.events], ['projects', projects], ['ties', graph ? graph.edges.length : null], ['pages read', pages],
-  ];
+  const now = performance.now();
+  const el = now - t0;
+  const all = useMemo(() => (swarm?.agents ?? []).filter((a) => a.url || a.title), [swarm?.agents]);
+  // the session's pages stream in across the minimum (the swarm reveal animation), stored ones marked memory
+  const { at, litAt } = paced(t0, all.map((a) => a.id), now);
+  const shown = still ? all : all.filter((a) => (at.get(a.id) ?? Infinity) <= now);
+  const lit = still || now >= litAt;
+  if (lit && litSince == null) litSince = now;
+  if (!lit) litSince = null;
+  // counters climb through the stream to the real totals (eased), and track them once lit
+  const p = lit ? 1 : Math.min(1, el / STREAM_MS);
+  const ease = 1 - Math.pow(1 - p, 2);
   const run = swarm?.run;
+  const width = run?.width ?? fleet?.width ?? null;
+  const t = swarm?.totals;
+  const pages = shown.filter((a) => a.status === 'done' || a.status === 'cached').length;
+  const stored = all.filter((a) => a.status === 'cached').length;
+  const recalled = shown.filter((a) => a.status === 'cached').length;
+  const projects = t?.projects ?? all.reduce((s, a) => s + (a.found?.projects ?? 0), 0);
+  const climb = (v: number | null | undefined) => (v == null ? v : Math.round(v * ease));
+  const cells: [string, number | null | undefined][] = [
+    ['people', climb(t?.people)], ['events', climb(t?.events)], ['projects', climb(projects)], ['ties', climb(graph ? graph.edges.length : null)], ['pages read', pages],
+  ];
   const model = run?.model ?? all.find((a) => a.model)?.model ?? null;
   const where = run?.gpuLabel ?? null;
-  const total = run?.maxWidth ?? fleet?.width ?? 0;
-  const inUse = run?.inUse ?? fleet?.totals.active ?? null;
+  const total = run?.maxWidth ?? fleet?.width ?? DEFAULT_SLOTS;
+  const inUse = run?.inUse ?? (fleet?.agents.length ? fleet.totals.active : null);
   const tokens = swarm?.run?.tokens ?? fleet?.totals.tokens ?? null;
   const first = name.split(/\s+/)[0] || 'you';
   return (
@@ -247,20 +291,20 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
       <div className="ln-body">
         <div className="ln-head">
           <span className="ln-kicker"><span className="sw-pdot live" />{where ? `Live on ${where}` : 'Live'}{fleet?.mock && <span className="flt-mock">mock data</span>}</span>
-          <h1>{width != null ? <>Dispatching <span className="tnum">{width}</span> agents</> : 'Dispatching agents'}</h1>
+          <h1>{width != null ? <>Dispatching <span className="tnum">{width}</span> agents</>
+            : !run && el >= 4000 && stored > 0 ? <>Recalling <span className="tnum">{stored}</span> {stored === 1 ? 'page' : 'pages'} from memory</>
+            : 'Dispatching agents'}</h1>
           <p>Reading the public web for {first}{recalled > 0 ? `, with ${plural(recalled, 'page')} already in memory` : ''}.</p>
           {el >= LAUNCH_MAX_MS && <p className="ln-hold">Your doors open as soon as the first results are in.</p>}
         </div>
-        {fleet && total > 0 ? <Banks fleet={fleet} total={total} boot={el < 2400 && !still} /> : all.length > 0 && (
-          <ol className="ln-agents">{shown.slice(0, 160).map((a) => <li key={a.id} className={`s-${a.status}`} />)}</ol>
-        )}
+        <Banks fleet={fleet} total={total} width={width} inUse={inUse} boot={el < 2400 && !still} />
         <div className="ln-counts">
           {cells.filter(([, v]) => v != null).map(([k, v]) => (
-            <div key={k}><b className="tnum"><Counter value={climb ? (v as number) : 0} /></b><span>{k}</span></div>
+            <div key={k}><b className="tnum"><Counter value={v as number} /></b><span>{k}</span></div>
           ))}
         </div>
         <Sites agents={shown} />
-        {(where || fleet) && (
+        {(
           <footer className="ln-where">
             <div className="ln-run">
               {where && <span>Running on <b>{where}</b></span>}

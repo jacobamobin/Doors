@@ -26,14 +26,14 @@ function locate(): Promise<{ lat: number; lng: number }> {
   });
 }
 
-/** Runs `draw(t, ctx, w, h)` on a canvas at ~30 fps while it is on screen; one still frame under reduced motion. */
+/** Runs `draw(t, ctx, w, h)` on a canvas every frame while it is on screen; one still frame under reduced motion. */
 function useCanvasLoop(ref: React.RefObject<HTMLCanvasElement | null>, draw: (t: number, ctx: CanvasRenderingContext2D, w: number, h: number) => void) {
   const fn = useRef(draw);
   fn.current = draw;
   useEffect(() => {
     const cv = ref.current;
     if (!cv) return;
-    let raf = 0, on = false, last = 0, w = 0, h = 0;
+    let raf = 0, on = false, w = 0, h = 0;
     const t0 = performance.now();
     const still = reduced();
     const size = () => {
@@ -43,14 +43,8 @@ function useCanvasLoop(ref: React.RefObject<HTMLCanvasElement | null>, draw: (t:
       cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
       cv.getContext('2d')?.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
-    const paint = (now: number) => { const ctx = cv.getContext('2d'); if (ctx && w) { ctx.clearRect(0, 0, w, h); fn.current(still ? 4200 : now - t0, ctx, w, h); } };
-    const frame = (now: number) => {
-      if (!on) return;
-      raf = requestAnimationFrame(frame);
-      if (now - last < 32) return;
-      last = now;
-      paint(now);
-    };
+    const paint = (now: number) => { const ctx = cv.getContext('2d'); if (ctx && w) { ctx.clearRect(0, 0, w, h); fn.current(still ? 5200 : now - t0, ctx, w, h); } };
+    const frame = (now: number) => { if (!on) return; raf = requestAnimationFrame(frame); paint(now); };
     size();
     const ro = new ResizeObserver(() => { size(); paint(performance.now()); });
     ro.observe(cv);
@@ -65,194 +59,209 @@ function useCanvasLoop(ref: React.RefObject<HTMLCanvasElement | null>, draw: (t:
   }, [ref]);
 }
 
-/** A face: a white disc with a grey head-and-shoulders, a hairline rim (orange for you). */
-function face(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, a: number, me = false) {
+/** Illustrated people (not real photos: nobody has agreed to anything yet): skin, hair and shirt per face. */
+const SKIN = ['#f1c7a5', '#d9a27c', '#b8794f', '#8d5a3a', '#f5d6bd', '#c68b63', '#6e4630', '#e8b48f'];
+const HAIR = ['#2b2321', '#5a3a26', '#1d1b1f', '#a8693a', '#3a2a22', '#d8b06a', '#2e2b33', '#7a4a2a'];
+const SHIRT = ['#e7e5ea', '#d4552a', '#c9d3df', '#efe2d3', '#d9dfd2', '#f0d4c8', '#dcd6e8', '#cfd8d6'];
+function avatar(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, i: number, a = 1, ring: 'me' | 'lit' | null = null) {
   ctx.save();
   ctx.globalAlpha = a;
-  ctx.shadowColor = 'rgba(20,20,30,0.10)'; ctx.shadowBlur = 10; ctx.shadowOffsetY = 3;
+  ctx.shadowColor = 'rgba(20,20,30,0.14)'; ctx.shadowBlur = r * 0.6; ctx.shadowOffsetY = r * 0.18;
   ctx.fillStyle = '#fff';
   ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
   ctx.shadowColor = 'transparent';
   ctx.save();
-  ctx.beginPath(); ctx.arc(x, y, r - 1.5, 0, Math.PI * 2); ctx.clip();
-  ctx.fillStyle = me ? `rgba(${ORANGE},0.85)` : '#c9c7cf';
-  ctx.beginPath(); ctx.arc(x, y - r * 0.18, r * 0.34, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(x, y + r * 0.72, r * 0.62, r * 0.5, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(x, y, r - Math.max(1.5, r * 0.08), 0, Math.PI * 2); ctx.clip();
+  ctx.fillStyle = '#f6f2ec'; ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  const hairUp = i % 3 !== 1;
+  ctx.fillStyle = SHIRT[i % SHIRT.length];
+  ctx.beginPath(); ctx.ellipse(x, y + r * 0.86, r * 0.7, r * 0.5, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = SKIN[(i * 3) % SKIN.length];
+  ctx.fillRect(x - r * 0.13, y + r * 0.08, r * 0.26, r * 0.3);
+  if (!hairUp) { ctx.fillStyle = HAIR[(i * 5) % HAIR.length]; ctx.beginPath(); ctx.ellipse(x, y - r * 0.02, r * 0.42, r * 0.5, 0, 0, Math.PI * 2); ctx.fill(); }
+  ctx.fillStyle = SKIN[(i * 3) % SKIN.length];
+  ctx.beginPath(); ctx.ellipse(x, y - r * 0.12, r * 0.3, r * 0.36, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = HAIR[(i * 5) % HAIR.length];
+  ctx.beginPath(); ctx.ellipse(x, y - r * 0.36, r * 0.33, r * 0.18, 0, Math.PI, Math.PI * 2); ctx.fill();
   ctx.restore();
-  ctx.lineWidth = me ? 2 : 1;
-  ctx.strokeStyle = me ? `rgba(${ORANGE},0.9)` : 'rgba(20,20,30,0.10)';
-  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
+  if (ring) {
+    ctx.lineWidth = Math.max(2, r * 0.1);
+    ctx.strokeStyle = `rgba(${ORANGE},${ring === 'me' ? 1 : 0.85})`;
+    ctx.beginPath(); ctx.arc(x, y, r + ctx.lineWidth / 2, 0, Math.PI * 2); ctx.stroke();
+  }
   ctx.restore();
 }
 
-/** An arc from a to b, drawn up to `p` (0..1) with a darker orange head; fades with `a`. */
-function arc(ctx: CanvasRenderingContext2D, a: { x: number; y: number }, b: { x: number; y: number }, p: number, alpha: number, lift = 0.28, away?: { x: number; y: number }) {
-  // bowed up, or (with `away`) bowed outward from that point
-  const d = Math.hypot(b.x - a.x, b.y - a.y) * lift;
-  let mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2 - d;
-  if (away) { const ox = (a.x + b.x) / 2 - away.x, oy = (a.y + b.y) / 2 - away.y, l = Math.hypot(ox, oy) || 1; mx = (a.x + b.x) / 2 + (ox / l) * d; my = (a.y + b.y) / 2 + (oy / l) * d; }
-  const q = (t: number) => ({ x: (1 - t) ** 2 * a.x + 2 * (1 - t) * t * mx + t * t * b.x, y: (1 - t) ** 2 * a.y + 2 * (1 - t) * t * my + t * t * b.y });
+/** A door beacon: an orange doorway with a glow, the end of every route. */
+function beacon(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, glow: number) {
+  ctx.save();
+  if (glow > 0) {
+    const g = ctx.createRadialGradient(x, y, 0, x, y, s * 3.2);
+    g.addColorStop(0, `rgba(${ORANGE},${0.32 * glow})`); g.addColorStop(1, `rgba(${ORANGE},0)`);
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, s * 3.2, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.shadowColor = 'rgba(20,20,30,0.14)'; ctx.shadowBlur = 10; ctx.shadowOffsetY = 3;
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.roundRect(x - s * 0.62, y - s, s * 1.24, s * 2, s * 0.18); ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.fillStyle = `rgb(${ORANGE})`;
+  ctx.beginPath(); ctx.roundRect(x - s * 0.4, y - s * 0.76, s * 0.8, s * 1.6, s * 0.08); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(x + s * 0.2, y + s * 0.08, s * 0.08, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+type Pt = { x: number; y: number };
+const bez = (a: Pt, m: Pt, b: Pt, t: number) => ({ x: (1 - t) ** 2 * a.x + 2 * (1 - t) * t * m.x + t * t * b.x, y: (1 - t) ** 2 * a.y + 2 * (1 - t) * t * m.y + t * t * b.y });
+/** The control point for an arc from a to b bowed away from `from` (or upward). */
+const bow = (a: Pt, b: Pt, k: number, from?: Pt): Pt => {
+  const d = Math.hypot(b.x - a.x, b.y - a.y) * k, mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+  if (!from) return { x: mx, y: my - d };
+  const ox = mx - from.x, oy = my - from.y, l = Math.hypot(ox, oy) || 1;
+  return { x: mx + (ox / l) * d, y: my + (oy / l) * d };
+};
+/** An orange arc drawn from a to b up to p (0..1), with a bright head while it travels. */
+function arc(ctx: CanvasRenderingContext2D, a: Pt, b: Pt, p: number, alpha: number, k = 0.25, from?: Pt, width = 2) {
+  if (p <= 0 || alpha <= 0) return;
+  const m = bow(a, b, k, from);
   ctx.save();
   ctx.lineCap = 'round';
-  ctx.strokeStyle = `rgba(${ORANGE},${0.55 * alpha})`;
-  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = `rgba(${ORANGE},${0.8 * alpha})`;
+  ctx.lineWidth = width;
   ctx.beginPath();
-  const n = 28;
-  for (let i = 0; i <= n * p; i++) { const pt = q(i / n); if (i === 0) ctx.moveTo(pt.x, pt.y); else ctx.lineTo(pt.x, pt.y); }
+  const n = 40;
+  for (let i = 0; i <= n * p; i++) { const q = bez(a, m, b, i / n); if (i === 0) ctx.moveTo(q.x, q.y); else ctx.lineTo(q.x, q.y); }
   ctx.stroke();
   if (p < 1) {
-    const h = q(p);
-    ctx.fillStyle = `rgba(150,52,18,${0.9 * alpha})`;
-    ctx.beginPath(); ctx.arc(h.x, h.y, 2.6, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = `rgba(${ORANGE},${0.18 * alpha})`;
-    ctx.beginPath(); ctx.arc(h.x, h.y, 7, 0, Math.PI * 2); ctx.fill();
+    const h = bez(a, m, b, p);
+    ctx.fillStyle = `rgba(${ORANGE},${0.22 * alpha})`; ctx.beginPath(); ctx.arc(h.x, h.y, 9, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = `rgba(150,52,18,${alpha})`; ctx.beginPath(); ctx.arc(h.x, h.y, 3, 0, Math.PI * 2); ctx.fill();
   }
   ctx.restore();
 }
 
 const clamp = (t: number) => Math.max(0, Math.min(1, t));
 const ease = (t: number) => 1 - (1 - t) ** 3;
+const easeIO = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
-/** The hero's drifting faces and orange arcs, kept to the edges so the name box stays clear. */
+/** Pointer position as -1..1 from the centre, eased; drives parallax. */
+const pointer = { x: 0, y: 0, tx: 0, ty: 0 };
+
+/**
+ * The hero's people: illustrated faces at three depths around the name box (parallax on the pointer), and on a
+ * loop an orange route that draws itself from you (the start button) to a face, through a second face, to a
+ * door beacon. Fog to white at the edges keeps the type crisp.
+ */
 function HeroField() {
   const cv = useRef<HTMLCanvasElement>(null);
-  // faces on a wide ellipse around the centre (angle, radius scale, size)
+  // angle, radius scale, size, depth (0 far .. 1 near)
   const spots = useRef([
-    [-2.7, 1.0, 22], [-2.15, 0.92, 17], [-1.2, 1.02, 19], [-0.45, 0.96, 24], [0.3, 1.0, 18],
-    [0.95, 0.94, 21], [1.75, 1.02, 17], [2.45, 0.95, 20], [3.05, 1.0, 16],
+    [-2.85, 1.0, 20, 0.3], [-2.35, 0.86, 30, 0.8], [-1.9, 1.08, 17, 0.2], [-1.35, 0.98, 24, 0.55], [-0.78, 1.04, 19, 0.35],
+    [-0.3, 0.9, 32, 0.9], [0.22, 1.06, 18, 0.25], [0.7, 0.92, 26, 0.65], [1.25, 1.02, 21, 0.4], [1.85, 0.9, 30, 0.85],
+    [2.4, 1.05, 18, 0.3], [2.85, 0.94, 25, 0.6],
   ]);
   useCanvasLoop(cv, (t, ctx, w, h) => {
-    const cx = w / 2, cy = h * 0.5;
-    const rx = Math.min(w * 0.42, 620), ry = Math.min(h * 0.36, 300);
-    // the text and box stay clear: a face that would sit on them moves just above or below
-    const box = cv.current?.parentElement?.querySelector('.ld-form')?.getBoundingClientRect();
+    pointer.x += (pointer.tx - pointer.x) * 0.06; pointer.y += (pointer.ty - pointer.y) * 0.06;
+    const cx = w / 2, cy = h * 0.5, small = w < 700;
+    const rx = small ? w * 0.46 : Math.min(w * 0.44, 660), ry = small ? h * 0.42 : Math.min(h * 0.4, 330);
     const own = cv.current?.getBoundingClientRect();
-    const R = box && own ? { l: box.left - own.left - 16, r: box.right - own.left + 16, t: box.top - own.top - 16, b: box.bottom - own.top + 16 } : null;
-    const small = w < 700;
-    const pos = spots.current.map(([ang, k, r0], i) => {
-      const r = small ? r0 * 0.8 : r0;
-      let x = cx + Math.cos(ang + Math.sin(t / 9000 + i) * 0.05) * rx * k;
-      let y = cy + Math.sin(ang + Math.cos(t / 11000 + i) * 0.05) * ry * k + Math.sin(t / 2600 + i * 1.7) * 5;
-      if (small) { x = cx + Math.cos(ang) * (w / 2 - r - 14) + Math.sin(t / 3000 + i) * 4; }
-      if (R && x + r > R.l && x - r < R.r && y + r > R.t && y - r < R.b) y = y < (R.t + R.b) / 2 ? Math.max(r + 70, R.t - r) : Math.min(h - r - 60, R.b + r);
-      return { x, y, r };
+    const form = cv.current?.parentElement?.querySelector('.ld-form')?.getBoundingClientRect();
+    const go = cv.current?.parentElement?.querySelector('.ld-go')?.getBoundingClientRect();
+    const R = form && own ? { l: form.left - own.left - 18, r: form.right - own.left + 18, t: form.top - own.top - 18, b: form.bottom - own.top + 18 } : null;
+    const pos = spots.current.map(([ang, k, r0, z], i) => {
+      const r = (small ? 0.72 : 1.3) * r0;
+      let x = cx + Math.cos(ang + t / 90000) * rx * k + Math.sin(t / 4000 + i) * 4;
+      let y = cy + Math.sin(ang + t / 90000) * ry * k + Math.cos(t / 3300 + i * 1.7) * 5;
+      x += pointer.x * 26 * z; y += pointer.y * 16 * z;
+      if (R && x + r > R.l && x - r < R.r && y + r > R.t && y - r < R.b) y = y < (R.t + R.b) / 2 ? Math.min(y, R.t - r) : Math.max(y, R.b + r);
+      return { x, y, r, z, i };
     });
-    // you: the face at the lower left, where every arc starts or passes through
-    const me = 0;
-    // one arc at a time, every 2.4 s, each holding a moment before it fades
-    const P = 2400, k = Math.floor(t / P), u = (t % P) / P;
-    // around the ring from you, neighbour to neighbour, each bowing outward (never across the name box)
-    const pairs = pos.map((_, i) => [(me + i) % pos.length, (me + i + 1) % pos.length]);
-    for (let j = 0; j < 3; j++) {
-      const idx = k - j;
-      if (idx < 0) continue;
-      const [a, b] = pairs[idx % pairs.length];
-      const age = j + u;
-      const p = ease(clamp(age / 0.9));
-      const alpha = 1 - clamp((age - 1.4) / 1.4);
-      if (alpha > 0) arc(ctx, pos[a], pos[b], p, alpha, 0.22, { x: cx, y: cy });
+    const origin = go && own ? { x: go.left - own.left + go.width / 2, y: go.top - own.top + go.height / 2 } : { x: cx, y: cy };
+    // the route: you → a face → a second face → a door, every 5.2 s, on alternating sides
+    const P = 5200, k = Math.floor(t / P), u = (t % P) / P;
+    // the route starts at the start button and stays right of or below the type, so it never crosses the headline
+    const side = pos.filter((f) => (!R ? f.x > cx : small ? f.y > R.b - 10 : (k % 2 ? f.y > R.b - 10 && f.x > cx - 120 : f.x > R.r - 10) && f.r >= 18)).sort((a, b) => a.y - b.y);
+    if (side.length >= 3) {
+      const a = side[(k * 2) % side.length], b = side[(k * 2 + 1) % side.length];
+      const door = side[(k * 2 + 2) % side.length];
+      const dp = { x: door.x + (door.x > cx ? 1 : -1) * (door.r + 34), y: door.y - door.r * 0.2 };
+      const fade = 1 - clamp((u - 0.84) / 0.16);
+      arc(ctx, origin, a, ease(clamp(u / 0.22)), fade, 0.2, { x: cx, y: cy }, 2.2);
+      arc(ctx, a, b, ease(clamp((u - 0.22) / 0.2)), fade, 0.3, { x: cx, y: cy }, 2.2);
+      arc(ctx, b, dp, ease(clamp((u - 0.42) / 0.2)), fade, 0.3, { x: cx, y: cy }, 2.2);
+      const lit = clamp((u - 0.6) / 0.1);
+      beacon(ctx, dp.x, dp.y, small ? 11 : 14, lit * fade);
+      (a as { ring?: boolean }).ring = u > 0.2; (b as { ring?: boolean }).ring = u > 0.42;
     }
-    pos.forEach((f, i) => face(ctx, f.x, f.y, f.r, 0.95, i === me));
+    [...pos].sort((p, q) => p.z - q.z).forEach((f) => avatar(ctx, f.x, f.y, f.r, f.i, 0.55 + 0.45 * f.z, (f as { ring?: boolean }).ring ? 'lit' : null));
   });
   return <canvas ref={cv} className="ld-field" aria-hidden />;
 }
 
-/** Beat 1: source chips feeding a small graph, one agent at a time. */
-function BeatSwarm() {
+/** The story's three beats as one camera move, driven by how far the story has scrolled (0..1). */
+const STORY_FACES = Array.from({ length: 26 }, (_, i) => { const a = i * 2.39996, r = i === 0 ? 0 : 0.07 + 0.047 * Math.sqrt(i); return { x: Math.cos(a) * r * 1.3, y: Math.sin(a) * r, i }; });
+const SOURCES = ['Devpost', 'Luma', 'GitHub', 'Meetup'];
+function StoryCanvas({ progress }: { progress: React.RefObject<number> }) {
   const cv = useRef<HTMLCanvasElement>(null);
-  const SRC = ['Devpost', 'Luma', 'GitHub', 'Meetup'];
+  const shown = useRef(0);
   useCanvasLoop(cv, (t, ctx, w, h) => {
-    const left = 96, gx = left + (w - left) * 0.58, gy = h / 2;
-    const chip = (i: number) => ({ x: left - 6, y: h * (0.17 + i * 0.22) });
-    const nodes = Array.from({ length: 9 }, (_, i) => {
-      const a = i * 2.39996, r = i === 0 ? 0 : 18 + 11 * Math.sqrt(i);
-      return { x: gx + Math.cos(a) * r * 1.25, y: gy + Math.sin(a) * r };
-    });
-    const CYCLE = 7200, c = t % CYCLE;
-    const lit = Math.min(nodes.length, Math.floor(c / 620));
-    // edges of the graph so far
-    ctx.strokeStyle = 'rgba(20,20,30,0.14)'; ctx.lineWidth = 1;
-    for (let i = 1; i < lit; i++) { const p = nodes[i], q = nodes[Math.floor((i - 1) / 2)]; ctx.beginPath(); ctx.moveTo(q.x, q.y); ctx.lineTo(p.x, p.y); ctx.stroke(); }
-    // agents in flight: each leaves a chip and lands on the next node
-    for (let i = 0; i < nodes.length; i++) {
-      const start = i * 620 - 560, p = (c - start) / 560;
-      if (p <= 0 || p >= 1) continue;
-      const a = chip(i % 4), b = nodes[i];
-      const e = ease(p), mx = (a.x + b.x) / 2, my = Math.min(a.y, b.y) - 18;
-      const x = (1 - e) ** 2 * a.x + 2 * (1 - e) * e * mx + e * e * b.x, y = (1 - e) ** 2 * a.y + 2 * (1 - e) * e * my + e * e * b.y;
-      ctx.strokeStyle = `rgba(${ORANGE},0.22)`; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.quadraticCurveTo(mx, my, x, y); ctx.stroke();
-      ctx.fillStyle = 'rgb(150,52,18)'; ctx.beginPath(); ctx.arc(x, y, 2.6, 0, Math.PI * 2); ctx.fill();
+    const still = reduced();
+    const target = progress.current ?? 0;
+    shown.current += (target - shown.current) * (still ? 1 : 0.12);
+    const p = shown.current;
+    const small = w < 700;
+    // camera: wide on the swarm, then onto the route, then close on the friend as the message writes
+    const S = Math.min(w, h * 1.5) * (small ? 1.05 : 0.62);
+    const me = STORY_FACES[0], friend = STORY_FACES[13], door = { x: friend.x + 0.1, y: friend.y - 0.2 };
+    const c1 = { x: small ? 0 : -0.26, y: small ? -0.04 : 0, z: 1 }, c2 = { x: small ? 0.04 : -0.2, y: -0.05, z: 1.2 }, c3 = { x: friend.x + (small ? -0.02 : -0.04), y: friend.y + (small ? 0.1 : -0.12), z: small ? 1.6 : 1.3 };
+    const k1 = easeIO(clamp((p - 0.28) / 0.12)), k2 = easeIO(clamp((p - 0.62) / 0.12));
+    const cam = { x: lerp(lerp(c1.x, c2.x, k1), c3.x, k2), y: lerp(lerp(c1.y, c2.y, k1), c3.y, k2), z: lerp(lerp(c1.z, c2.z, k1), c3.z, k2) };
+    const X = (v: Pt) => ({ x: w / 2 + (v.x - cam.x) * S * cam.z, y: h / 2 + (v.y - cam.y) * S * cam.z });
+    // beat 1: agents leave the sources and land as people, one by one
+    const found = Math.round(clamp(p / 0.3) * STORY_FACES.length);
+    const srcAlpha = 1 - clamp((p - 0.3) / 0.08);
+    const srcs = SOURCES.map((_, i) => X(small ? { x: -0.33 + i * 0.22, y: 0.42 } : { x: -0.47, y: -0.27 + i * 0.18 }));
+    if (srcAlpha > 0) {
+      ctx.save(); ctx.globalAlpha = srcAlpha;
+      ctx.font = `600 ${small ? 11 : 12}px ${getComputedStyle(document.body).fontFamily}`;
+      srcs.forEach((s, i) => {
+        const label = SOURCES[i], tw = ctx.measureText(label).width + 22;
+        ctx.fillStyle = '#fff'; ctx.shadowColor = 'rgba(20,20,30,0.1)'; ctx.shadowBlur = 8; ctx.shadowOffsetY = 2;
+        ctx.beginPath(); ctx.roundRect(s.x - tw / 2, s.y - 13, tw, 26, 13); ctx.fill();
+        ctx.shadowColor = 'transparent'; ctx.fillStyle = '#3c3c44'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(label, s.x, s.y + 0.5);
+      });
+      // agents in flight toward the faces still to be found
+      for (let j = 0; j < 10; j++) {
+        const q = ((t / 1400 + j / 10) % 1), s = srcs[j % 4], f = X(STORY_FACES[(j * 7 + found) % STORY_FACES.length]);
+        const m = { x: (s.x + f.x) / 2, y: Math.min(s.y, f.y) - 30 };
+        const hpt = bez(s, m, f, ease(q));
+        ctx.fillStyle = `rgba(${ORANGE},${0.85 * (1 - q)})`; ctx.beginPath(); ctx.arc(hpt.x, hpt.y, 3, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
     }
-    const fade = 1 - clamp((c - CYCLE + 700) / 700);
-    nodes.forEach((n, i) => {
-      if (i >= lit) return;
-      const age = (c - i * 620) / 400;
-      const s = 0.6 + 0.4 * ease(clamp(age)) + (age < 1.2 && age > 0 ? 0.25 * Math.sin(age * Math.PI) : 0);
-      ctx.globalAlpha = fade;
-      ctx.fillStyle = i === 0 ? `rgb(${ORANGE})` : '#fff';
-      ctx.strokeStyle = i === 0 ? `rgb(${ORANGE})` : 'rgba(20,20,30,0.22)';
-      ctx.lineWidth = 1.2;
-      ctx.beginPath(); ctx.arc(n.x, n.y, (i === 0 ? 7 : 5.5) * s, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      ctx.globalAlpha = 1;
-    });
+    // the graph: grey ties between the people found
+    ctx.save(); ctx.strokeStyle = 'rgba(20,20,30,0.1)'; ctx.lineWidth = 1;
+    for (let i = 1; i < found; i++) { const a = X(STORY_FACES[i]), b = X(STORY_FACES[Math.floor((i - 1) / 2)]); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
+    ctx.restore();
+    // beat 2: the route lights up, you → friend → the door
+    const r1 = ease(clamp((p - 0.38) / 0.1)), r2 = ease(clamp((p - 0.48) / 0.1));
+    const dim = 1 - 0.7 * clamp((p - 0.36) / 0.08);
+    const D = X(door);
+    arc(ctx, X(me), X(friend), r1, 1, 0.3, undefined, 3);
+    arc(ctx, X(friend), D, r2, 1, 0.3, undefined, 3);
+    const fr = (small ? 11 : 16) * cam.z;
+    for (let i = found - 1; i >= 0; i--) {
+      const f = STORY_FACES[i], at = X(f);
+      const isMe = i === 0, isFriend = i === 13;
+      const pop = ease(clamp(found - i));
+      avatar(ctx, at.x, at.y, (isMe || isFriend ? fr * 1.35 : fr) * pop, i + 3, isMe || isFriend ? 1 : dim, isMe ? 'me' : isFriend && r1 >= 1 ? 'lit' : null);
+    }
+    if (r2 > 0) beacon(ctx, D.x, D.y, 15 * cam.z, r2);
   });
-  return (
-    <div className="ldb-vis ldb-swarm" aria-hidden>
-      <canvas ref={cv} />
-      <ul className="ldb-chips">{SRC.map((s, i) => <li key={s} style={{ top: `calc(${17 + i * 22}% - 12px)` }}>{s}</li>)}</ul>
-    </div>
-  );
+  return <canvas ref={cv} className="ld-scanvas" aria-hidden />;
 }
 
-/** Beat 2: one door card, its three tiers, and the route from you through a friend to it. */
-function BeatRoute() {
-  return (
-    <div className="ldb-vis ldb-route" aria-hidden>
-      <svg viewBox="0 0 360 220" preserveAspectRatio="xMinYMid meet" className="ldb-svg">
-        <path className="ldr-path" d="M40 168 Q 52 92 112 72 Q 150 62 178 104" fill="none" />
-        <circle cx="40" cy="168" r="15" className="ldr-me" />
-        <circle cx="112" cy="72" r="13" className="ldr-friend" />
-        <text x="40" y="200" textAnchor="middle" className="ldr-lb">You</text>
-        <text x="112" y="48" textAnchor="middle" className="ldr-lb">Maya</text>
-      </svg>
-      <div className="ldr-card">
-        <div className="ldr-hd"><DoorMark size={14} /><b>HackAI Toronto</b></div>
-        <div className="ldr-tiers"><span>You know</span><span className="on">One hop</span><span>Outside</span></div>
-        <div className="ldr-via">via Maya, your teammate on Toolbox</div>
-      </div>
-      <span className="ldb-ex">Example</span>
-    </div>
-  );
-}
-
-const ASK = 'Hi Maya, we built Toolbox together at Hack the North. Could you introduce me to the HackAI Toronto organisers? Happy to send a short note you can forward.';
-
-/** Beat 3: the drafted intro, typed out, citing the shared project. */
-function BeatAsk() {
-  const box = useRef<HTMLDivElement>(null);
-  const [n, setN] = useState(() => (reduced() ? ASK.length : 0));
-  useEffect(() => {
-    if (reduced()) return;
-    let id: ReturnType<typeof setInterval> | null = null;
-    const io = new IntersectionObserver(([e]) => {
-      if (e.isIntersecting && !id) id = setInterval(() => setN((k) => (k >= ASK.length + 60 ? 0 : k + 2)), 40);
-      if (!e.isIntersecting && id) { clearInterval(id); id = null; }
-    });
-    if (box.current) io.observe(box.current);
-    return () => { io.disconnect(); if (id) clearInterval(id); };
-  }, []);
-  const shown = ASK.slice(0, Math.min(n, ASK.length));
-  return (
-    <div className="ldb-vis ldb-ask" ref={box} aria-hidden>
-      <div className="lda-msg">
-        <div className="lda-to">To <b>Maya</b></div>
-        <p>{shown}<i className={`lda-caret ${n >= ASK.length ? 'idle' : ''}`} /></p>
-        <div className={`lda-cite ${n > 40 ? 'on' : ''}`}><span className="lda-dot" />Cites <b>Toolbox</b> · devpost.com</div>
-      </div>
-      <span className="ldb-ex">Example</span>
-    </div>
-  );
-}
+const ASK = 'Hi Maya! Intro me to the HackAI organisers? We built Toolbox together.';
 
 type Counts = { people: number; projects: number; events: number; sourcePages: number };
 function useCounts() {
@@ -279,6 +288,9 @@ export function Landing() {
   const scroller = useRef<HTMLDivElement>(null);
   const hero = useRef<HTMLElement>(null);
   const story = useRef<HTMLElement>(null);
+  const progress = useRef(0);
+  const [beat, setBeat] = useState(0);
+  const [typed, setTyped] = useState(0);
   const counts = useCounts();
   // a world saved with an account on this device: offered, never opened on its own (Enter always starts fresh)
   const [back, setBack] = useState<SavedAccount | null>(null);
@@ -292,6 +304,29 @@ export function Landing() {
 
   useEffect(() => { if (show) focusBox(); }, [show]);
 
+  // the city behind the page drifts and leans with the pointer while the landing is up
+  useEffect(() => {
+    if (!show) return;
+    const root = document.documentElement;
+    root.classList.add('landing');
+    const move = (e: PointerEvent) => {
+      pointer.tx = (e.clientX / innerWidth) * 2 - 1; pointer.ty = (e.clientY / innerHeight) * 2 - 1;
+      root.style.setProperty('--ld-mx', pointer.tx.toFixed(3)); root.style.setProperty('--ld-my', pointer.ty.toFixed(3));
+    };
+    if (!reduced()) window.addEventListener('pointermove', move);
+    return () => { window.removeEventListener('pointermove', move); root.classList.remove('landing', 'ld-focus'); };
+  }, [show]);
+
+  // the placeholder types itself while the box is empty
+  const PH = 'Type your name';
+  const [ph, setPh] = useState(PH);
+  useEffect(() => {
+    if (!show || name || reduced()) { setPh(PH); return; }
+    let i = 0;
+    const id = setInterval(() => { i = (i + 1) % (PH.length + 28); setPh(PH.slice(0, Math.min(PH.length, i))); }, 90);
+    return () => clearInterval(id);
+  }, [show, name]);
+
   // back at the top after reading the story: the cursor goes back in the box
   useEffect(() => {
     const el = hero.current, root = scroller.current;
@@ -303,6 +338,22 @@ export function Landing() {
     }, { root, threshold: [0, 0.35, 0.8, 1] });
     io.observe(el);
     return () => io.disconnect();
+  }, []);
+
+  // how far through the story (0..1): drives the camera, the captions and the message
+  useEffect(() => {
+    const root = scroller.current, st = story.current;
+    if (!root || !st) return;
+    const on = () => {
+      const span = st.offsetHeight - root.clientHeight;
+      const p = clamp((root.scrollTop - st.offsetTop) / Math.max(1, span));
+      progress.current = p;
+      setBeat(p < 0.34 ? 0 : p < 0.66 ? 1 : 2);
+      setTyped(Math.round(clamp((p - 0.72) / 0.22) * ASK.length));
+    };
+    on();
+    root.addEventListener('scroll', on, { passive: true });
+    return () => root.removeEventListener('scroll', on);
   }, []);
 
   // keyboard: typing anywhere lands in the box; arrows and page keys move through the story
@@ -348,8 +399,13 @@ export function Landing() {
   }, [show, resuming]);
   if (gone) return null;
 
+  const BEATS = [
+    { t: 'Agents read the web', c: 'Every page that mentions you.' },
+    { t: 'Find the route', c: 'You, a friend, the door.' },
+    { t: 'It writes the ask', c: 'Citing what you built.' },
+  ];
   return (
-    <div className={`ld ${show ? '' : 'gone'} ${resuming ? 'resuming' : ''}`} ref={scroller}>
+    <div className={`ld ${show ? '' : 'gone'} ${resuming ? 'resuming' : ''} ${busy ? 'entering' : ''}`} ref={scroller}>
       <header className="ld-top">
         <div className="ld-brand"><DoorMark size={18} />Doors</div>
         <div className="ld-top-r"><SignUpBlock onLanding onWantName={toTop} /></div>
@@ -359,56 +415,58 @@ export function Landing() {
         <HeroField />
         <div className="ld-wash" aria-hidden />
         <form className="ld-form" onSubmit={(e) => { e.preventDefault(); void go(); }}>
-          <h1>The internet knows more about you than you do. Use it.</h1>
-          <p className="ld-promise">Doors shows who you already know, and who they know, for any job, team or event. Then it writes the ask.</p>
-          <p className="ld-sub">It reads what is public about you: the people you built with, the events you crossed paths at, and who can get you in.</p>
+          <h1>The internet knows more about you than you do. <em>Use it.</em></h1>
+          <p className="ld-promise">Who you know, and who they know, behind any door.</p>
           <div className="ld-box">
-            <input ref={input} className="ld-input" placeholder="Type your name" value={name} onChange={(e) => { setName(e.target.value); setHint(false); }}
+            <input ref={input} className="ld-input" placeholder={ph} value={name} onChange={(e) => { setName(e.target.value); setHint(false); }}
+              onFocus={() => document.documentElement.classList.add('ld-focus')} onBlur={() => document.documentElement.classList.remove('ld-focus')}
               onKeyDown={(e) => { if (e.key.length === 1 && (scroller.current?.scrollTop ?? 0) > 40) toTop(); }}
               autoComplete="off" spellCheck={false} aria-label="Your full name" aria-describedby="ld-terms" autoFocus disabled={busy} />
+            <button type="button" className={`ld-loc ${useLoc ? 'on' : ''}`} role="switch" aria-checked={useLoc} onClick={() => setUseLoc(!useLoc)}
+              aria-label={useLoc ? 'Use my location (on)' : 'Use my location (off): starts in downtown Toronto'} title={useLoc ? 'Location on: the city builds around you' : 'Location off: starts in downtown Toronto'}>
+              <svg width="16" height="16" viewBox="0 0 18 18" fill="none" aria-hidden><path d="M9 16s5-4.6 5-8.6A5 5 0 0 0 4 7.4C4 11.4 9 16 9 16z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /><circle cx="9" cy="7.4" r="1.8" stroke="currentColor" strokeWidth="1.4" />{!useLoc && <path d="M3 3l12 12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />}</svg>
+            </button>
             <button className="ld-go" type="submit" aria-label="Start" disabled={busy}>
               {busy ? <i className="spin" /> : <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden><path d="M4 9h10M10 5l4 4-4 4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>}
             </button>
           </div>
-          <div className="ld-why" aria-live="polite">{busy ? 'Finding you…' : hint ? 'Type your full name, then press Enter' : error ?? ' '}</div>
-          <p className="ld-terms" id="ld-terms">
-            Pressing Enter means you agree to public-web research about you. Doors reads public pages only, shows the source of every fact, and anyone can remove themselves.
-          </p>
-          {back && <button type="button" className="ld-again" onClick={() => reopen(back)}>Welcome back{back.name ? `, ${back.name.split(' ')[0]}` : ''}: open your saved world</button>}
-          <button type="button" className="ld-loc" role="switch" aria-checked={useLoc} onClick={() => setUseLoc(!useLoc)}>
-            <span className={`tog ${useLoc ? 'on' : ''}`} aria-hidden />
-            {useLoc ? 'Use my location: the city builds around you' : 'Location off: starts in downtown Toronto'}
-          </button>
+          <div className="ld-why" aria-live="polite">{busy ? 'Finding you…' : hint ? 'Your full name, then Enter' : error ?? ' '}</div>
+          <p className="ld-terms" id="ld-terms">Enter agrees to public-web research. Every fact cited. Opt out anytime.</p>
+          {back && <button type="button" className="ld-again" onClick={() => reopen(back)}>Open your saved world</button>}
         </form>
-        <button type="button" className="ld-more" onClick={toStory} tabIndex={-1} aria-hidden>
-          How it works
-          <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden><path d="M3 4.5 6 7.5l3-3" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" /></svg>
+        <button type="button" className="ld-more" onClick={toStory} tabIndex={-1} aria-label="How it works">
+          <svg width="16" height="16" viewBox="0 0 12 12" aria-hidden><path d="M3 4.5 6 7.5l3-3" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" /></svg>
         </button>
       </section>
 
       <section className="ld-story" ref={story} aria-label="How Doors works">
-        <div className="ld-beats">
-          <article className="ldb">
-            <BeatSwarm />
-            <h2>Agents read the public web</h2>
-            <p>Agents read Devpost, Luma, GitHub and Meetup to find the people you have already met.</p>
-          </article>
-          <article className="ldb">
-            <BeatRoute />
-            <h2>You know someone who knows someone</h2>
-            <p>Every job, team or event is a door. You already know someone inside, or a friend of yours does.</p>
-          </article>
-          <article className="ldb">
-            <BeatAsk />
-            <h2>It writes the ask</h2>
-            <p>Doors drafts the message to your friend, citing what you built together.</p>
-          </article>
+        <div className="ld-stick">
+          <StoryCanvas progress={progress} />
+          <div className="ld-beat" aria-live="polite">
+            {BEATS.map((b, i) => (
+              <div key={b.t} className={`ld-bt ${beat === i ? 'on' : ''}`} aria-hidden={beat !== i}>
+                <span className="ld-bn tnum">0{i + 1}</span>
+                <h2>{b.t}</h2>
+                <p>{b.c}</p>
+              </div>
+            ))}
+          </div>
+          <div className={`ld-msg ${beat === 2 ? 'on' : ''}`} aria-hidden>
+            <div className="ld-msg-to">To <b>Maya</b><span>Example</span></div>
+            <p>{ASK.slice(0, typed)}<i className={`lda-caret ${typed >= ASK.length ? 'idle' : ''}`} /></p>
+            <div className={`lda-cite ${typed > 20 ? 'on' : ''}`}><span className="lda-dot" />Toolbox · devpost.com</div>
+          </div>
+          <ol className="ld-steps" aria-hidden>{BEATS.map((b, i) => <li key={b.t} className={beat >= i ? 'on' : ''} />)}</ol>
         </div>
-        <p className={`ld-counts tnum ${counts ? 'on' : ''}`} aria-live="polite">
-          {counts ? <>So far: <b>{fmt(counts.people)}</b> people, <b>{fmt(counts.projects)}</b> projects and <b>{fmt(counts.events)}</b> events, from <b>{fmt(counts.sourcePages)}</b> public pages read.</> : ' '}
-        </p>
-        <p className="ld-privacy">Pages are read and enriched by an open model on Canadian GPUs. The chat assistant uses a separate model and sees only short excerpts when you ask it something.</p>
-        <p className="ld-close">The people who can get you in are already on the public web. Doors finds the route.</p>
+      </section>
+
+      <section className="ld-end" aria-label="So far">
+        <div className={`ld-nums tnum ${counts ? 'on' : ''}`}>
+          {counts && ([[counts.people, 'people'], [counts.projects, 'projects'], [counts.events, 'events'], [counts.sourcePages, 'pages']] as const).map(([v, l]) => (
+            <div key={l}><b>{fmt(v)}</b><span>{l}</span></div>
+          ))}
+        </div>
+        <p className="ld-privacy">Pages: an open model on Canadian GPUs. Chat: a separate model, short excerpts only.</p>
         <button type="button" className="ld-back" onClick={toTop}>
           <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden><path d="M3 7.5 6 4.5l3 3" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" /></svg>
           Type your name
