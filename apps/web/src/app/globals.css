@@ -2724,3 +2724,22 @@ html.presenter-hold .pr-hint.held i { animation-play-state: running !important; 
 .city-wave i { position: absolute; left: -900px; top: -450px; width: 1800px; height: 900px; border-radius: 50%; border: 2px solid rgba(var(--acc), 0.55); scale: 0.03; opacity: 0; will-change: scale, opacity; animation: city-wave var(--wave-ms, 2600ms) cubic-bezier(0.22, 1, 0.36, 1) forwards; }
 @keyframes city-wave { 0% { scale: 0.03; opacity: 0; } 8% { opacity: 1; } 100% { scale: 1; opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .city-wave { display: none; } }
+/* ── sign-up sheet, first view: StreetPass (intro, sample passes, switch), then "Create an account" ── */
+.su-hd { gap: 10px; }
+.su-hd h2 { flex: 1; }
+.su-back { width: 32px; height: 32px; margin-left: -8px; border-radius: 50%; display: grid; place-items: center; color: var(--muted); }
+.su-back:hover { background: rgba(20,20,30,0.06); color: var(--ink); }
+.su-back:focus-visible { outline: 2px solid rgba(var(--acc),0.7); outline-offset: 2px; }
+.sp-intro { padding: 4px 24px 8px; display: flex; flex-direction: column; gap: 14px; }
+.sp-intro-t { margin: 0; font-size: var(--t-md); line-height: 1.5; color: #3c3c44; max-width: 56ch; }
+.sp-intro-list { display: flex; flex-direction: column; gap: 6px; }
+.sp-intro .sp-row.sp-static { cursor: default; background: #fff; border-radius: var(--r-md); box-shadow: inset 0 0 0 1px var(--hair); }
+.sp-intro .sp-row .ev { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+.sp-intro .sp-only .ap-track { overflow: visible; }
+.sp-intro .sp-only .aps-try { display: none; }
+.sp-intro-sw { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: var(--r-md); background: #fff; box-shadow: inset 0 0 0 1px var(--hair); }
+.sp-intro-swt { display: flex; flex-direction: column; font-size: var(--t-sm); }
+.sp-intro-swt span { color: var(--muted); font-size: 12px; }
+.sp-intro-sw .sp-switch:focus-visible { outline: 2px solid rgba(var(--acc),0.7); outline-offset: 2px; }
+.sp-intro-f { margin: 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
+@media (max-width: 700px) { .sp-intro { padding: 4px 16px 8px; } }
