@@ -70,6 +70,15 @@ export function canada(w: number, h: number, pad = 0) {
   const k = Math.min((w - 2 * pad) / (x1 - x0), (h - 2 * pad) / (y1 - y0));
   const ox = (w - k * (x1 - x0)) / 2, oy = (h - k * (y1 - y0)) / 2;
   const fit = ([x, y]: [number, number]): [number, number] => [ox + k * (x - x0), oy + k * (y - y0)];
-  const d = rings.map((r) => 'M' + r.map((p) => fit(p).map((v) => v.toFixed(1)).join(' ')).join('L') + 'Z').join('');
+  // each ring is drawn through the midpoints of its edges with the vertices as control points: a smooth, clean
+  // silhouette instead of a jagged polygon
+  const f = (v: number) => v.toFixed(1);
+  const d = rings.map((r) => {
+    const q = r.map(fit);
+    const mid = (a: [number, number], b: [number, number]) => `${f((a[0] + b[0]) / 2)} ${f((a[1] + b[1]) / 2)}`;
+    let out = `M${mid(q[q.length - 1], q[0])}`;
+    for (let i = 0; i < q.length; i++) out += `Q${f(q[i][0])} ${f(q[i][1])} ${mid(q[i], q[(i + 1) % q.length])}`;
+    return out + 'Z';
+  }).join('');
   return { d, at: (lng: number, lat: number) => fit(project([lng, lat])) };
 }

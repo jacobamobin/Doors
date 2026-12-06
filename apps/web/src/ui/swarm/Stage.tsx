@@ -148,7 +148,7 @@ export function SwarmStage({ swarm, folding = false, onClose, onSkip, replay = f
       <header className="sws-hd">
         <div className="sws-title">
           <span className={`sw-pdot ${fleetWorking(fleet, swarm.run?.inUse) ? 'live' : ''}`} />
-          <b>{fleetWorking(fleet, swarm.run?.inUse) ? `${fleetWorking(fleet, swarm.run?.inUse)} agents searching and reading for you` : `${fleet.width} agents searched and read for you`}</b>
+          <b>{fleetWorking(fleet, swarm.run?.inUse) ? `${fleetWorking(fleet, swarm.run?.inUse)} agents working for you` : `${fleet.width} agents searched and read for you`}</b>
           {fleet.mock && <span className="flt-mock">mock data</span>}
         </div>
         <FleetMeters fleet={fleet} now={wall} inUse={swarm.run?.inUse} />
