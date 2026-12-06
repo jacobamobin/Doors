@@ -2,7 +2,7 @@
  * The one client module that talks to the data API. With `?fixture=1` in the URL every call is
  * served by the scripted fixture in `dev/fixture.ts`, so the whole app runs without a backend.
  */
-import type { AgentEvent, Graph, NodeRef } from '@rooms/core';
+import type { AgentEvent, DraftAsk, Graph, NodeRef } from '@rooms/core';
 import type { ChatAnswer, ChatHandlers, DoorResponse, Step } from '@/catalog/blocks';
 import type { Channel, Draft } from '@/catalog/draft';
 
@@ -199,12 +199,12 @@ export function chatStream(sessionId: string, text: string, chips: NodeRef[], h:
   return () => ac.abort();
 }
 
-type DraftReq = { sessionId: string; toId: string; aboutId?: string | null; target: NodeRef; mode?: 'in' | 'hired'; channel?: Channel };
+type DraftReq = { sessionId: string; toId: string; aboutId?: string | null; target: NodeRef; mode?: 'in' | 'hired'; channel?: Channel; ask?: DraftAsk | null };
 /** Drafts asked for (or prefetched) this page load, by request: a card can start one before its button is pressed. */
 const drafts = new Map<string, Promise<Draft>>();
 /** The growing email while the server streams it, and who is watching, by request. */
 const partials = new Map<string, { last: Draft | null; subs: Set<(d: Draft) => void> }>();
-const draftKey = (body: DraftReq) => JSON.stringify([body.sessionId, body.toId, body.aboutId ?? null, body.target.kind, body.target.id, body.mode ?? null, body.channel ?? null]);
+const draftKey = (body: DraftReq) => JSON.stringify([body.sessionId, body.toId, body.aboutId ?? null, body.target.kind, body.target.id, body.mode ?? null, body.channel ?? null, body.ask ?? null]);
 
 /** POST /api/draft as a stream: `partial` frames (email only) then one `draft` frame. */
 async function streamDraft(key: string, body: DraftReq): Promise<Draft> {

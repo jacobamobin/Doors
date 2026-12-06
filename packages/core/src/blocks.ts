@@ -5,6 +5,7 @@ import type { CityEvent } from './citydb';
 import type { Graph, NodeRef, Person } from './types';
 import type { GenBlock } from './genui';
 import type { Door } from './briefing';
+import type { DraftAsk } from './grounded';
 
 // ---------------------------------------------------------------- the answer contract (front end relies on this)
 
@@ -19,7 +20,11 @@ export type Block =
   | { type: 'door'; door: DoorResponse } // same shape /api/door returns
   | { type: 'draft'; toId: string; aboutId: string | null; target: NodeRef | null; draft: { channel: Channel; subject: string | null; body: string; blurb: string };
       /** Additive: the shared facts the draft may cite (from the graph: projects and events you share with the recipient, and they with the target). */
-      evidence?: string[] }
+      evidence?: string[];
+      /** Additive: what the user asked for (a job at a company, an intro, a question), so a channel switch redrafts the same ask. */
+      ask?: DraftAsk;
+      /** Additive: the recipient when they are not in the user's graph (someone at a company door). */
+      person?: Person }
   | { type: 'cityEvents'; title: string; events: CityEvent[] } // Toronto tech events from the city layer (not in the graph)
   | { type: 'list'; title: string; items: { title: string; subtitle: string | null; url: string | null; nodes?: NodeRef[] }[]; more?: number } // up to 8 items, `more` counts the rest
   | { type: 'posts'; eventId: string; eventName: string; posts: EventPost[] }

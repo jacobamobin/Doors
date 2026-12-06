@@ -102,15 +102,21 @@ describe('graph', () => {
     const h = sharedHistory(g, 'me', 'maya');
     expect(h.events.map((e) => e.eventId)).toEqual(['E', 'E0']);
     expect(h.lastSeen).toMatchObject({ eventId: 'E', placeName: 'P' });
-    expect(h.totalHours).toBe(36);
+    expect(h).not.toHaveProperty('totalHours');
+    expect(h.events[0]).not.toHaveProperty('hours');
     expect(h.projects.length).toBe(1);
     expect(h.projects[0].title).toBe('Sourced');
   });
   test('mutual people', () => {
     expect(sharedHistory(g, 'me', 'noor').mutual).toEqual(['priya']);
   });
+  test('people only seen at the same events are not mutual connections', () => {
+    const h = sharedHistory({ ...g, edges: [...g.edges, edge('attended', P('noor'), EV('E'), 'Attended HackAI')] }, 'me', 'maya');
+    expect(h.mutual).toEqual([]);
+    expect(h.eventMutual).toBe(1);
+  });
   test('no shared history is empty, not an error', () =>
-    expect(sharedHistory(g, 'me', 'dana')).toMatchObject({ events: [], lastSeen: null, totalHours: 0 }));
+    expect(sharedHistory(g, 'me', 'dana')).toMatchObject({ events: [], lastSeen: null, mutual: [] }));
   test('every row carries a source', () =>
     computeDoor(g, { kind: 'place', id: 'P' }).known.forEach((r) =>
       r.evidence.forEach((e) => expect(e.sourceUrl).toMatch(/^https?:/))));

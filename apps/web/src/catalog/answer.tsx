@@ -94,7 +94,7 @@ function BlockView({ block, query, cap, next }: { block: Block; query: string; c
     case 'door': return <DoorAnswer door={block.door} mode={doorMode(g, block.door.target, query)} />;
     case 'draft': {
       const target = block.target ?? { kind: 'person' as const, id: block.aboutId ?? block.toId };
-      return <DraftBlock name={g.people[block.toId]?.name ?? null}><MessagePreview toId={block.toId} aboutId={block.aboutId} target={target} mode={block.aboutId ? doorMode(g, target, query) : 'hi'} initial={{ ...block.draft }} /></DraftBlock>;
+      return <DraftBlock name={g.people[block.toId]?.name ?? block.person?.name ?? null}><MessagePreview toId={block.toId} aboutId={block.aboutId} target={target} mode={target.kind === 'company' || block.ask?.kind === 'job' ? 'hired' : block.aboutId ? doorMode(g, target, query) : 'hi'} initial={{ ...block.draft }} person={block.person} ask={block.ask ?? null} /></DraftBlock>;
     }
     case 'confirm': return <ConfirmCard action={block.action} label={block.label} payload={block.payload} />;
     case 'flyTo': return null;

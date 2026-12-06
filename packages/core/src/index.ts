@@ -14,6 +14,7 @@ export * from './candidates';
 export * from './sessions';
 export * from './places';
 export * from './draft';
+export * from './grounded';
 export * from './blocks';
 export * from './genui';
 export * from './briefing';
