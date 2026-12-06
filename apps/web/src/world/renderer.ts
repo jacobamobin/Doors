@@ -575,9 +575,13 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         if (!p || !p.onScreen || p.so < 0.5 || p.da < 0.5) continue;
         const name = g?.people[node.id]?.name ?? '';
         if (!name) continue;
-        const w = name.length * 6.6 + 4, y = p.sy + dotPx(p) / 2 + 4;
-        const r: [number, number, number, number] = [p.sx - w / 2, y, w, 15];
-        if (taken.some((t) => r[0] < t[0] + t[2] && t[0] < r[0] + r[2] && r[1] < t[1] + t[3] && t[1] < r[1] + r[3])) continue;
+        const w = name.length * 6.6 + 4;
+        const hits = (r: number[]) => taken.some((t) => r[0] < t[0] + t[2] && t[0] < r[0] + r[2] && r[1] < t[1] + t[3] && t[1] < r[1] + r[3]);
+        // under the face, else above it
+        let y = p.sy + dotPx(p) / 2 + 4;
+        let r: [number, number, number, number] = [p.sx - w / 2, y, w, 15];
+        if (hits(r)) { y = p.sy - dotPx(p) / 2 - 19; r = [p.sx - w / 2, y, w, 15]; }
+        if (hits(r)) continue;
         taken.push(r);
         if (node.id === mine?.id) continue;
         const el = nameFor(n++);
