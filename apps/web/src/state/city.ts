@@ -12,6 +12,7 @@
 import { afterChunk } from '@/state/chunk';
 import { create } from 'zustand';
 import { useRooms } from './store';
+import { openView, viewClock } from './view';
 
 export interface CityEvent {
   id: string;
@@ -291,6 +292,7 @@ export const useCity = create<CityState>((set, get) => ({
     try { return await fetchEvents(q); } catch { return []; }
   },
   openEvent(e) {
+    if (e) viewClock.at = Date.now();
     set({ open: e });
     if (e) {
       // the city card and the room card never stack
@@ -342,3 +344,5 @@ export function cityVisibleAt(e: CityEvent, cursor: number | null, now = Date.no
   if (!Number.isFinite(t)) return false;
   return cursor == null ? true : t <= cursor;
 }
+
+openView.event = () => useCity.getState().open?.id ?? null;

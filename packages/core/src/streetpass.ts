@@ -3,6 +3,7 @@
 // A ping stores only the person, a coarse position (rounded to 4 decimals, about 11 m) and the time; pings are kept 24 hours. The derived
 // encounter is kept until the person asks to forget it ("Forget my passes" deletes both). See README "StreetPass and privacy".
 import { sql } from './sql';
+import { isLocationLike } from './employment';
 import { getSession } from './sessions';
 import { forgetGraphs } from './db';
 import { strengthOf, type GraphPass, type PassStrength } from './passrule';
@@ -110,7 +111,7 @@ export async function forgetStreetPass(sessionId: string, deps: { owner?: typeof
  */
 export async function listPasses(owner: { visitor: string; personId: string | null }, opts: { demo: boolean; limit?: number }): Promise<PassOut[]> {
   const v = owner.visitor, pid = owner.personId ?? '00000000-0000-0000-0000-000000000000';
-  const rows = await sql()`select x.*, p.name, p.photo_url, p.public_role, p.job_title, p.company, p.headline,
+  const rows = await sql()`select x.*, p.name, p.photo_url, p.public_role, p.job_title, p.company, p.headline, p.location,
       ev.name as event_name, coalesce(x.place_id, ev.place_id) as pid, pl.name as place_name
     from (select case when a_visitor = ${v} then b_person when b_visitor = ${v} then a_person when a_person = ${pid}::uuid then b_person else a_person end as other, *
           from streetpass_encounters
@@ -124,7 +125,8 @@ export async function listPasses(owner: { visitor: string; personId: string | nu
     const count = Number(r.count);
     return {
       personId: r.other, name: r.name, photoUrl: r.photo_url ?? null,
-      role: r.public_role ?? (r.job_title && r.company ? `${r.job_title} at ${r.company}` : null) ?? r.headline ?? null,
+      // a location in the headline ("toronto") is not a role
+      role: [r.public_role, r.job_title && r.company ? `${r.job_title} at ${r.company}` : null, r.headline].find((x) => x && !isLocationLike(x, r.location)) ?? null,
       eventId: r.event_id ?? null, eventName: r.event_name ?? null, placeId: r.pid ?? null, placeName: r.place_name ?? null,
       lat: r.lat ?? null, lng: r.lng ?? null, firstAt: iso(r.first_at), lastAt: iso(r.last_at), minutes, count,
       strength: strengthOf(minutes, count), demo: !!r.demo,

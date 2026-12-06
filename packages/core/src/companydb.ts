@@ -1,10 +1,11 @@
 import { dedupeFacts } from './facts';
 import { sql } from './sql';
 import { loadGraph, personOf } from './db';
-import { knowsWhy } from './graph';
+import { knowsWhy, TIE_KINDS } from './graph';
 import { ROLE_RANK, normCompany, type CompanyRole } from './companies';
+import { employmentOf, rolePhrase } from './employment';
 import type { DoorResponse, DoorRowOut } from './blocks';
-import type { Person } from './types';
+import type { Graph, Person } from './types';
 
 export interface CompanyPin {
   id: string; name: string; lat: number | null; lng: number | null; area: string | null; tags: string[]; peopleCount: number; knownCount: number;
@@ -58,16 +59,38 @@ export const tieStrength = (why: string) => (/^Built\b/.test(why) ? 3 : /^Both a
  * One hop: people who work there and are linked by a teammate edge to someone the asker knows (the via is that person).
  * Outside: everyone else who works there, recruiters and managers first. Employment comes only from the person's own stated company.
  */
-export async function companyDoor(sessionId: string, companyId: string): Promise<DoorResponse | null> {
+export interface FormerRow { personId: string; name: string; status: 'past' | 'future'; text: string; sourceUrl: string }
+
+/** The cited page for one company row: the row's own source; a bare "Headline:" row came from the page the person was found on. */
+export const companySource = (rowUrl: string | null | undefined, evidence: string, personUrl: string | null | undefined): string =>
+  rowUrl && /^https?:/.test(rowUrl) ? rowUrl : /^Headline:/i.test(evidence) && personUrl && /^https?:/.test(personUrl) ? personUrl : '';
+
+export async function companyDoor(sessionId: string, companyId: string, now = Date.now()): Promise<(DoorResponse & { former: FormerRow[] }) | null> {
   const db = sql();
   const [co] = await db`select id, name from companies where id = ${companyId} and not hidden`;
   if (!co) return null;
   const g = await loadGraph(sessionId);
   const why = knowsWhy(g);
-  const rows = await db`select cp.person_id, cp.title, cp.role, cp.evidence, cp.source_url, p.* from company_people cp join people p on p.id = cp.person_id where cp.company_id = ${companyId} and not p.hidden and p.id <> ${g.meId || '00000000-0000-0000-0000-000000000000'}`;
+  // cp_source: the page that states the job (people.source_url is only where the person was first found)
+  const rows = await db`select cp.person_id, cp.title as cp_title, cp.role as cp_role, cp.evidence as cp_evidence, cp.source_url as cp_source, p.* from company_people cp join people p on p.id = cp.person_id where cp.company_id = ${companyId} and not p.hidden and p.confidence >= 0.6 and p.id <> ${g.meId || '00000000-0000-0000-0000-000000000000'}`;
   const persons = new Map<string, Person>();
   const stated = new Map<string, { text: string; url: string; role: CompanyRole }>();
-  for (const r of rows) { persons.set(r.person_id, g.people[r.person_id] ?? personOf(r)); stated.set(r.person_id, { text: r.evidence, url: r.source_url ?? '', role: (r.role ?? 'other') as CompanyRole }); }
+  const former: FormerRow[] = [];
+  const meName = g.people[g.meId]?.name.toLowerCase();
+  const seenName = new Set<string>();
+  for (const r of rows) {
+    if (meName && String(r.name).toLowerCase() === meName) continue;
+    const status = employmentOf(String(r.cp_evidence ?? ''), r.cp_title ?? null, String(co.name), now);
+    const url = companySource(r.cp_source, String(r.cp_evidence ?? ''), r.source_url);
+    const text = rolePhrase(r.cp_title ?? null, String(co.name), status);
+    if (status !== 'current') { former.push({ personId: r.person_id, name: r.name, status, text, sourceUrl: url }); continue; }
+    // one row per name: duplicate person rows for the same person are shown once (the one in your graph first)
+    const key = String(r.name).toLowerCase();
+    if (seenName.has(key) && !g.people[r.person_id]) continue;
+    seenName.add(key);
+    persons.set(r.person_id, g.people[r.person_id] ?? personOf(r));
+    stated.set(r.person_id, { text, url, role: (r.cp_role ?? 'other') as CompanyRole });
+  }
   const known: DoorRowOut[] = [], oneHop: DoorRowOut[] = [], outside: DoorRowOut[] = [];
   const knownIds = [...why.keys()];
   const unknownIds = [...persons.keys()].filter((id) => !why.has(id));
@@ -83,11 +106,20 @@ export async function companyDoor(sessionId: string, companyId: string): Promise
   for (const [id, p] of persons) {
     const s = stated.get(id)!;
     const mine = { text: s.text, sourceUrl: s.url };
-    if (why.has(id)) known.push({ personId: id, via: null, person: p, viaPerson: null, evidence: [{ text: why.get(id)!, sourceUrl: s.url }, mine], score: tieStrength(why.get(id)!) * 10 + 5 - ROLE_RANK[s.role] });
+    // the tie to you cites the page of that tie (a project, a repo, a post), the job its own page
+    if (why.has(id)) known.push({ personId: id, via: null, person: p, viaPerson: null, evidence: [mine, { text: why.get(id)!, sourceUrl: tieSource(g, id) }], score: tieStrength(why.get(id)!) * 10 + 5 - ROLE_RANK[s.role] });
     else if (viaOf.has(id)) { const v = viaOf.get(id)!; const vp = g.people[v.via]; if (vp) oneHop.push({ personId: id, via: v.via, person: p, viaPerson: vp, evidence: [{ text: `${vp.name} and ${p.name}: ${v.evidence}`, sourceUrl: v.url }, mine], score: 10 + 5 - ROLE_RANK[s.role] }); else outside.push({ personId: id, via: null, person: p, viaPerson: null, evidence: [mine], score: 5 - ROLE_RANK[s.role] }); }
     else outside.push({ personId: id, via: null, person: p, viaPerson: null, evidence: [mine], score: 5 - ROLE_RANK[s.role] });
   }
   for (const r of [...known, ...oneHop, ...outside]) r.evidence = dedupeFacts(r.evidence);
   const by = (a: DoorRowOut, b: DoorRowOut) => b.score - a.score || a.person.name.localeCompare(b.person.name);
-  return { target: { kind: 'company', id: co.id }, known: known.sort(by), oneHop: oneHop.sort(by), outside: outside.sort(by).slice(0, 25), researching: false };
+  // every current employee is shown (no cap): the counts in the lead and the card are the same numbers
+  return { target: { kind: 'company', id: co.id }, known: known.sort(by), oneHop: oneHop.sort(by), outside: outside.sort(by), researching: false, former: former.sort((a, b) => a.name.localeCompare(b.name)) };
+}
+
+/** The source of the strongest direct edge between the owner and a person (their tie's own page). */
+function tieSource(g: Graph, id: string): string {
+  const rank = (k: string) => (k === 'teammate' ? 0 : TIE_KINDS.has(k) ? 1 : 2);
+  const e = g.edges.filter((x) => (x.src.id === g.meId && x.dst.id === id) || (x.dst.id === g.meId && x.src.id === id)).sort((a, b) => rank(a.kind) - rank(b.kind))[0];
+  return e?.sourceUrl && /^https?:/.test(e.sourceUrl) ? e.sourceUrl : '';
 }

@@ -2,12 +2,30 @@
 import type { Block, DoorResponse } from './blocks';
 import type { Attendee } from './citydb';
 
-/** Company door lead. With nobody you know or one hop away, it says so and introduces the people who work there (the card lists them). */
-export function companyLead(name: string, door: Pick<DoorResponse, 'known' | 'oneHop' | 'outside'>): string {
-  const n = door.known.length + door.oneHop.length + door.outside.length;
-  if (!n) return `I have no one linked to ${name} yet.`;
-  if (!door.known.length && !door.oneHop.length) return `No one you know at ${name} yet. ${door.outside.length} ${door.outside.length === 1 ? 'person works' : 'people work'} there:`;
-  return `Here is who can open ${name}.`;
+const pl = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * Company door lead, from the same counts the card and the stats strip show. Says who to start with when you know someone there, and how
+ * many more used to work there or are joining (listed separately, never counted as working there).
+ */
+export function companyLead(name: string, door: Pick<DoorResponse, 'known' | 'oneHop' | 'outside'>, former = 0): string {
+  const k = door.known.length, h = door.oneHop.length, n = k + h + door.outside.length;
+  const fm = former ? ` ${pl(former, 'more person', 'more people')} used to work there or ${former === 1 ? 'is' : 'are'} about to join.` : '';
+  if (!n) return `I have no one who works at ${name} now in the public pages I have read.${fm}`;
+  if (!k && !h) return `No one you know works at ${name} yet; ${pl(n, 'person works', 'people work')} there, from their own public profiles.${fm}`;
+  const firstName = (r: DoorResponse['known'][number] | undefined) => r?.person.name ?? '';
+  const via = door.oneHop[0]?.viaPerson?.name;
+  // known: start with them; one hop only: name both ends ("Megan Alvizo, through Ved Thakar")
+  const start = k ? `start with ${firstName(door.known[0])}` : via ? `ask ${via} to introduce you to ${firstName(door.oneHop[0])}` : `start with ${firstName(door.oneHop[0])}`;
+  return `${pl(n, 'person works', 'people work')} at ${name}: ${[k ? `${k} you know` : '', h ? `${h} one hop away` : ''].filter(Boolean).join(' and ')}, so ${start}.${fm}`;
+}
+
+/** Door lead for a place, event or person from the graph: the counts, and who to start with. */
+export function doorLead(g: { people: Record<string, { name: string }> }, name: string, door: Pick<DoorResponse, 'known' | 'oneHop' | 'outside'>): string {
+  const k = door.known.length, h = door.oneHop.length, o = door.outside.length;
+  const parts = [k ? `${k} you know` : '', h ? `${h} one hop away` : '', o ? `${o} with a public role there` : ''].filter(Boolean);
+  const start = door.known[0] ? g.people[door.known[0].personId]?.name : door.oneHop[0] ? g.people[door.oneHop[0].via ?? door.oneHop[0].personId]?.name : null;
+  return `${pl(k + h + o, 'person', 'people')} can open ${name}: ${parts.join(', ')}.${start ? ` Start with ${start}.` : ''}`;
 }
 
 const ROLE_LINE = { host: 'Host', judge: 'Judge', participant: 'Has a project here', guest: 'Public guest' } as const;

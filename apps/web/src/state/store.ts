@@ -11,6 +11,10 @@ import type { Block, ChatAnswer, Step } from '@/catalog/blocks';
 import { world } from '@/world/instance';
 import { chunkLoaded } from './chunk';
 
+/** When something was last opened on screen (a person page, a card, a city event): a newer view beats the last answer as what "they" means. */
+import { openView, viewClock } from './view';
+export { viewClock };
+
 export type Phase = 'enter' | 'candidates' | 'building' | 'ready';
 
 export interface Answer {
@@ -26,7 +30,11 @@ export interface Answer {
   status: 'thinking' | 'done' | 'error';
   /** each person core says the answer names, to link the name to their page (core's mentions) */
   mentions?: { name: string; id: string; kind: 'person' }[];
+  /** what the answer was about (core's contextOf), sent with the next question so "them" and "there" resolve */
+  context?: ChatContext;
+  doneAt?: number;
 }
+type ChatContext = { people?: string[]; events?: string[]; places?: string[]; companies?: string[]; subject?: string | null };
 
 export interface RoomsState {
   phase: Phase;
@@ -484,6 +492,7 @@ export const useRooms = create<RoomsState>((set, get) => {
     },
 
     select(n) {
+      if (n) viewClock.at = Date.now();
       set({ selected: n, highlight: null });
     },
     hover(n) {
@@ -513,6 +522,12 @@ export const useRooms = create<RoomsState>((set, get) => {
     },
     ask(query, blocks) {
       const s = get();
+      // conversation memory: the last answer's people, events and places, and what is open on screen right now
+      const prev = s.answers.find((x) => x.status === 'done' && x.context);
+      const pv = openView.person();
+      const cityEvId = openView.event();
+      const view: NodeRef | null = pv ? { kind: 'person', id: pv } : s.selected && s.selected.kind !== 'niche' ? s.selected : cityEvId && s.graph?.events[cityEvId] ? { kind: 'event', id: cityEvId } : null;
+      const convo = { context: prev?.context ?? null, view, viewFirst: !!view && (!prev || viewClock.at > (prev.doneAt ?? 0)) };
       const id = answerId++;
       const a: Answer = { id, query, chips: s.chips, at: clock.now, steps: [], blocks: blocks ?? null, followUps: [], status: blocks ? 'done' : 'thinking' };
       set({ answers: [a, ...get().answers].slice(0, 4), chips: [], selected: null });
@@ -522,7 +537,7 @@ export const useRooms = create<RoomsState>((set, get) => {
         patch((x) => ({ steps: [...x.steps, st] }));
         world()?.pulse(st.nodes);
       };
-      const answer = (r: ChatAnswer) => patch(() => ({ blocks: r.blocks, followUps: r.followUps.slice(0, 3), status: 'done', mentions: Array.isArray(r.mentions) ? r.mentions : [] }));
+      const answer = (r: ChatAnswer) => patch(() => ({ blocks: r.blocks, followUps: r.followUps.slice(0, 3), status: 'done', mentions: Array.isArray(r.mentions) ? r.mentions : [], context: (r as { context?: ChatContext }).context, doneAt: Date.now() }));
       // the browser's own answer, paced on the clock like the agent's tool calls
       const local = () => {
         const { graph, index } = get();
@@ -532,7 +547,7 @@ export const useRooms = create<RoomsState>((set, get) => {
         clock.after(0.25 + r.steps.length * 0.5 + 0.1, () => answer(r.answer));
       };
       if (isFixture() || !s.sessionId) return local();
-      chatStream(s.sessionId, query, a.chips, {
+      chatStream(s.sessionId, query, a.chips, convo, {
         step,
         // the lead sentence shows at once; the rest of the card shimmers until the answer arrives
         lead: (l) => patch((x) => (x.status === 'thinking' && typeof l?.text === 'string' ? { blocks: [{ type: 'text', text: l.text }] } : {})),

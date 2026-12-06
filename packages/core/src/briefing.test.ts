@@ -3,6 +3,7 @@ import { briefingFor, briefingLead, briefingOf, MAX_DOORS, passDoor, rankDoors, 
 import type { Swarm } from './swarm';
 import type { Edge, Event, Graph, Person } from './types';
 import { swarmLine, swarmOf } from './swarm';
+import { networkSize } from './graph';
 import type { PassOut } from './streetpass';
 
 const door = (slot: Slot, over: Partial<Door> = {}): Door => ({
@@ -140,7 +141,8 @@ describe('briefing on a fresh session', () => {
     expect(b.lead).toBe('6 doors open.');
     expect(b.doors.find((d) => d.slot === 'pass')).toMatchObject({ tier: 'met', sample: true });
     expect(b.doors.find((d) => d.slot === 'company')).toMatchObject({ title: 'IBM', via: { personId: 'a' } });
-    expect(b.stats).toBe(swarmLine(state.totals));
+    // people and events are what is on the map (networkSize), the same numbers chat and status give; agents and sources are the swarm's
+    expect(b.stats).toBe(swarmLine({ ...state.totals, people: networkSize(fixture), events: Object.keys(fixture.events).length }));
     expect(b.settled).toBe(false);
 
     // same swarm state: served from the cache
@@ -152,7 +154,8 @@ describe('briefing on a fresh session', () => {
     expect(graphReads).toBe(2);
     if (!c.ready) throw new Error('expected a briefing');
     expect(c.settled).toBe(true);
-    expect(c.stats).toBe('135 agents read 3 sources and found 270 people and 135 events.');
+    expect(c.stats).toBe(swarmLine({ ...state.totals, people: networkSize(fixture), events: Object.keys(fixture.events).length }));
+    expect(c.stats).toMatch(/^135 agents read 3 sources and found /);
   });
 });
 

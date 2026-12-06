@@ -160,12 +160,14 @@ const post = (url: string, body: unknown, signal?: AbortSignal) =>
   fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal });
 
 /** POST /api/chat → SSE `step`… `answer` `done`. Returns a cancel function. */
-export function chatStream(sessionId: string, text: string, chips: NodeRef[], h: ChatHandlers): () => void {
+/** `context`: the last answer's people, events and places; `view`: what is open on screen (a person page, a card); `viewFirst`: it was opened after that answer. */
+export type ChatConvo = { context: unknown; view: NodeRef | null; viewFirst: boolean };
+export function chatStream(sessionId: string, text: string, chips: NodeRef[], convo: ChatConvo | null, h: ChatHandlers): () => void {
   const ac = new AbortController();
   let finished = false;
   const finish = () => { if (!finished) { finished = true; h.done(); } };
   (async () => {
-    const res = await post('/api/chat', { sessionId, text, chips }, ac.signal);
+    const res = await post('/api/chat', { sessionId, text, chips, ...(convo ?? {}) }, ac.signal);
     if (!res.ok || !res.body) throw new Error(`/api/chat → ${res.status}`);
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
     let buf = '';
