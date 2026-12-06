@@ -2027,3 +2027,89 @@ html.launching .su-app { visibility: hidden; }
   .swd-main small { display: none; }
   .sw-dock.big .swd-c { display: none; }
 }
+
+/* ---------- Landing v2: sparse type, the live city behind, one camera move on scroll ---------- */
+/* the real city behind the page drifts slowly, leans with the pointer, and comes closer when the box is focused */
+html.landing .world { transform-origin: 50% 55%; transform: translate(calc(var(--ld-mx, 0) * -14px), calc(var(--ld-my, 0) * -9px)) scale(var(--ld-z, 1.04)); transition: transform 1.2s var(--ease-out); animation: ldcity 48s ease-in-out infinite alternate; }
+html.landing.ld-focus .world { --ld-z: 1.1; }
+@keyframes ldcity { from { rotate: -1.2deg; } to { rotate: 1.2deg; } }
+.ld-wash { background:
+  radial-gradient(ellipse 38% 34% at 50% 50%, rgba(252,251,249,0.97) 0%, rgba(252,251,249,0.86) 60%, rgba(252,251,249,0.35) 100%),
+  radial-gradient(ellipse 75% 70% at 50% 50%, rgba(252,251,249,0) 55%, #fcfbf9 100%),
+  linear-gradient(to bottom, rgba(252,251,249,0) 75%, #fcfbf9 100%); }
+.ld-form h1 { font-size: clamp(40px, 5.4vw, 76px); line-height: 0.98; font-weight: 700; letter-spacing: -0.055em; max-width: 12.5em; }
+.ld-form h1 em { font-style: normal; color: var(--accent); }
+.ld-promise { margin: 22px 0 0; font-size: clamp(17px, 1.5vw, 21px); font-weight: 500; color: #3c3c44; letter-spacing: -0.015em; }
+.ld-box { width: min(560px, 100%); margin-top: 38px; }
+.ld-input { height: 72px; padding: 0 116px 0 30px; font-size: 21px; font-weight: 500; letter-spacing: -0.02em; box-shadow: 0 24px 60px rgba(20,20,30,0.16), 0 3px 10px rgba(20,20,30,0.06), inset 0 0 0 1px rgba(20,20,30,0.06); animation: ldbreathe 3.6s ease-in-out infinite; }
+.ld-input:focus { box-shadow: inset 0 0 0 2px var(--accent), 0 0 0 7px rgba(var(--acc),0.14), 0 24px 60px rgba(var(--acc),0.2), 0 3px 10px rgba(20,20,30,0.06); }
+@keyframes ldbreathe { 50% { box-shadow: 0 24px 64px rgba(var(--acc),0.22), 0 3px 10px rgba(20,20,30,0.06), inset 0 0 0 1px rgba(var(--acc),0.25); } }
+.ld-input:focus { animation: none; }
+.ld-go { right: 9px; top: 9px; width: 54px; height: 54px; background: var(--accent); }
+.ld-go:hover { background: var(--accent-ink); }
+.ld-loc { position: absolute; right: 70px; top: 18px; margin: 0; width: 36px; height: 36px; padding: 0; display: grid; place-items: center; border-radius: 50%; color: var(--faint); }
+.ld-loc.on { color: var(--accent); }
+.ld-loc:hover { background: rgba(20,20,30,0.05); color: var(--ink); }
+.ld-why { margin-top: 12px; }
+.ld-terms { margin-top: 0; font-size: 12px; color: var(--faint); }
+.ld-more { bottom: 22px; width: 36px; height: 36px; justify-content: center; border-radius: 50%; background: rgba(255,255,255,0.8); box-shadow: var(--shadow-xs); color: var(--ink); }
+/* Enter: the box folds into the orange point the launch grows from */
+.ld.entering .ld-form > :not(.ld-box) { opacity: 0; transition: opacity 0.35s; }
+.ld.entering .ld-box { width: 72px; transition: width 0.55s var(--ease-io); }
+.ld.entering .ld-input { padding: 0; color: transparent; animation: none; box-shadow: 0 0 0 0 rgba(var(--acc),0.4), 0 18px 40px rgba(var(--acc),0.3); }
+.ld.entering .ld-loc { opacity: 0; }
+.ld.entering .ld-go { right: 9px; }
+.ln { animation: lngrow 0.75s var(--ease-io) both; }
+@keyframes lngrow { from { clip-path: circle(0 at 50% 50%); } to { clip-path: circle(150% at 50% 50%); } }
+
+/* the story: one sticky stage, the camera moves as you scroll */
+.ld-story { display: block; padding: 0; height: 330vh; min-height: 0; background: #fcfbf9; }
+.ld-stick { position: sticky; top: 0; height: 100vh; overflow: hidden; }
+.ld-scanvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.ld-beat { position: absolute; left: max(40px, 7vw); top: 50%; translate: 0 -50%; width: min(380px, 34vw); height: 200px; pointer-events: none; }
+.ld-bt { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; opacity: 0; translate: 0 18px; transition: opacity 0.5s var(--ease-out), translate 0.6s var(--ease-out); }
+.ld-bt.on { opacity: 1; translate: 0 0; }
+.ld-bn { font-size: 13px; font-weight: 700; color: var(--accent); letter-spacing: 0.04em; }
+.ld-bt h2 { margin: 8px 0 0; font-size: clamp(30px, 3.4vw, 48px); line-height: 1; font-weight: 700; letter-spacing: -0.045em; }
+.ld-bt p { margin: 12px 0 0; font-size: 16px; color: var(--muted); }
+.ld-msg { position: absolute; right: max(40px, 8vw); top: 50%; width: min(340px, 32vw); padding: 16px 18px; border-radius: var(--r-lg); background: #fff; box-shadow: 0 24px 60px rgba(20,20,30,0.14), inset 0 0 0 1px var(--hair); opacity: 0; translate: 0 calc(-50% + 24px); transition: opacity 0.5s, translate 0.6s var(--ease-out); }
+.ld-msg.on { opacity: 1; translate: 0 -50%; }
+.ld-msg-to { display: flex; gap: 6px; align-items: baseline; font-size: 12px; color: var(--muted); padding-bottom: 8px; border-bottom: 1px solid var(--hair); }
+.ld-msg-to b { color: var(--ink); }
+.ld-msg-to span { margin-left: auto; font-size: 11px; color: var(--faint); }
+.ld-msg p { margin: 10px 0 12px; min-height: 66px; font-size: 15px; line-height: 1.45; letter-spacing: -0.01em; }
+.ld-steps { position: absolute; right: 22px; top: 50%; translate: 0 -50%; margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px; }
+.ld-steps li { width: 6px; height: 6px; border-radius: 50%; background: rgba(20,20,30,0.15); transition: background 0.3s, scale 0.3s; }
+.ld-steps li.on { background: var(--accent); }
+.ld-end { position: relative; z-index: 2; min-height: 70vh; padding: 60px 24px; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #fcfbf9; }
+.ld-nums { display: flex; gap: clamp(24px, 6vw, 88px); opacity: 0; transition: opacity 0.6s; }
+.ld-nums.on { opacity: 1; }
+.ld-nums div { display: flex; flex-direction: column; align-items: center; }
+.ld-nums b { font-size: clamp(40px, 5.6vw, 80px); font-weight: 700; letter-spacing: -0.05em; line-height: 1; }
+.ld-nums span { margin-top: 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.ld-end .ld-privacy { margin-top: 40px; color: var(--faint); }
+.ld-end .ld-back { margin-top: 22px; }
+@media (max-width: 700px) {
+  .ld-form h1 { font-size: 38px; }
+  .ld-promise { font-size: 16px; margin-top: 16px; }
+  .ld-box { margin-top: 28px; }
+  .ld-input { height: 62px; font-size: 18px; padding: 0 100px 0 22px; }
+  .ld-go { width: 46px; height: 46px; top: 8px; right: 8px; }
+  .ld-loc { right: 58px; top: 13px; }
+  .ld.entering .ld-box { width: 62px; }
+  .ld-story { height: 300vh; }
+  .ld-beat { left: 20px; right: 20px; width: auto; top: 76px; translate: none; height: 120px; }
+  .ld-bt { justify-content: flex-start; }
+  .ld-bt h2 { font-size: 30px; }
+  .ld-bt p { font-size: 14px; margin-top: 8px; }
+  .ld-msg { left: 20px; right: 20px; width: auto; top: auto; bottom: 40px; translate: 0 24px; }
+  .ld-msg.on { translate: 0 0; }
+  .ld-msg p { font-size: 14px; min-height: 60px; }
+  .ld-steps { right: 10px; }
+  .ld-nums { display: grid; grid-template-columns: 1fr 1fr; gap: 28px 40px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html.landing .world { animation: none; transition: none; transform: none; }
+  .ld-input, .ln { animation: none; }
+  .ld-bt, .ld-msg { transition: none; }
+}
