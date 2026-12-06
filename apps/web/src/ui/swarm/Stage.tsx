@@ -150,6 +150,9 @@ function Lanes({ agents, width }: { agents: SwarmAgent[]; width: number }) {
 const fmtTokens = (v: number) => (v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e4 ? `${Math.round(v / 1e3)}k` : v.toLocaleString('en-CA'));
 const fmtLeft = (ms: number) => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
+/** the dock says "Finishing" only this close to the run's deadline (or once the server says it is ending) */
+const FINISHING_MS = 15_000;
+
 /** After the map opens the run keeps going: a docked strip with its live counters; a click opens the stage. */
 export function SwarmDock({ swarm }: { swarm: Swarm }) {
   const [open, setOpen] = useState(false);
@@ -158,22 +161,32 @@ export function SwarmDock({ swarm }: { swarm: Swarm }) {
   const run = swarm.run;
   const t = swarm.totals;
   const fleet = useFleet(swarm);
-  // something running is live; otherwise only a run that has not said it is finished and has time left
-  // (a finished run with nothing running shows no "0 of 0 working"; once the server says the run is
-  // finished, lanes the event stream never saw close are not counted as still running)
-  const busy = run?.active !== false && (t.running > 0 || (!!fleet && fleet.totals.active > 0));
-  const left = Math.max(run?.endsAt ?? 0, fleet?.endsAt ?? 0) > now;
-  const live = busy || (run?.active !== false && left);
+  // The server's run is the truth. Once it says the run is ending (active: false), only slots it still
+  // reports in use keep the dock up (lanes the event stream never saw close do not). Before that,
+  // anything running, or a run with time left, is live.
+  const ending = run?.active === false;
+  const serverBusy = (run?.inUse ?? 0) > 0;
+  const streamBusy = t.running > 0 || (!!fleet && fleet.totals.active > 0);
+  const busy = ending ? serverBusy : streamBusy || serverBusy;
+  const endsAt = Math.max(run?.endsAt ?? 0, fleet?.endsAt ?? 0) || null;
+  const left = endsAt != null && endsAt > now;
+  const live = busy || (!ending && left);
   useEffect(() => { if (!live) return; const id = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(id); }, [live]);
   if (!live && !open) return null;
+  // what the run is doing: starting (no slot in use yet), reading, or finishing (the server says it is
+  // ending, or its last seconds)
+  const working = Math.max(fleet ? fleet.totals.active : t.running, run?.inUse ?? 0);
+  const width = run?.width ?? fleet?.width ?? null;
+  const state: 'start' | 'read' | 'end' = ending || (endsAt != null && endsAt - now < FINISHING_MS) ? 'end' : working > 0 ? 'read' : 'start';
+  const label = state === 'end' ? 'Finishing' : state === 'read' ? 'Still reading' : width != null ? `Dispatching ${width} agents` : 'Dispatching agents';
   const pages = swarm.agents.filter((a) => a.status === 'done' || a.status === 'cached').length;
   return (
     <>
       {live && typeof document !== 'undefined' && createPortal(
         fleet ? (
           <button type="button" className="sw-dock big" onClick={() => setOpen(true)} aria-label="Open the live agents">
-            <span className="swd-live"><span className="sw-pdot live" />{fleet.totals.active > 0 ? 'Still reading' : 'Finishing'}</span>
-            <span className="swd-main"><b className="tnum"><Counter value={fleet.totals.active} /></b><span>of <b className="tnum">{run?.width ?? fleet.width}</b> agents working<small>on {run?.gpuLabel ?? 'TELUS GPUs'}</small></span></span>
+            <span className={`swd-live s-${state}`}><span className="sw-pdot live" />{label}</span>
+            <span className="swd-main"><b className="tnum"><Counter value={working} /></b><span>of <b className="tnum">{width ?? fleet.width}</b> agents working<small>on {run?.gpuLabel ?? 'TELUS GPUs'}</small></span></span>
             <span className="swd-c"><b className="tnum">{fmtTokens(run?.tokens ?? fleet.totals.tokens)}</b> tokens</span>
             <span className="swd-c"><b className="tnum"><Counter value={fleet.totals.fetches} /></b> pages</span>
             <span className="swd-c"><b className="tnum"><Counter value={fleet.totals.verified} /></b> verified ties</span>
@@ -181,8 +194,8 @@ export function SwarmDock({ swarm }: { swarm: Swarm }) {
           </button>
         ) :
         <button type="button" className="sw-dock big" onClick={() => setOpen(true)} aria-label="Open the live agents">
-          <span className="swd-live"><span className="sw-pdot live" />{t.running > 0 ? 'Still reading' : 'Finishing'}</span>
-          <span className="swd-main"><b className="tnum"><Counter value={t.running} /></b><span>of <b className="tnum"><Counter value={t.agents} /></b> agents working</span></span>
+          <span className={`swd-live s-${state}`}><span className="sw-pdot live" />{label}</span>
+          <span className="swd-main"><b className="tnum"><Counter value={working} /></b><span>of <b className="tnum"><Counter value={width ?? t.agents} /></b> agents working</span></span>
           <span className="swd-c"><b className="tnum"><Counter value={pages} /></b> pages</span>
           {run?.tokens != null && <span className="swd-c"><b className="tnum">{fmtTokens(run.tokens)}</b> tokens</span>}
           {graph && <span className="swd-c"><b className="tnum"><Counter value={graph.edges.length} /></b> ties</span>}
