@@ -7,6 +7,7 @@ import { startLoop } from '@/world/loop';
 import { installSprings } from './springs';
 import { Candidates } from './EntryScreen';
 import { Landing } from './Landing';
+import { SignUpBlock } from './SignUp';
 import { Launch } from './Launch';
 import { SourcesPanel } from './Panels';
 import { ConnectionCard } from './ConnectionCard';
@@ -84,6 +85,13 @@ function IntroListener() {
   return <div className={`toast ${msg ? 'on' : ''}`}>{msg}</div>;
 }
 
+/** The sign-up block, top right of the app once a world is open. */
+function AppSignUp() {
+  const phase = useRooms((s) => s.phase);
+  if (phase !== 'building' && phase !== 'ready') return null;
+  return <div className="su-app"><SignUpBlock /></div>;
+}
+
 export function Rooms() {
   const [mounted, setMounted] = useState(false);
   useEffect(() => {
@@ -108,6 +116,7 @@ export function Rooms() {
         <HereNow />
         <IntroListener />
         <StreetPassToast />
+        <AppSignUp />
       </div>
       <Lightbox />
       <Candidates />
