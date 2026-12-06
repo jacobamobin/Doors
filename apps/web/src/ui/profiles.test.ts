@@ -18,5 +18,5 @@ test('own profiles: only a row says read; other people\'s pages do not count', (
     { kind: 'instagram profile', label: 'Reading Instagram: jacob', status: 'failed', title: 'Log in to Instagram', url: 'https://instagram.com/jacob', depth: 0 },
   ];
   const p = ownProfiles(rows, { Devpost: 'https://devpost.com/jacobamobin', GitHub: 'jacobamobin' });
-  assert.deepEqual(p.map((x) => x.state), ['recalled', 'read', 'none', 'blocked']);
+  assert.deepEqual(p.map((x) => x.state), ['recalled', 'read', 'none', 'blocked', 'none']);
 });

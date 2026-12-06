@@ -80,6 +80,8 @@ export function sourceOf(url: string | null, agent = ''): string {
   if (/lu\.?ma|luma/.test(s)) return 'Luma';
   if (/github/.test(s)) return 'GitHub';
   if (/linkedin/.test(s)) return 'LinkedIn';
+  if (/instagram/.test(s)) return 'Instagram';
+  if (/tiktok/.test(s)) return 'TikTok';
   if (/eventbrite/.test(s)) return 'Eventbrite';
   return host ? host.split('.').slice(-2, -1)[0].replace(/^\w/, (c) => c.toUpperCase()) : 'Web';
 }

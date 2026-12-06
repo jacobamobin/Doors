@@ -10,6 +10,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createBeadRenderer, type Bead, type BeadRenderer } from './gpu';
+import { laneLine } from '../profiles';
 import type { Swarm, SwarmAgent } from './data';
 import { SwarmStage } from './Stage';
 
@@ -80,7 +81,7 @@ function Readout({ swarm, visible }: { swarm: Swarm; visible: (a: SwarmAgent) =>
           return (
             <li key={a.id} className={`sw-row s-${a.status}`}>
               <i className="sw-dot" />
-              <span className="sw-lb"><b>{VERB[a.status]} {a.source}</b>{(() => { const l = a.label.replace(/^Reading\s+/i, '').replace(new RegExp(`^${a.source.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*`, 'i'), ''); return l && l !== a.source ? `: ${l}` : ''; })()}</span>
+              <span className="sw-lb">{laneLine(a.label) ? <b>{laneLine(a.label)}</b> : <><b>{VERB[a.status]} {a.source}</b>{(() => { const l = a.label.replace(/^Reading\s+/i, '').replace(new RegExp(`^${a.source.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*`, 'i'), ''); return l && l !== a.source ? `: ${l}` : ''; })()}</>}</span>
               <span className="sw-meta tnum">
                 {a.status === 'cached' ? <em className="sw-mem">memory</em> : a.ms != null && a.status !== 'running' ? secs(a.ms) : null}
                 {what ? <>{a.status === 'cached' || (a.ms != null && a.status !== 'running') ? ' · ' : ''}{what}</> : null}

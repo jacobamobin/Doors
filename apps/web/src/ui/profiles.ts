@@ -1,17 +1,18 @@
 /**
- * Your own four profiles (Devpost, GitHub, LinkedIn, Instagram) and what the run's rows say about each, and
+ * Your own profiles (Devpost, GitHub, LinkedIn, Instagram, TikTok) and what the run's rows say about each, and
  * plain-language lines for an agent row. Pure, so it can be tested.
  */
 
 export type ProfileState = 'read' | 'recalled' | 'reading' | 'blocked' | 'failed' | 'none';
 export interface ProfileRow { kind: string; label: string; status: string; url?: string | null; title?: string | null; depth?: number }
-export interface Profile { site: 'Devpost' | 'GitHub' | 'LinkedIn' | 'Instagram'; host: string; state: ProfileState; url: string | null }
+export interface Profile { site: 'Devpost' | 'GitHub' | 'LinkedIn' | 'Instagram' | 'TikTok'; host: string; state: ProfileState; url: string | null }
 
 const SITES: { site: Profile['site']; host: string; re: RegExp }[] = [
   { site: 'Devpost', host: 'devpost.com', re: /devpost\.com/i },
   { site: 'GitHub', host: 'github.com', re: /github\.com/i },
   { site: 'LinkedIn', host: 'linkedin.com', re: /linkedin\.com/i },
   { site: 'Instagram', host: 'instagram.com', re: /instagram\.com/i },
+  { site: 'TikTok', host: 'tiktok.com', re: /tiktok\.com/i },
 ];
 
 const handleOf = (v: string | null | undefined) => (v ? v.replace(/^https?:\/\/(www\.)?[^/]+\//i, '').replace(/^@/, '').split(/[/?#]/)[0].toLowerCase() : '');
@@ -28,7 +29,7 @@ export function ownProfiles(rows: ProfileRow[], handles: Partial<Record<Profile[
       if ((r.depth ?? 0) > 1) return false;
       const onSite = (r.url && re.test(r.url)) || new RegExp(`^${site} profile$`, 'i').test(r.kind);
       if (!onSite) return false;
-      const path = r.url ? r.url.replace(/^https?:\/\/(www\.)?[^/]+\/?/i, '') : '';
+      const path = r.url ? r.url.replace(/^https?:\/\/(www\.)?[^/]+\/?/i, '').replace(/^@/, '') : '';
       const profileish = /profile/i.test(r.kind) || /^(in\/)?[^/?#]+\/?$/.test(path);
       if (!profileish) return false;
       if (want && r.url) return handleOf(r.url.replace(/\/in\//i, '/')) === want;
