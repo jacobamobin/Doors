@@ -2593,3 +2593,40 @@ html.presenter-hold .pr-hint.held i { animation-play-state: running !important; 
 /* a page being read is an orange ring, still (no pulse); its spoke dashed, still */
 .sr-dot.d-live { animation: srfly 0.3s var(--ease-out) both; }
 .sr-spoke.live { animation: none; }
+
+/* ── quiet ─────────────────────────────────────────────────────────────────────────────────────────────
+   Linear / Apple Maps / Things, not "AI": no glows, halos, soft orange shadows or pulsing rings at rest;
+   shadows are a crisp hairline or a small neutral lift; buttons are near-black or outlined with a 7 px
+   radius (not pills); orange is an accent only (a dot, an underline, a count, a tier tag). */
+.btn.primary, .btn.accent, .btn.xs.accent, .btn.sm.accent { background: #17171c; color: #fff; box-shadow: none; border-radius: 7px; }
+.btn.primary:hover:not(:disabled), .btn.accent:hover:not(:disabled), .btn.xs.accent:hover:not(:disabled) { background: #2c2c34; }
+.btn.primary:not(:disabled) { animation: none; }
+.btn, .btn.sm, .btn.xs { border-radius: 7px; }
+.btn.draft { display: inline-flex; align-items: center; gap: 6px; background: #fff; color: var(--ink); box-shadow: inset 0 0 0 1px rgba(20,20,30,0.14); }
+.btn.draft:hover:not(:disabled) { background: #fff; box-shadow: inset 0 0 0 1px rgba(20,20,30,0.32); }
+.btn.draft svg { flex: none; border-radius: 3px; }
+.door-tile .dt-act, .door-tile.t-oneHop .dt-act { border-radius: 6px; background: #17171c; }
+.lnb-open { border-radius: 8px; box-shadow: none; }
+.lnb-open:hover { transform: none; box-shadow: none; background: #2c2c34; }
+.ld-go { box-shadow: none; }
+.ask .go:hover { background: #2c2c34; }
+/* glows and halos at rest */
+.sg.glow { animation: sgin var(--spring-pop-ms) var(--spring-pop) both; }
+.ask.pulse { animation: none; }
+.entry::before { display: none; }
+.entry .brandline i::after, .herenow .pin::after { display: none; }
+.door-tile.arrived { animation: doorarrive 0.3s var(--ease-out) both; }
+.dh-light { box-shadow: none; }
+.dh-spill { display: none; }
+.t-known .dt-door::before { background: var(--accent); opacity: 0.85; }
+/* soft orange shadows to a crisp hairline */
+.ld-input { box-shadow: inset 0 0 0 1px rgba(20,20,30,0.12); }
+/* tags: a small radius, not pills */
+.dt-tier, .pv-tier, .sp-tag { border-radius: 5px; }
+/* logos: a plain white plate with a hairline (the mark carries the colour) */
+.lp-ic, .lt-ic, .bp-ic { background: #fff; box-shadow: inset 0 0 0 1px rgba(20,20,30,0.08); }
+.lp-ic svg, .lt-ic svg, .bp-ic svg { display: block; }
+.lp-reading .lp-ic { animation: none; }
+.pv-ic { background: none; width: auto; height: auto; }
+.pv-ic svg, .pv-ic img { display: block; border-radius: 4px; }
+.pv-ic i { font-style: normal; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 4px; background: var(--ink); color: #fff; font-size: 10px; font-weight: 700; }

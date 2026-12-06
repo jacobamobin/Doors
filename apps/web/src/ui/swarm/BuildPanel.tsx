@@ -8,11 +8,11 @@
 import { useMemo } from 'react';
 import { useRooms } from '@/state/store';
 import { Counter } from '../Panels';
-import { useImg } from '../useImg';
+import { SiteLogo } from '../SiteLogo';
 import { laneLine, ownProfiles, panelProfiles, PROFILE_WORDS, type Profile, type ProfileState } from '../profiles';
 import { cleanMsg } from '../format';
 import { siteLabel, type Swarm, type SwarmAgent } from './data';
-import { iconSrc } from './Cloud';
+
 import { pageTitle } from './Stage';
 import { fmtRate } from './Fleet';
 
@@ -25,8 +25,7 @@ const looksLikeUrl = (s: string) => /^(https?:\/\/|www\.)|^[\w-]+(\.[\w-]+)+(\/\
 const TONE: Record<ProfileState, 'ok' | 'mem' | 'live' | 'no' | 'off'> = { read: 'ok', recalled: 'mem', reading: 'live', blocked: 'no', failed: 'no', unread: 'off', unconfirmed: 'off', notlinked: 'off', none: 'off' };
 
 function SiteIcon({ host, name }: { host: string | null; name: string }) {
-  const src = useImg(host ? iconSrc(host) : null);
-  return <span className="bp-ic" aria-hidden>{src ? <img src={src} alt="" /> : name.charAt(0)}</span>;
+  return <SiteLogo site={name} host={host} size={16} className="bp-ic" />;
 }
 
 const Ico = ({ d }: { d: string }) => <svg width="14" height="14" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" aria-hidden><path d={d} /></svg>;

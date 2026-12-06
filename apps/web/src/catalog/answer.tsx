@@ -69,7 +69,7 @@ function DraftBlock({ name, children }: { name: string | null; children: ReactNo
   const [open, setOpen] = useState(true);
   return (
     <div className="c-draft">
-      <button className={`btn sm ${open ? '' : 'accent'}`} onClick={() => setOpen(!open)}>{open ? 'Hide draft' : `Draft message${name ? ` to ${name.split(' ')[0]}` : ''}`}</button>
+      <button className="btn sm draft" onClick={() => setOpen(!open)}>{open ? 'Hide draft' : `Draft message${name ? ` to ${name.split(' ')[0]}` : ''}`}</button>
       {open && children}
     </div>
   );
@@ -127,7 +127,6 @@ function Trail({ answer }: { answer: Answer }) {
           <div key={i} className={`tstep ${live ? 'live' : ''}`} onClick={() => world()?.pulse(s.nodes)}>
             <span className={`dot ${live ? 'live' : 'ok'}`} />
             <span className="tl" title={cleanMsg(s.label)}>{cleanMsg(s.label)}</span>
-            {s.nodes.length > 1 && <span className="tn">{s.nodes.length}</span>}
           </div>
         );
       })}

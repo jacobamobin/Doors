@@ -1,4 +1,5 @@
 'use client';
+import { brandPaths } from './brands';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
 import { clock } from '@/state/clock';
@@ -194,8 +195,7 @@ function Favicon({ url }: { url: string }) {
   }, [url]);
   return (
     <span className="fav">
-      <i>{host.replace(/^www\./, '')[0]?.toUpperCase()}</i>
-      {src && <img src={src} alt="" />}
+      {brandPaths(host) ? <svg viewBox="0 0 24 24" width="14" height="14">{brandPaths(host)}</svg> : <><i>{host.replace(/^www\./, '')[0]?.toUpperCase()}</i>{src && <img src={src} alt="" />}</>}
     </span>
   );
 }
