@@ -89,6 +89,9 @@ export async function pickCandidate(sessionId: string, candidateId: string): Pro
     await markPresence(sessionId, person.id, s.lat, s.lng, !!s.test);
     if (cand.devpost) await enqueue(jobs, sessionId, { kind: 'devpost_profile', key: cand.devpost.toLowerCase(), payload: { username: cand.devpost } }, 0);
     if (cand.github) await enqueue(jobs, sessionId, { kind: 'github_profile', key: cand.github.toLowerCase(), payload: { login: cand.github } }, 0);
+    // Their public GitHub relationships as ties (in the background: depth 3 never holds ready). Keyed by person, so a returning viewer's cached run links its people at once.
+    const [gh] = await db`select github from people where id = ${person.id}`.catch(() => []);
+    if (gh?.github) await enqueue(jobs, sessionId, { kind: 'github_ties', key: person.id, payload: { personId: person.id, login: gh.github } }, 3);
     // Events the owner is registered for that have not ended (HackAI) are part of ready; finished ones arrive in the background after it.
     await enqueueRemembered(sessionId, person.id, 'front');
     await db`update sessions set status = 'building' where id = ${sessionId}`;

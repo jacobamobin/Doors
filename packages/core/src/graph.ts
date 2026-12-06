@@ -30,6 +30,8 @@ class Index {
   placesOf = new Map<string, Set<string>>();
   /** StreetPass ties (talked or longer) between the owner and someone: person id -> evidence. */
   met = new Map<string, { other: string; ev: Ev }[]>();
+  /** Public-data ties between two people (TIE_KINDS: shared GitHub repo, mutual follow, small org, coworkers, same program): person id -> evidence. */
+  tied = new Map<string, { other: string; ev: Ev }[]>();
 
   constructor(readonly g: Graph) {
     const add = <T>(m: Map<string, T[]>, k: string, v: T) => m.set(k, [...(m.get(k) ?? []), v]);
@@ -47,6 +49,10 @@ class Index {
       } else if (ATTEND.has(e.kind) && e.src.kind === 'person' && e.dst.kind === 'event') {
         nest(this.atEvent, e.dst.id, e.src.id, e);
         set(this.eventsOf, e.src.id, e.dst.id);
+      } else if (TIE_KINDS.has(e.kind) && e.src.kind === 'person' && e.dst.kind === 'person' && e.src.id !== e.dst.id) {
+        const ev: Ev = { text: e.evidence, sourceUrl: e.sourceUrl, w: weight(e) };
+        add(this.tied, e.src.id, { other: e.dst.id, ev });
+        add(this.tied, e.dst.id, { other: e.src.id, ev });
       } else if (e.kind === 'works_at' && e.src.kind === 'person' && e.dst.kind === 'place') {
         nest(this.atPlace, e.dst.id, e.src.id, e);
         set(this.placesOf, e.src.id, e.dst.id);
@@ -66,6 +72,7 @@ class Index {
     for (const ev of this.eventsOf.get(id) ?? []) for (const o of this.atEvent.get(ev)!.keys()) out.add(o);
     for (const pl of this.placesOf.get(id) ?? []) for (const o of this.atPlace.get(pl)!.keys()) out.add(o);
     for (const m of this.met.get(id) ?? []) out.add(m.other);
+    for (const m of this.tied.get(id) ?? []) out.add(m.other);
     out.delete(id);
     for (const o of [...out]) if (!(o in this.g.people)) out.delete(o);
     return out;
@@ -93,9 +100,18 @@ class Index {
       out.push({ text: `Both work at ${name}`, sourceUrl: theirs.sourceUrl, w: weight(theirs) });
     }
     for (const m of this.met.get(a) ?? []) if (m.other === b) out.push({ ...m.ev });
+    for (const m of this.tied.get(a) ?? []) if (m.other === b) out.push({ ...m.ev });
     return out;
   }
 }
+
+/**
+ * Person-to-person ties from public data that make someone known (strongest first): both contribute to a small GitHub repo, follow each
+ * other on GitHub, are public members of a small GitHub org, worked at the same company at overlapping dates, or were in the same program.
+ * A one-way GitHub follow ('follows') is not one of them.
+ */
+export const TIE_KINDS = new Set(['collaborator', 'mutual_follow', 'same_org', 'coworker', 'classmate']);
+const TIE_RANK = ['collaborator', 'coworker', 'mutual_follow', 'classmate', 'same_org'];
 
 /** An event with this many attendees or more is "a big room": sharing it is not knowing someone. */
 export const SMALL_EVENT_MAX = 60;
@@ -126,6 +142,10 @@ export function knowsWhy(input: Graph): Map<string, string> {
   const out = new Map<string, string>();
   const put = (id: string, why: string) => { if (id !== g.meId && !out.has(id)) out.set(id, why); };
   for (const e of idx.teammates.get(g.meId) ?? []) put(e.src.id === g.meId ? e.dst.id : e.src.id, e.evidence);
+  // Public-data ties (strongest kind first), after teammates.
+  for (const e of [...g.edges].filter((x) => TIE_KINDS.has(x.kind) && x.src.kind === 'person' && x.dst.kind === 'person').sort((x, y) => TIE_RANK.indexOf(x.kind) - TIE_RANK.indexOf(y.kind))) {
+    if (e.src.id === g.meId) put(e.dst.id, e.evidence); else if (e.dst.id === g.meId) put(e.src.id, e.evidence);
+  }
   for (const e of g.edges) {
     if (!e.confirmed || e.src.kind !== 'person' || e.dst.kind !== 'person') continue;
     if (e.src.id === g.meId) put(e.dst.id, e.evidence || 'Confirmed connection'); else if (e.dst.id === g.meId) put(e.src.id, e.evidence || 'Confirmed connection');
@@ -257,7 +277,7 @@ export interface DoorRow {
 }
 export interface DoorAnswer { known: DoorRow[]; oneHop: DoorRow[]; outside: DoorRow[] }
 
-const TIE_KINDS = new Set(['attended', 'hosted', 'works_at', 'role_at']);
+const TARGET_TIE_KINDS = new Set(['attended', 'hosted', 'works_at', 'role_at']);
 
 /** Evidence of each person's tie to a target. For persons, ties are adjacency. */
 function ties(idx: Index, target: NodeRef): Map<string, Ev[]> {
@@ -280,7 +300,7 @@ function ties(idx: Index, target: NodeRef): Map<string, Ev[]> {
     if (pid) placeIds.add(pid);
   }
   for (const e of g.edges) {
-    if (e.src.kind !== 'person' || !TIE_KINDS.has(e.kind)) continue;
+    if (e.src.kind !== 'person' || !TARGET_TIE_KINDS.has(e.kind)) continue;
     const hit = (e.dst.kind === 'place' && placeIds.has(e.dst.id)) || (e.dst.kind === 'event' && eventIds.has(e.dst.id));
     if (hit) push(e.src.id, { text: e.evidence, sourceUrl: e.sourceUrl, w: weight(e) });
   }
