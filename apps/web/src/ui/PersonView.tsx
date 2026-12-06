@@ -139,9 +139,14 @@ export function PersonView() {
             <div className={`pv-conn t-${tv.tier}`}>
               <div className="pv-conn-top">
                 <span className="pv-tier">{TIER[tv.tier]}</span>
-                {tv.via.length > 0 && <span className="pv-via">via {tv.via.slice(0, 2).map((v, i) => <span key={v.id}>{i > 0 && ', '}<button type="button" className="pv-link" onClick={() => open(v.id)}>{first(v.name)}</button></span>)}</span>}
+                <span className="pv-route" aria-label={tv.via.length ? `You, via ${tv.via.map((v) => v.name).join(', ')}, to ${d.person.name}` : `You to ${d.person.name}`}>
+                  <Avatar name={graph?.people[graph.meId]?.name ?? 'You'} photoUrl={graph?.people[graph.meId]?.photoUrl ?? null} size={26} kind="me" />
+                  {tv.via.slice(0, 1).map((v) => <span key={v.id} className="pv-hop"><i className={tv.tier} /><button type="button" className="pv-viaf" onClick={() => open(v.id)} title={`Open ${v.name}`}><Avatar name={v.name} photoUrl={graph?.people[v.id]?.photoUrl ?? null} size={26} kind="known" /><small>{first(v.name)}</small></button></span>)}
+                  <i className={tv.tier} />
+                  <Avatar name={d.person.name} photoUrl={d.person.photo} size={26} kind={tv.tier === 'outside' ? 'outside' : undefined} />
+                </span>
               </div>
-              {tv.evidence[0] && <p className="pv-ev">{tv.evidence[0].text}</p>}
+              {tv.evidence[0] && <p className="pv-ev one" title={tv.evidence[0].text}>{tv.evidence[0].text}</p>}
               {action && <button type="button" className="btn primary pv-act" onClick={() => ask(action.q)}>{action.label}</button>}
             </div>
           )}
@@ -149,14 +154,14 @@ export function PersonView() {
 
           <Sect title="Socials" show={d.socials.length > 0}>
             <div className="pv-chips">
-              {d.socials.map((s) => <a key={s.url} className="pv-chip" href={s.url} target="_blank" rel="noreferrer"><b>{SOCIAL[s.kind]}</b>{s.handle && <span>{s.handle}</span>}<Ext /></a>)}
+              {d.socials.map((s) => <a key={s.url} className="pv-chip" href={s.url} target="_blank" rel="noreferrer" title={`${SOCIAL[s.kind]}${s.handle ? `: ${s.handle}` : ''}`} aria-label={`${SOCIAL[s.kind]}${s.handle ? ` ${s.handle}` : ''} (opens in a new tab)`}><i className={`pv-ic k-${s.kind}`} aria-hidden>{SOCIAL[s.kind].charAt(0)}</i>{s.handle ? <span>{s.handle}</span> : <span>{SOCIAL[s.kind]}</span>}</a>)}
             </div>
           </Sect>
 
           <Sect title="Work and school" show={d.roles.length + d.schools.length > 0}>
-            <ul className="pv-list">
-              {d.roles.map((r, i) => <li key={`r${i}`}><b>{r.title ? `${r.title}, ` : ''}{r.company}</b><span>{span(r.start, r.end)}</span></li>)}
-              {d.schools.map((s, i) => <li key={`s${i}`}><b>{s.school}</b><span>{span(s.start, s.end)}</span></li>)}
+            <ul className="pv-tl">
+              {d.roles.map((r, i) => <li key={`r${i}`} className="k-work" title={`${r.title ? `${r.title}, ` : ''}${r.company}`}><i aria-hidden /><b>{r.company}</b><span>{r.title ?? ''}</span><em className="tnum">{span(r.start, r.end)}</em></li>)}
+              {d.schools.map((s, i) => <li key={`s${i}`} className="k-school" title={s.school}><i aria-hidden /><b>{s.school}</b><span /><em className="tnum">{span(s.start, s.end)}</em></li>)}
             </ul>
           </Sect>
 
@@ -165,7 +170,7 @@ export function PersonView() {
               {d.projects.slice(0, 8).map((p) => (
                 <li key={p.id}>
                   <div className="pv-pt"><a href={p.url} target="_blank" rel="noreferrer"><b>{p.name}</b><Ext /></a>{p.prizes.length > 0 && <span className="pv-prize">{p.prizes[0]}</span>}</div>
-                  {(p.tagline || p.event) && <p>{p.tagline}{p.tagline && p.event ? ' · ' : ''}{p.event?.name}</p>}
+                  {(p.tagline || p.event) && <p className="one" title={p.tagline ?? undefined}>{p.event?.name ? <span className="pv-evt">{p.event.name}</span> : null}{p.tagline}</p>}
                   {p.teammates.length > 0 && <div className="pv-faces sm">{p.teammates.filter((t) => t.id !== id).slice(0, 6).map((t) => <Face key={t.id} id={t.id} name={t.name} photo={t.photo} />)}</div>}
                 </li>
               ))}
@@ -173,8 +178,8 @@ export function PersonView() {
           </Sect>
 
           <Sect title="Events" show={d.events.length > 0}>
-            <ul className="pv-list">
-              {d.events.slice(0, 10).map((e) => <li key={e.id}><a href={e.url} target="_blank" rel="noreferrer"><b>{e.name}</b></a><span>{ROLE[e.role]}{e.date ? ` · ${year(e.date)}` : ''}</span></li>)}
+            <ul className="pv-tl">
+              {d.events.slice(0, 10).map((e) => <li key={e.id} className={`k-ev r-${e.role}`}><i aria-hidden /><a href={e.url} target="_blank" rel="noreferrer" title={e.name}><b>{e.name}</b></a><span className="pv-role">{ROLE[e.role]}</span><em className="tnum">{e.date ? year(e.date) : ''}</em></li>)}
             </ul>
           </Sect>
 
@@ -183,23 +188,24 @@ export function PersonView() {
           </Sect>
 
           <Sect title="What you share" show={!!tv && tv.tier !== 'self' && (tv.sharedEvents.length + tv.mutualPeople.length + sharedProjects.length > 0)}>
-            <ul className="pv-list">
-              {sharedProjects.map((p) => <li key={p.id}><b>Built {p.name} together</b><span>{p.event?.name ?? ''}</span></li>)}
-              {tv?.sharedEvents.map((e) => <li key={e.id}><b>Both at {e.name}</b><span>{e.date ? year(e.date) : ''}</span></li>)}
-            </ul>
-            {tv && tv.mutualPeople.length > 0 && <p className="pv-mut">You both know {tv.mutualPeople.slice(0, 4).map((m, i) => <span key={m.id}>{i > 0 && ', '}<button type="button" className="pv-link" onClick={() => open(m.id)}>{first(m.name)}</button></span>)}{tv.mutualPeople.length > 4 ? ` and ${tv.mutualPeople.length - 4} more` : ''}</p>}
+            <div className="pv-shares">
+              {sharedProjects.map((p) => <span key={p.id} className="pv-share k-proj" title={`Built ${p.name} together`}><i aria-hidden />{p.name}</span>)}
+              {tv?.sharedEvents.map((e) => <span key={e.id} className="pv-share k-ev" title={`Both at ${e.name}`}><i aria-hidden />{e.name}{e.date ? <em className="tnum">{year(e.date)}</em> : null}</span>)}
+            </div>
+            {tv && tv.mutualPeople.length > 0 && <div className="pv-faces sm" aria-label={`You both know ${tv.mutualPeople.map((m) => m.name).join(', ')}`}>{tv.mutualPeople.slice(0, 8).map((m) => <Face key={m.id} id={m.id} name={m.name} photo={graph?.people[m.id]?.photoUrl ?? null} />)}</div>}
           </Sect>
 
           <Sect title="Sources" show={d.sources.length > 0}>
             <div className="pv-src">
-              {d.sources.slice(0, 12).map((s) => (
-                <a key={s.id} href={s.url} target="_blank" rel="noreferrer" className="pv-s" title={s.title ?? s.url}>
-                  <span className="dchip light"><i>{(s.domain ?? host(s.url)).charAt(0).toUpperCase()}</i><span>{s.domain ?? host(s.url)}</span></span>
-                  {s.recalled ? <em className="sw-mem">memory</em> : s.readBy === 'qwen-telus' ? <span className="pv-gpu">read by an agent on TELUS GPUs</span> : null}
+              {d.sources.slice(0, 16).map((s) => (
+                <a key={s.id} href={s.url} target="_blank" rel="noreferrer" className={`pv-s ${s.recalled ? 'mem' : s.readBy === 'qwen-telus' ? 'gpu' : ''}`}
+                  title={`${s.title ?? s.url}${s.recalled ? ' (from memory)' : s.readBy === 'qwen-telus' ? ' (read by an agent on TELUS GPUs)' : ''}`}>
+                  <i>{(s.domain ?? host(s.url)).charAt(0).toUpperCase()}</i><span>{s.domain ?? host(s.url)}</span>
                 </a>
               ))}
             </div>
-            {srcOf.size > 12 && <p className="pv-more">and {srcOf.size - 12} more pages</p>}
+            <p className="pv-legend"><span className="mem" />memory<span className="gpu" />read on TELUS GPUs</p>
+            {srcOf.size > 16 && <p className="pv-more">+{srcOf.size - 16}</p>}
           </Sect>
           {trail.length > 0 && <button type="button" className="pv-backline" onClick={back}>Back to {first(graph?.people[trail[trail.length - 1]]?.name ?? 'the last person')}</button>}
         </>

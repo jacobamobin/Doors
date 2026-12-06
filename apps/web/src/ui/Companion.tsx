@@ -3,6 +3,7 @@
  * The companion: the one surface you talk to. It speaks first (a lead line and the doors it can open),
  * holds the agenda and StreetPass, and the answer to whatever you ask replaces the briefing in place.
  */
+import { afterChunk } from '@/state/chunk';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
 import { inLayer, timeOf, useCity, type CityEvent } from '@/state/city';
@@ -21,6 +22,9 @@ import { usePersonView } from '@/state/person';
 import { StreetPassPanel } from './StreetPass';
 import { turnLocationOn } from './location';
 import { buildBriefing, doorIds, fetchBriefing, type BriefDoor, type Briefing } from './briefing';
+import { computeDoor } from '@rooms/core/src/graph';
+import { Avatar } from './Avatar';
+import type { Swarm } from './swarm/data';
 
 const TIER_LABEL: Record<BriefDoor['tier'], string> = { known: 'You know', oneHop: 'One hop', outside: 'Outside' };
 
@@ -110,23 +114,83 @@ function useBriefing(settled: boolean, revision: number | null): { brief: Briefi
 }
 const EMPTY = new Set<string>();
 
+/** Up to three faces, overlapped, with the count beside them. */
+function FaceStack({ ids, n, label }: { ids: string[]; n: number; label: string }) {
+  const g = useRooms((s) => s.graph);
+  if (!g || !n) return null;
+  return (
+    <span className="dt-stack" title={`${n} ${label}`} aria-label={`${n} ${label}`}>
+      <span className="dt-faces" aria-hidden>{ids.slice(0, 3).map((id) => g.people[id] && <Avatar key={id} name={g.people[id].name} photoUrl={g.people[id].photoUrl} size={20} />)}</span>
+      <b className="tnum">{n}</b><small>{label}</small>
+    </span>
+  );
+}
+
+/** The people behind a door, from the map: three small face clusters (event, place, company) or the route (a person). */
+function DoorFaces({ d }: { d: BriefDoor }) {
+  const g = useRooms((s) => s.graph);
+  const tiers = useMemo(() => {
+    if (!g || !d.ref || d.ref.kind === 'person') return null;
+    try { return computeDoor(g, d.ref); } catch { return null; }
+  }, [g, d.ref]);
+  if (!g || !d.ref) return null;
+  if (d.ref.kind === 'person') {
+    const them = g.people[d.ref.id], via = d.via ? g.people[d.via.personId] : null;
+    if (!them) return null;
+    return (
+      <span className="dt-route" aria-hidden>
+        <Avatar name={g.people[g.meId]?.name ?? 'You'} photoUrl={g.people[g.meId]?.photoUrl ?? null} size={20} kind="me" />
+        {via && <><i /><Avatar name={via.name} photoUrl={via.photoUrl} size={20} kind="known" /></>}
+        <i /><Avatar name={them.name} photoUrl={them.photoUrl} size={20} />
+      </span>
+    );
+  }
+  if (!tiers) return null;
+  const ids = (rows: { personId: string }[]) => rows.map((r) => r.personId);
+  return (
+    <span className="dt-tiers">
+      <FaceStack ids={ids(tiers.known)} n={tiers.known.length} label="you know" />
+      <FaceStack ids={ids(tiers.oneHop)} n={tiers.oneHop.length} label="one hop" />
+      <FaceStack ids={ids(tiers.outside)} n={tiers.outside.length} label="inside" />
+    </span>
+  );
+}
+
 function DoorTile({ d, n, active, arrived = false, onOpen }: { d: BriefDoor; n: number; active: boolean; arrived?: boolean; onOpen: (d: BriefDoor) => void }) {
   return (
-    <button type="button" className={`door-tile t-${d.tier} ${active ? 'on' : ''} ${arrived ? 'arrived' : ''}`} style={{ animationDelay: `${120 + n * 70}ms` }} onClick={() => onOpen(d)}>
+    <button type="button" className={`door-tile t-${d.tier} ${active ? 'on' : ''} ${arrived ? 'arrived' : ''}`} style={{ animationDelay: `${120 + n * 70}ms` }} onClick={() => onOpen(d)}
+      aria-label={`Door ${n + 1}: ${d.title}. ${TIER_LABEL[d.tier]}. ${d.why}${d.action ? `. ${d.action}` : ''}`}>
       <span className="dt-door" aria-hidden><i /></span>
-      <span className="dt-bd">
-        <span className="dt-no">Door {String(n + 1).padStart(2, '0')}</span>
+      <span className="dt-bd" aria-hidden>
         <span className="dt-top"><b className="dt-title">{d.title}</b>{d.when && <span className="dt-when">{d.when}</span>}{d.sample && <span className="sp-tag">sample</span>}</span>
-        {d.why && <span className="dt-why">{d.why}</span>}
-        {(d.via?.name || d.action) && (
-          <span className="dt-foot">
-            {d.via?.name && <span className="dt-via">via {d.via.name.split(' ')[0]}</span>}
-            {d.action && <span className="dt-act">{d.action}<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden><path d="M3 2l3 3-3 3" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" /></svg></span>}
-          </span>
-        )}
+        {d.why && <span className="dt-why one" title={d.why}>{d.why}</span>}
+        <DoorFaces d={d} />
+        {d.action && <span className="dt-act">{d.action}<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden><path d="M3 2l3 3-3 3" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" /></svg></span>}
       </span>
-      <span className="dt-tier">{TIER_LABEL[d.tier]}</span>
+      <span className="dt-tier" aria-hidden>{TIER_LABEL[d.tier]}</span>
     </button>
+  );
+}
+
+/** The swarm's totals as small numeral chips (the server's sentence stays as their accessible name). */
+function StatChips({ swarm, text }: { swarm: Swarm | null; text: string | null | undefined }) {
+  // the server's sentence is the source of truth (a stream-derived swarm can still count stale lanes);
+  // the live swarm only fills in when the sentence has no number for that chip
+  const said = (k: string) => { const m = text?.match(new RegExp(`([\\d,]+) ${k}\\b`)); return m ? Number(m[1].replace(/,/g, '')) : null; };
+  if (!swarm && said('agents') == null) return text ? <p className="cp-stats">{text}</p> : null;
+  const t = swarm?.totals;
+  const items: [string, number | null, React.ReactNode][] = [
+    ['agents', said('agents') ?? t?.agents ?? null, <path key="a" d="M4 13a5 5 0 0 1 10 0M9 8a2.6 2.6 0 1 0 0-5.2A2.6 2.6 0 0 0 9 8z" />],
+    ['sources', said('sources') ?? t?.sources ?? null, <path key="p" d="M5 2.5h5.5L13 5v10.5H5zM10.5 2.5V5H13" />],
+    ['people', said('people') ?? t?.people ?? null, <path key="u" d="M2.5 14a4 4 0 0 1 8 0M6.5 8.5a2.3 2.3 0 1 0 0-4.6 2.3 2.3 0 0 0 0 4.6zM11 9.2a2 2 0 1 0-.3-4M12.2 14H15.5a3.4 3.4 0 0 0-3.4-3.4" />],
+    ['events', said('events') ?? t?.events ?? null, <path key="e" d="M3 5h12v10H3zM3 8h12M6 3v3M12 3v3" />],
+  ];
+  return (
+    <ul className="cp-chipstats" aria-label={text ?? undefined}>
+      {items.filter(([, v]) => v != null).map(([k, v, ic]) => (
+        <li key={k}><svg width="14" height="14" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" aria-hidden>{ic}</svg><b className="tnum">{(v as number).toLocaleString('en-CA')}</b><span>{k}</span></li>
+      ))}
+    </ul>
   );
 }
 
@@ -153,7 +217,8 @@ function useAgenda(): { items: AgendaItem[]; status: string } {
     useCity.getState().setCalendar(true);
     if (!sessionId || isFixture()) { setServer(null); return; }
     let live = true;
-    fetch(`/api/sessions/${encodeURIComponent(sessionId)}/agenda?limit=12`)
+    afterChunk() // the world's chunk first
+      .then(() => fetch(`/api/sessions/${encodeURIComponent(sessionId)}/agenda?limit=12`))
       .then((r) => (r.ok ? r.json() : null))
       .then((j: unknown) => {
         if (!live) return;
@@ -408,7 +473,7 @@ export function Companion() {
         {phase === 'ready' && !folding && person && <PersonView />}
         {phase === 'ready' && !folding && !answering && !person && (
           <div className="cp-brief" key={brief ? 'brief' : 'wait'}>
-            {brief ? <div className="cp-say"><p className="cp-lead">{brief.lead}</p>{brief.stats && <p className="cp-stats">{brief.stats}</p>}</div> : (
+            {brief ? <div className="cp-say"><p className="cp-lead">{brief.lead}</p><StatChips swarm={swarm} text={brief.stats} /></div> : (
               <div className="cp-finding" role="status">
                 <p className="cp-lead">Finding your doors<span className="cp-ell" aria-hidden /></p>
                 {swarm && swarm.agents.length > 0 && <SwarmView swarm={swarm} height={150} />}

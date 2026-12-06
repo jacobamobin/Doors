@@ -18,7 +18,7 @@ import { cleanMsg } from '../format';
 import { createStageRenderer, FLOATS, MAX_INSTANCES, type StageRenderer } from './stage-gpu';
 import { COLLAPSE_MS, useLaunches, type Track } from './Swarm';
 import type { Swarm, SwarmAgent } from './data';
-import { FleetBoard, FleetMeters, fleetLive, useFleet } from './Fleet';
+import { FleetBoard, FleetMeters, useFleet } from './Fleet';
 
 const reduced = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const ease = (t: number) => 1 - (1 - t) ** 3;
@@ -158,7 +158,12 @@ export function SwarmDock({ swarm }: { swarm: Swarm }) {
   const run = swarm.run;
   const t = swarm.totals;
   const fleet = useFleet(swarm);
-  const live = t.running > 0 || (run?.endsAt != null && run.endsAt > now) || fleetLive(fleet, now);
+  // something running is live; otherwise only a run that has not said it is finished and has time left
+  // (a finished run with nothing running shows no "0 of 0 working"; once the server says the run is
+  // finished, lanes the event stream never saw close are not counted as still running)
+  const busy = run?.active !== false && (t.running > 0 || (!!fleet && fleet.totals.active > 0));
+  const left = Math.max(run?.endsAt ?? 0, fleet?.endsAt ?? 0) > now;
+  const live = busy || (run?.active !== false && left);
   useEffect(() => { if (!live) return; const id = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(id); }, [live]);
   if (!live && !open) return null;
   const pages = swarm.agents.filter((a) => a.status === 'done' || a.status === 'cached').length;

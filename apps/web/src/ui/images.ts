@@ -4,13 +4,21 @@
  * two hundred portraits would queue API calls (a pick, a chat) behind them. Three at a time leaves
  * room for the API, and things on screen in a panel jump ahead of the map's atlas.
  */
+import { afterChunk, chunkLoaded } from '@/state/chunk';
+
 const LIMIT = 3;
 type Job = { src: string; urgent: boolean; resolve: (img: HTMLImageElement | null) => void };
 const waiting: Job[] = [];
 const done = new Map<string, Promise<HTMLImageElement | null>>();
 let active = 0;
 
+let held = false;
 function pump() {
+  // nothing starts before the world's JS chunk has arrived: on a slow link portraits would compete with it
+  if (!chunkLoaded()) {
+    if (!held) { held = true; void afterChunk().then(() => { held = false; pump(); }); }
+    return;
+  }
   while (active < LIMIT && waiting.length) {
     const i = waiting.findIndex((j) => j.urgent);
     const job = waiting.splice(i >= 0 ? i : 0, 1)[0];

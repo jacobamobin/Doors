@@ -40,6 +40,8 @@ function showOnMap(id: string) {
   s.setHighlight({ nodes, edges });
   if (!s.selected || s.selected.kind !== 'person' || s.selected.id !== id) s.select(r);
   try { world()?.flyTo(r); } catch { /* the map may not be up */ }
+  // the world's person view: their ties to you in orange, the people they built with in grey
+  try { world()?.highlightPerson?.(id, { toViewer: 'orange', others: 'grey' }); } catch { /* not up */ }
 }
 
 export const usePersonView = create<PersonViewState>((set, get) => ({
@@ -68,7 +70,8 @@ export const usePersonView = create<PersonViewState>((set, get) => ({
     setUrl(null);
     const s = useRooms.getState();
     if (s.selected?.kind === 'person') s.select(null);
-    s.setHighlight(before?.highlight ?? null);
+    try { world()?.highlightPerson?.(null); } catch { /* not up */ }
+    s.setHighlight(before?.highlight ?? null); // the answer's highlight comes back
     before = null;
     try { world()?.flyHome(); } catch { /* the map may not be up */ }
   },

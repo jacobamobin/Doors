@@ -9,6 +9,7 @@
  * shape is derived from the session's own stream (one agent per page read, found counts from the
  * graph edges that cite that page). Nothing is ever invented: a missing number is left out.
  */
+import { chunkLoaded } from '@/state/chunk';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { AgentEvent, Graph } from '@rooms/core';
 import { useRooms } from '@/state/store';
@@ -289,7 +290,7 @@ export function useSwarm(): Swarm | null {
     const tick = () => { void read(true); };
     // a slow read is joined by another each second (at most three at once, only while building)
     const extra = setInterval(() => {
-      if (!stop && inFlight > 0 && inFlight < 3 && sent < 60 && useRooms.getState().phase === 'building') void read(false);
+      if (!stop && inFlight > 0 && inFlight < 3 && sent < 60 && chunkLoaded() && useRooms.getState().phase === 'building') void read(false); // overlap only once the world's chunk is in
     }, 1000);
     tick();
     return () => { stop = true; clearInterval(extra); if (t) clearTimeout(t); };
