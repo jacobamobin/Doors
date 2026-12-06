@@ -1998,10 +1998,22 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     chipped.clear();
     if (g && hl && dotsOn() && !netOn) {
       const ins = insets(0);
-      const x0 = ins.l + 8, x1 = W - ins.r - 8, y0 = ins.t + 8, y1 = H - ins.b - 8;
+      // on a phone the chips are just the face and the arrow (a name each stacked them across the
+      // map), at most four, and they keep clear of the map controls over the sheet
+      const narrow = W < 520, cw = narrow ? 56 : 140, half = cw / 2;
+      const x0 = ins.l + 8, x1 = W - ins.r - 8, y0 = ins.t + 8, y1 = H - ins.b - 8 - (narrow ? 44 : 0);
       const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+      // a person the answer lists twice gets one chip; chips keep off the rooms' labels
+      const once = new Set<string>();
+      const labels: [number, number, number, number][] = [];
+      for (const m of markers.values()) if (m.lr) labels.push(m.lr);
+      // ...off the stacks' "+N" chips...
+      for (const b of chipPool) if (b.style.opacity !== '0') { const m = /translate3d\(([-\d.]+)px, ([-\d.]+)px/.exec(b.style.transform); if (m) labels.push(b.dataset.last ? [+m[1], +m[2], 40, 20] : [+m[1] - 34, +m[2] - 10, 68, 20]); }
+      // ...and off the faces that matter on the map (you, people you know, the answer's)
+      for (const p of list) if (p.onScreen && p.so > 0.5 && p.da > 0.5 && (p.tier >= 1 || p.em > 0.5) && !chipped.has(p.id)) { const r = dotPx(p) / 2 + 2; labels.push([p.sx - r, p.sy - r, r * 2, r * 2]); }
       for (const node of hl.nodes) {
-        if (node.kind !== 'person' || node.id === g.meId || n >= 6) continue;
+        if (node.kind !== 'person' || node.id === g.meId || n >= (narrow ? 4 : 6) || once.has(node.id)) continue;
+        once.add(node.id);
         const p = sprites.get(node.id), P = g.people[node.id];
         if (!p || !P || p.so < 0.5) continue;
         // where the face is drawn: a face wholly in the free area needs no chip; one cut by an edge or
@@ -2015,11 +2027,18 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         if (behind) { sx = 2 * cx - sx; sy = 2 * cy - sy; }
         // from the free area's centre toward them, stopped at its edge
         const dx = sx - cx, dy = sy - cy;
-        const k = Math.min(Math.abs((x1 - cx - 70) / (dx || 1e-6)), Math.abs((y1 - cy - 18) / (dy || 1e-6)));
-        let ex = cx + dx * Math.min(1, k), ey = cy + dy * Math.min(1, k);
-        // chips heading the same way line up instead of piling on each other
-        const side = Math.abs(ex - x0) < 80 || Math.abs(ex - x1) < 80;
-        for (let t = 0; t < 6 && edgeTaken.some(([qx, qy]) => Math.abs(qx - ex) < 140 && Math.abs(qy - ey) < 34); t++) { if (side) ey += ey > cy ? -36 : 36; else ex += ex > cx ? -146 : 146; }
+        const k = Math.min(Math.abs((x1 - cx - half) / (dx || 1e-6)), Math.abs((y1 - cy - 18) / (dy || 1e-6)));
+        const ax = cx + dx * Math.min(1, k), ay = cy + dy * Math.min(1, k);
+        // chips heading the same way line up along the edge instead of piling on each other, and
+        // never leave the free area; one with no room left is not drawn
+        const side = Math.abs(ax - x0) < half + 10 || Math.abs(ax - x1) < half + 10;
+        let ex = 0, ey = 0, ok = false;
+        for (const t of [0, -1, 1, -2, 2, -3, 3, -4, 4]) {
+          ex = Math.min(x1 - half, Math.max(x0 + half, ax + (side ? 0 : t * (cw + 6))));
+          ey = Math.min(y1 - 15, Math.max(y0 + 15, ay + (side ? t * 36 : 0)));
+          if (!edgeTaken.some(([qx, qy]) => Math.abs(qx - ex) < cw && Math.abs(qy - ey) < 34) && !labels.some(([lx, ly, lw, lh]) => ex + half > lx && ex - half < lx + lw && ey + 15 > ly && ey - 15 < ly + lh)) { ok = true; break; }
+        }
+        if (!ok) continue;
         edgeTaken.push([ex, ey]);
         const b = edgeChip(n++);
         if (b.dataset.id !== node.id) {
@@ -2031,6 +2050,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
           name.textContent = P.name.split(/\s+/)[0];
           b.title = `${P.name}: off the map this way. Show them`;
         }
+        const nm = b.children[1] as HTMLSpanElement;
+        if (nm.style.display !== (narrow ? 'none' : '')) { nm.style.display = narrow ? 'none' : ''; b.style.padding = narrow ? '0 9px 0 3px' : '0 10px 0 3px'; }
         (b.children[2] as HTMLSpanElement).style.transform = `rotate(${Math.atan2(dy, dx).toFixed(3)}rad)`;
         b.style.transform = `translate3d(${ex.toFixed(1)}px, ${ey.toFixed(1)}px, 0) translate(-50%, -50%)`;
         b.style.opacity = '1';

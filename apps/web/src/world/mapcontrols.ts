@@ -120,10 +120,21 @@ export function mountMapControls(host: HTMLElement, on: { mode(m: ViewMode): voi
   const safari = typeof window !== 'undefined' && 'GestureEvent' in window;
   const hint = document.createElement('div');
   hint.textContent = touch ? 'Twist to rotate' : safari ? 'Drag to move · twist two fingers to rotate' : 'Drag to move · right-drag or ⌥-drag to rotate';
-  // on a touch screen it sits beside the controls, not over the map (where it covered the You pill)
-  const side = touch ? { right: 'calc(100% + 8px)', top: '50%', bottom: 'auto', transform: 'translateY(-50%)' } : { right: '2px', bottom: coarse() ? '50px' : '44px' };
-  Object.assign(hint.style, { position: 'absolute', ...side, whiteSpace: 'nowrap', pointerEvents: 'none', font: '500 11.5px/1 Inter, system-ui, sans-serif', color: MUTED, padding: '6px 10px', borderRadius: '999px', background: 'rgba(255,255,255,0.86)', boxShadow: '0 1px 2px rgba(20,20,30,0.06), inset 0 0 0 1px rgba(20,20,30,0.06)', opacity: seen ? '0' : '1', transition: 'opacity 0.6s' } as Partial<CSSStyleDeclaration>);
-  if (!seen) box.appendChild(hint);
+  // on a touch screen it sits beside the controls, not over the map (where it covered the You pill);
+  // where there is no room beside them (a phone, or the headset button), it sits just above them
+  const place = () => {
+    const room = box.getBoundingClientRect().left;
+    const beside = touch && room > hint.offsetWidth + 16;
+    Object.assign(hint.style, beside ? { right: 'calc(100% + 8px)', top: '50%', bottom: 'auto', transform: 'translateY(-50%)' } : { right: '2px', top: 'auto', bottom: 'calc(100% + 8px)', transform: 'none' });
+  };
+  Object.assign(hint.style, { position: 'absolute', right: '2px', bottom: 'calc(100% + 8px)', whiteSpace: 'nowrap', pointerEvents: 'none', font: '500 11.5px/1 Inter, system-ui, sans-serif', color: MUTED, padding: '6px 10px', borderRadius: '999px', background: 'rgba(255,255,255,0.86)', boxShadow: '0 1px 2px rgba(20,20,30,0.06), inset 0 0 0 1px rgba(20,20,30,0.06)', opacity: seen ? '0' : '1', transition: 'opacity 0.6s' } as Partial<CSSStyleDeclaration>);
+  if (!seen) {
+    box.appendChild(hint);
+    requestAnimationFrame(place);
+    window.addEventListener('resize', place);
+    // on a phone it would sit over the map for good: it says its piece and goes
+    if (window.innerWidth < 520) setTimeout(() => { hint.style.opacity = '0'; }, 8000);
+  }
 
   const onKey = (e: KeyboardEvent) => {
     if (e.key !== 't' && e.key !== 'T') return;
@@ -168,6 +179,7 @@ export function mountMapControls(host: HTMLElement, on: { mode(m: ViewMode): voi
     },
     dispose() {
       window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', place);
       box.remove();
     },
   };
