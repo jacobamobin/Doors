@@ -17,7 +17,7 @@ import { Counter } from '../Panels';
 import { cleanMsg } from '../format';
 import { COLLAPSE_MS, useLaunches, type Track } from './Swarm';
 import type { Swarm, SwarmAgent } from './data';
-import { FleetBoard, FleetMeters, fleetWorking, useFleet } from './Fleet';
+import { FleetBoard, FleetMeters, fleetWorking, fmtRate, useFleet } from './Fleet';
 import { SourceRings } from './SourceRings';
 import { useImg } from '../useImg';
 import { initials, portraitSrc } from '@/world/atlas';
@@ -104,12 +104,13 @@ export function SwarmDock({ swarm }: { swarm: Swarm }) {
   return (
     <>
       {live && typeof document !== 'undefined' && createPortal(
-        <button type="button" className="sw-dock ring" onClick={() => setOpen(true)} aria-label={`${label}: ${working} of ${total} agents working. Open the live agents`}>
+        <button type="button" className="sw-dock ring" onClick={() => setOpen(true)} aria-label={`${label}: ${working} of ${total} agents working${run?.modelCalls != null ? `, ${run.modelCalls} calls` : ''}. Open the live agents`}>
           <DockRing photo={you} name={me?.name ?? ''} slots={total} working={working} />
           <span className="swd-tx">
             <span className={`swd-live s-${state}`}>{label}</span>
             <span className="swd-main"><b className="tnum"><Counter value={working} /></b><span>of <b className="tnum">{total}</b> working</span></span>
           </span>
+          {run?.modelCalls != null && <span className="swd-calls"><b className="tnum"><Counter value={run.modelCalls} /></b><span>calls{run.callsPerSecond != null ? ` · ${fmtRate(run.callsPerSecond)}/s` : ''}</span></span>}
           {endsAt != null && endsAt > now && <span className="swd-left"><b className="tnum">{fmtLeft(endsAt - now)}</b><span>left</span></span>}
         </button>,
         document.body,
