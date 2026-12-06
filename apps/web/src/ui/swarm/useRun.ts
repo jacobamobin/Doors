@@ -14,6 +14,7 @@ import type { Fleet } from './fleet-data';
 export function useRun(swarm: Swarm | null): { counts: RunCounts; sites: ReadSite[]; fleet: Fleet | null } {
   const graph = useRooms((s) => s.graph);
   const picked = useRooms((s) => s.picked);
+  const server = useRooms((s) => s.totals);
   const fleet = useFleet(swarm);
   const me = graph ? graph.people[graph.meId] : null;
   const agents = swarm?.agents;
@@ -28,8 +29,8 @@ export function useRun(swarm: Swarm | null): { counts: RunCounts; sites: ReadSit
   const people = graph ? Object.keys(graph.people).length - 1 : null;
   const events = graph ? Object.keys(graph.events).length : null;
   const counts = useMemo(
-    () => runCounts({ swarm, sites, lanes: fleet ? { width: fleet.width, active: fleet.totals.active } : null, graph: people != null && events != null ? { people, events } : null }),
-    [swarm, sites, fleet, people, events],
+    () => runCounts({ swarm, sites, lanes: fleet ? { width: fleet.width, active: fleet.totals.active } : null, graph: people != null && events != null ? { people, events } : null, server }),
+    [swarm, sites, fleet, people, events, server],
   );
   return { counts, sites, fleet };
 }

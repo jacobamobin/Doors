@@ -285,8 +285,9 @@ function Sequence({ t0, out, onNext, onSkip }: { t0: number; out: boolean; onNex
   const order = useRef<string[]>([]);
   for (const s of sites) if (!order.current.includes(s.site)) order.current.push(s.site);
   const siteRows = [...sites].sort((a, b) => order.current.indexOf(a.site) - order.current.indexOf(b.site));
-  const pagesN = sites.reduce((n, s) => n + s.read, 0);
-  const sitesN = sites.filter((s) => s.n > 0).length;
+  // the rows replay in order, but the numbers are the server's: never fewer than it has reported (counts.ts)
+  const pagesN = Math.max(sites.reduce((n, s) => n + s.read, 0), counts.pages);
+  const sitesN = Math.max(sites.filter((s) => s.n > 0).length, counts.sites);
   // the list's total is the stat above it: the rows shown plus "and N more" add up to the sites count
   const moreSites = sitesN - siteRows.slice(0, SITE_ROWS).filter((s) => s.n > 0).length;
 
@@ -302,8 +303,8 @@ function Sequence({ t0, out, onNext, onSkip }: { t0: number; out: boolean; onNex
   const max = small ? 7 : FACES;
   const faceN = still ? found.length : firstFace.current == null ? 0 : Math.min(found.length, 1 + Math.floor((now - firstFace.current) / FACE_STEP_MS));
   const faces = found.slice(0, Math.min(max, faceN));
-  // the count beside the faces is the run's people found, never fewer than the faces on screen
-  const peopleN = faceN >= Math.min(max, found.length) ? Math.max(counts.people ?? 0, found.length) : faceN;
+  // the count is the run's people found as the server reports it (never fewer than the faces on screen); faces follow as photos arrive
+  const peopleN = Math.max(counts.people ?? 0, found.length);
   const you = useImg(portraitSrc(picked?.photoUrl ?? (graph ? graph.people[graph.meId]?.photoUrl ?? null : null), 192));
 
   const first = name.split(/\s+/)[0] || 'you';
@@ -312,7 +313,7 @@ function Sequence({ t0, out, onNext, onSkip }: { t0: number; out: boolean; onNex
     : counts.agents != null ? <>Dispatching <span className="tnum">{counts.agents}</span> agents</>
     : over ? 'Your agents have finished' : 'Dispatching your agents';
   // a count is shown once it is above zero, never as a 0
-  const cells = ([['pages read', pagesN], [sitesN === 1 ? 'site' : 'sites', sitesN], ['people found', peopleN], [counts.events === 1 ? 'event' : 'events', faceN > 0 ? counts.events ?? 0 : 0]] as [string, number][]).filter(([, v]) => v > 0);
+  const cells = ([['pages read', pagesN], [sitesN === 1 ? 'site' : 'sites', sitesN], ['people found', peopleN], [counts.events === 1 ? 'event' : 'events', counts.events ?? 0]] as [string, number][]).filter(([, v]) => v > 0);
 
   return (
     <div className={`ln lx ${out ? 'out' : ''} ${still ? 'still' : ''}`} aria-label="Your agents are reading the public web">
@@ -347,7 +348,7 @@ function Sequence({ t0, out, onNext, onSkip }: { t0: number; out: boolean; onNex
           <div className="lx-faces">
             {faces.map((q) => <FoundFace key={q.id} name={q.name} url={q.photoUrl!} />)}
             {faces.length > 0 && peopleN > faces.length && <span className="lx-rest tnum">+{(peopleN - faces.length).toLocaleString('en-CA')}</span>}
-            {faces.length === 0 && <span className="lx-quiet">Faces appear here as people are found</span>}
+            {faces.length === 0 && (peopleN > 0 ? <span className="lx-quiet tnum">{peopleN.toLocaleString('en-CA')} {peopleN === 1 ? 'person' : 'people'} found; faces appear as their photos load</span> : <span className="lx-quiet">Faces appear here as people are found</span>)}
           </div>
         </section>
       </div>

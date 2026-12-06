@@ -58,6 +58,8 @@ export interface SwarmProfile { platform: string; url: string | null; domain: st
 export interface Swarm {
   agents: SwarmAgent[];
   totals: { agents: number; running: number; done: number; failed: number; people: number | null; events: number | null; projects?: number | null; cached?: number; sources: number; bySite?: Record<string, number> | null;
+    /** distinct pages read, the server's own count (core Swarm.totals.pages) */
+    pages?: number | null;
     /** profiles read per network (linkedin, instagram, x, tiktok), core's own count; a network with none is absent */
     profilesRead?: Record<string, number> | null };
   settled: boolean;
@@ -223,6 +225,7 @@ function normalize(raw: unknown): Swarm | null {
       people: num(t.people),
       events: num(t.events),
       projects: num(t.projects),
+      pages: num(t.pages),
       cached: num(t.cached) ?? count('cached'),
       sources: num(t.sources) ?? new Set(agents.map((a) => a.source)).size,
       bySite: t.bySite && typeof t.bySite === 'object' ? Object.fromEntries(Object.entries(t.bySite as Record<string, unknown>).filter(([, v]) => num(v) != null)) as Record<string, number> : null,
@@ -349,7 +352,7 @@ export function useSwarm(): Swarm | null {
       const m = markRecalled(derived, server);
       const most = (a: number | null | undefined, b: number | null | undefined) => (a == null ? b ?? null : b == null ? a : Math.max(a, b));
       return { ...m, run: server.run ?? m.run, revision: server.revision ?? m.revision, profiles: server.profiles ?? null,
-        totals: { ...m.totals, profilesRead: server.totals.profilesRead ?? null, people: most(m.totals.people, server.totals.people), events: most(m.totals.events, server.totals.events), projects: most(m.totals.projects, server.totals.projects) } };
+        totals: { ...m.totals, profilesRead: server.totals.profilesRead ?? null, pages: server.totals.pages ?? null, people: most(m.totals.people, server.totals.people), events: most(m.totals.events, server.totals.events), projects: most(m.totals.projects, server.totals.projects) } };
     }
     return server ? joinPages(server, derived) : derived;
   }, [live, server, derived]);

@@ -3,7 +3,7 @@ import { sessionSwarm, swarmForget } from './swarm';
 import { agentTotals } from './swarmrun';
 import { upsertPerson, addEdge, HERE_NOW, LUMA_GOING, forgetGraphs, loadGraph } from './db';
 import { networkSize } from './graph';
-import { emptyCandidate, heldCandidates, normName, profileLinks, type Candidate } from './candidates';
+import { emptyCandidate, heldCandidatesSoon, mergeHeld, normName, profileLinks, type Candidate } from './candidates';
 import { PgJobStore } from './queue.pg';
 import { enqueue, type EnqueueOutcome } from './queue';
 import { classifyEventUrl, classifyUserEventUrl } from './luma';
@@ -34,19 +34,42 @@ export async function getSession(id: string) {
 
 const CANDIDATE_CAP_MS = Number(process.env.CANDIDATE_CAP_MS ?? 12_000);
 
-export async function getCandidates(sessionId: string): Promise<{ status: 'pending' | 'ready'; candidates: Candidate[]; stillLooking?: boolean } | null> {
+export type CandidateList = { status: 'pending' | 'ready'; candidates: Candidate[]; stillLooking?: boolean };
+/**
+ * The picker's state from the lookup job and the session's age. Pure.
+ * - stillLooking is true only while a lookup job is pending or running AND the cap has not passed: a finished, dead or missing job, or
+ *   any job past the cap, never keeps the page on "Still looking" (the list it has is final; a late result still reaches the page).
+ * - People we already hold are on the list from the first answer (no wait for the web lookup), always first.
+ */
+export function candidateState(o: { name: string; job: { status: string; result?: { data?: { candidates?: Candidate[] } } | null } | null | undefined; ageMs: number; held: Candidate[]; capMs?: number }): CandidateList {
+  const cap = o.capMs ?? CANDIDATE_CAP_MS;
+  const st = o.job?.status;
+  if (st === 'done') return { status: 'ready', candidates: mergeHeld(o.name, o.held, o.job?.result?.data?.candidates ?? []) };
+  const searching = (st === 'pending' || st === 'running') && o.ageMs < cap;
+  if (searching && !o.held.length) return { status: 'pending', candidates: [] };
+  return { status: 'ready', candidates: mergeHeld(o.name, o.held, []), ...(searching ? { stillLooking: true } : {}) };
+}
+
+export async function getCandidates(sessionId: string): Promise<CandidateList | null> {
   const s = await getSession(sessionId);
   if (!s) return null;
-  const [job] = await sql()`select status, result from jobs where dedupe_key = ${'resolve_candidates:' + normName(s.name_input)}`;
-  // stillLooking: the lookup hit its time box with searches still out (the list is what was found by then).
-  if (job?.status === 'done') return { status: 'ready', candidates: await linkedProfilesSoon(await pinnedPhotos((job.result?.data?.candidates as Candidate[]) ?? [emptyCandidate(s.name_input)])), ...(job.result?.data?.partial ? { stillLooking: true } : {}) };
-  // A dead lookup must not trap the user: they can still start from their name.
-  if (job?.status === 'dead') return { status: 'ready', candidates: [emptyCandidate(s.name_input)] };
-  // Hard cap from the moment the name was typed (CANDIDATE_CAP_MS, 12 s), queue wait and worker restarts included:
-  // past it the page gets the people we already hold plus "start from my name", marked stillLooking; later polls bring the full list.
-  const [age] = await sql()`select extract(epoch from now() - created_at) * 1000 as ms from sessions where id = ${sessionId}`;
-  if (Number(age?.ms ?? 0) >= CANDIDATE_CAP_MS) return { status: 'ready', candidates: [...(await pinnedPhotos(await heldCandidates(s.name_input))), emptyCandidate(s.name_input)], stillLooking: true };
-  return { status: 'pending', candidates: [] };
+  const [[job], [age], held] = await Promise.all([
+    sql()`select status, result from jobs where dedupe_key = ${'resolve_candidates:' + normName(s.name_input)}`,
+    sql()`select extract(epoch from now() - created_at) * 1000 as ms from sessions where id = ${sessionId}`,
+    heldCandidatesSoon(s.name_input),
+  ]);
+  const r = candidateState({ name: s.name_input, job: job as never, ageMs: Number(age?.ms ?? 0), held });
+  return r.status === 'ready' ? { ...r, candidates: await linkedProfilesSoon(await pinnedPhotos(r.candidates)) } : r;
+}
+
+/** One candidate by id for this session's name, without the display work (photos, linked profiles): the pick answers fast. */
+async function candidateFor(name: string, candidateId: string): Promise<Candidate | undefined> {
+  if (candidateId === 'empty') return emptyCandidate(name);
+  // An id from the held list is accepted whatever the lookup later found, but only for this name.
+  const held = (await heldCandidatesSoon(name)).find((c) => c.id === candidateId);
+  if (held) return held;
+  const [job] = await sql()`select result from jobs where dedupe_key = ${'resolve_candidates:' + normName(name)} and status = 'done'`;
+  return ((job?.result?.data?.candidates ?? []) as Candidate[]).find((c) => c.id === candidateId && !c.empty);
 }
 
 /** A candidate we hold shows every profile tied to them in person_links (LinkedIn, Instagram, X, their site, GitHub, Devpost), not only the
@@ -88,10 +111,7 @@ export async function pickCandidate(sessionId: string, candidateId: string): Pro
   const s = await getSession(sessionId);
   if (!s) return { error: 'unknown session' };
   // "Start with just my name" never waits for the lookup: it needs nothing the lookup finds.
-  const got = candidateId === 'empty' ? null : await getCandidates(sessionId);
-  // An id from the capped list (people we hold) is still accepted after the full list replaced it, but only for this name.
-  const cand = candidateId === 'empty' ? emptyCandidate(s.name_input)
-    : (got?.status === 'ready' ? got.candidates.find((c) => c.id === candidateId) : undefined) ?? (await heldCandidates(s.name_input)).find((c) => c.id === candidateId);
+  const cand = await candidateFor(s.name_input, candidateId);
   if (!cand) return { error: 'unknown candidate' };
   const db = sql();
   // A person we already hold is picked as that row.
@@ -108,9 +128,14 @@ export async function pickCandidate(sessionId: string, candidateId: string): Pro
     db`insert into session_items (session_id, kind, node_id) values (${sessionId}, 'person', ${person.id}) on conflict do nothing`,
     db`insert into agent_events (session_id, agent, status, message) values (${sessionId}, 'rooms', 'done', ${'Starting from ' + person.name})`,
   ]);
+
   // Respond now; queueing the first jobs and checking presence continue in the background.
   void (async () => {
     const jobs = store();
+    // A person we already hold (or a profile that turns out to be one) arrives with what we stored about them, before ready can flip
+    // (status is still 'picked'): their events (HackAI as host, judge or guest), the people their own edges name and their places. A cached
+    // profile job delivers no follow-ups, so without this a fresh, already-researched person opened as a one-item map.
+    if (!cand.empty) await seedFromStored(sessionId, person.id).catch((e) => console.error('seed from stored failed', sessionId, String(e)));
     // Presence first: the event the user is at now is queued (depth 0) before any other job exists, so ready cannot flip without it.
     await markPresence(sessionId, person.id, s.lat, s.lng, !!s.test);
     if (cand.devpost) await enqueue(jobs, sessionId, { kind: 'devpost_profile', key: cand.devpost.toLowerCase(), payload: { username: cand.devpost } }, 0);
@@ -131,6 +156,31 @@ export async function pickCandidate(sessionId: string, candidateId: string): Pro
   void sessionSwarm(sessionId).catch(() => null);
   void agentTotals(sessionId).catch(() => null);
   return { personId: person.id };
+}
+
+/** Evidence a session writes for its own visitor (an event they pasted, their shared location): never public evidence about anyone else. */
+export const SESSION_EVIDENCE = ['You added this event', HERE_NOW];
+
+/**
+ * Fills a session's items from the stored edges of its person (no reading, no new edges): the events, people and places those edges name.
+ * Returns how many items were added.
+ */
+export async function seedFromStored(sessionId: string, personId: string): Promise<number> {
+  const rows = await sql()`insert into session_items (session_id, kind, node_id)
+    select ${sessionId}::uuid, x.kind, x.id from (
+      select distinct 'event' as kind, coalesce(ev.merged_into, ev.id) as id from edges e join events ev on ev.id = e.dst_id
+        where e.src_id = ${personId} and e.dst_kind = 'event' and not e.hidden and e.evidence <> all(${SESSION_EVIDENCE}::text[])
+      union
+      select distinct 'person', p.id from edges e join people p on p.id = (case when e.src_id = ${personId} then e.dst_id else e.src_id end)
+        where (e.src_id = ${personId} or e.dst_id = ${personId}) and e.src_kind = 'person' and e.dst_kind = 'person' and not e.hidden
+          and e.confidence >= 0.6 and not p.hidden and p.confidence >= 0.6 and p.id <> ${personId}
+      union
+      select distinct 'place', coalesce(pl.merged_into, pl.id) from edges e join places pl on pl.id = e.dst_id
+        where e.src_id = ${personId} and e.dst_kind = 'place' and not e.hidden and not pl.hidden
+    ) x limit 400
+    on conflict do nothing returning seq`;
+  if (rows.length) forgetGraphs();
+  return rows.length;
 }
 
 /**

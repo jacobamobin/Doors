@@ -4,13 +4,14 @@
 //  - "Show them on the map", "what do they do", "what has X built", "how do I know X", "who are my strongest connections", "how big is my
 //    network", "what events am I going to", calendar sync and "when is X" are answered from the session graph, with sources.
 import { sql } from './sql';
-import { knowsWhy, mutualPeople, networkSize, pathBetween, sharedHistory, TIE_KINDS, visible } from './graph';
-import { findPersonLoose } from './connect';
+import { knowsWhy, mutualPeople, networkSize, sharedHistory, TIE_KINDS, visible } from './graph';
+import { bestRoute, findPersonLoose } from './connect';
 import { torontoRange } from './cityq';
 import { passEvidence, passIsTie } from './passrule';
 import { isPostPresence } from './social';
 import { employmentOf, isLocationLike, rolePhrase } from './employment';
-import { computeAgenda } from './briefing';
+import { atEventCached, computeAgenda, type AtEvent } from './briefing';
+import { eventEnded, eventIsOn } from './eventtime';
 import type { Answer, Block, Step } from './blocks';
 import type { Edge, Graph, NodeRef, Person } from './types';
 
@@ -306,7 +307,7 @@ function eventIn(g: Graph, phrase: string, refs: NodeRef[]) {
   // the soonest upcoming (or on now) first, then the latest past one
   const now = Date.now();
   return hits.sort((x, y) => {
-    const ex = Date.parse(x.endsAt ?? x.startsAt ?? '') >= now ? 0 : 1, ey = Date.parse(y.endsAt ?? y.startsAt ?? '') >= now ? 0 : 1;
+    const ex = eventEnded(x, now) ? 1 : 0, ey = eventEnded(y, now) ? 1 : 0;
     return ex - ey || (ex === 0 ? (x.startsAt ?? '').localeCompare(y.startsAt ?? '') : (y.startsAt ?? '').localeCompare(x.startsAt ?? ''));
   })[0] ?? null;
 }
@@ -394,7 +395,8 @@ function howIKnow(g: Graph, p: Person, step: (s: Step) => void): Answer {
   step({ tool: 'shared_history', label: `Reading every tie between you and ${first(p.name)}`, nodes: [{ kind: 'person', id: g.meId }, { kind: 'person', id: p.id }] });
   const ties = tiesBetween(g, g.meId, p.id);
   if (!ties.length || ties.every((t) => t.kind === 'mutual' || t.kind === 'event_big')) {
-    const path = pathBetween(g, g.meId, p.id);
+    // the same route the home card's intro door names (bestRoute), so the card and the chat agree
+    const path = bestRoute(g, p.id)?.steps ?? null;
     const via = path && path.length > 1 ? g.people[path[0].personId] : null;
     const lead = via ? `You have no direct public tie to ${p.name}; the shortest route is through ${via.name} (${path![0].evidence.replace(/[.]+$/, '')}).` : `I can't find a public tie between you and ${p.name} yet, so a first message would be a cold one.`;
     const extra = ties.find((t) => t.kind === 'mutual');
@@ -528,11 +530,18 @@ async function myEvents(g: Graph, sessionId: string, step: (s: Step) => void, ca
 
 function whenAnswer(g: Graph, ev: Graph['events'][string]): Answer {
   const range = torontoRange(ev.startsAt, ev.endsAt);
-  const now = Date.now(), st = Date.parse(ev.startsAt ?? ''), en = ev.endsAt ? Date.parse(ev.endsAt) : NaN;
-  const state = st <= now && (Number.isNaN(en) || now <= en) ? ' It is on now.' : !Number.isNaN(en) && en < now ? ' It has ended.' : '';
   const where = g.places[ev.placeId ?? '']?.name;
-  const lead = range ? `${ev.name} runs ${range} (Toronto time)${where ? ` at ${where}` : ''}.${state}` : `${ev.name} has no published date yet.`;
+  const lead = range ? `${ev.name} runs ${range} (Toronto time)${where ? ` at ${where}` : ''}.${onNowWords(ev)}` : `${ev.name} has no published date yet.`;
   return { blocks: [{ type: 'text', text: lead }, { type: 'event', eventId: ev.id, note: null }], followUps: [`Who is at ${ev.name}?`, `Who should I team with at ${ev.name}?`] };
+}
+/** " It is on now." / " It has ended." by the home card's rule (eventtime.ts). */
+const onNowWords = (e: { startsAt: string | null; endsAt: string | null; kind: string }, now = Date.now()) => (eventIsOn(e, now) ? ' It is on now.' : eventEnded(e, now) ? ' It has ended.' : '');
+
+/** "When is HackAI?" when this graph only holds an earlier edition: the event this app runs at (the home card's), if the words name it. */
+export function homeWhenAnswer(ev: AtEvent, g: Graph): Answer {
+  const range = torontoRange(ev.startsAt, ev.endsAt);
+  const lead = range ? `${ev.name} runs ${range} (Toronto time)${ev.place ? ` at ${ev.place}` : ''}.${onNowWords(ev)}` : `${ev.name} has no published date yet.`;
+  return { blocks: [{ type: 'text', text: lead }, ...(g.events[ev.id] ? [{ type: 'event' as const, eventId: ev.id, note: null }] : [])], followUps: [`Who is at ${ev.name}?`, `Who should I meet at ${ev.name}?`] };
 }
 
 /**
@@ -571,7 +580,16 @@ export async function followUpAnswer(g: Graph, text: string, refs: NodeRef[], se
   m = BUILT_RE.exec(t);
   if (m && !/^(?:i|we|people|everyone|teams?|hackers?|folks)$/i.test((m[1] ?? m[2] ?? '').trim())) { const p = personIn(g, m[1] ?? m[2] ?? '', refs); if (p) return builtBy(g, p, step); }
   m = WHEN_RE.exec(t);
-  if (m) { const ev = eventIn(g, m[1], refs); if (ev) return whenAnswer(g, ev); }
+  if (m) {
+    const ev = eventIn(g, m[1], refs);
+    // only an ended edition in this graph (or none): the event on now that the home card shows wins when the words name it
+    if (!ev || eventEnded(ev)) {
+      const home = await atEventCached().catch(() => null);
+      const words = m[1].toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !STOP_WORDS.has(w));
+      if (home && !eventEnded(home) && words.length && words.every((w) => home.name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').includes(w) || home.name.toLowerCase().replace(/[^a-z0-9]+/g, '').includes(w))) return homeWhenAnswer(home, g);
+    }
+    if (ev) return whenAnswer(g, ev);
+  }
   m = ABOUT_RE.exec(t);
   if (m) {
     const phrase = m[1].replace(/^(?:a|an|the)\s+/i, '');

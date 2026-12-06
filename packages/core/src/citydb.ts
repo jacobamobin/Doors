@@ -151,6 +151,8 @@ export async function listAttendees(eventId: string, o: { limit?: number; offset
     select p.id, p.name, p.devpost, p.github, p.x, p.instagram, e.kind, e.evidence, e.source_url, e.confidence
     from edges e join people p on p.id = e.src_id
     where e.src_kind = 'person' and e.dst_kind = 'event' and not e.hidden and not p.hidden and e.evidence <> 'You added this event'
+      -- a name typed into a session (no public profile) at the event only through that session's own evidence is never on an attendee list
+      and not (e.evidence = ${"You're here now"} and p.source_url like 'rooms:session:%' and p.devpost is null and p.github is null)
       and e.dst_id in (select id from events where id = ${ev.id} or merged_into = ${ev.id})`;
   const rank = { host: 0, judge: 1, participant: 2, guest: 3 } as const;
   const best = new Map<string, Attendee>();

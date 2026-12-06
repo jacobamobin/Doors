@@ -6,9 +6,10 @@
  * What each number means:
  *   agents   the most agents this run has had working side by side (the run's lanes); null when it reports none
  *   working  agents working right now (the server's slots in use, else the lanes the stream shows at work)
- *   pages    distinct pages read for you, read now or fetched from an earlier run
+ *   pages    distinct pages read for you, read now or fetched from an earlier run; never fewer than the server reported
  *   sites    distinct sites those pages are on
- *   people   people found (the server's count, else the people in your map besides you)
+ *   people   people found: the largest of the server's counts (swarm totals, the status stream) and the people in your map
+ *            besides you, so a screen never shows fewer than the server has reported
  *   events   events found (same rule)
  *   calls    model calls this run, as core counts them (never computed here)
  */
@@ -78,7 +79,12 @@ export function readSites(agents: readonly SwarmAgent[], own: readonly Profile[]
   return [...out, ...rest];
 }
 
-export function runCounts(o: { swarm: Swarm | null; sites: readonly ReadSite[]; lanes?: { width: number; active: number } | null; graph?: { people: number; events: number } | null }): RunCounts {
+/** The largest of the counts that are known; null when none is. */
+const largest = (...v: (number | null | undefined)[]): number | null => { const k = v.filter((x): x is number => typeof x === 'number' && Number.isFinite(x)); return k.length ? Math.max(...k) : null; };
+
+export function runCounts(o: { swarm: Swarm | null; sites: readonly ReadSite[]; lanes?: { width: number; active: number } | null; graph?: { people: number; events: number } | null;
+  /** the status stream's session totals (GET /status, the stream's status event) */
+  server?: { pagesRead?: number | null; peopleFound?: number | null; eventsFound?: number | null } | null }): RunCounts {
   const run = o.swarm?.run ?? null;
   const t = o.swarm?.totals ?? null;
   const inUse = run?.inUse ?? null;
@@ -90,10 +96,10 @@ export function runCounts(o: { swarm: Swarm | null; sites: readonly ReadSite[]; 
   return {
     agents,
     working: agents == null ? null : Math.min(agents, seen ?? 0),
-    pages: o.sites.reduce((n, s) => n + s.read, 0),
+    pages: largest(o.sites.reduce((n, s) => n + s.read, 0), t?.pages, o.server?.pagesRead) ?? 0,
     sites: o.sites.filter((s) => s.n > 0).length,
-    people: t?.people ?? o.graph?.people ?? null,
-    events: t?.events ?? o.graph?.events ?? null,
+    people: largest(t?.people, o.server?.peopleFound, o.graph?.people),
+    events: largest(t?.events, o.server?.eventsFound, o.graph?.events),
     calls: run?.modelCalls ?? null,
   };
 }

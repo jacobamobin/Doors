@@ -11,6 +11,7 @@ export { z } from 'zod';
 export * from './devpost';
 export * from './luma';
 export * from './candidates';
+export * from './eventtime';
 export * from './sessions';
 export * from './places';
 export * from './draft';
