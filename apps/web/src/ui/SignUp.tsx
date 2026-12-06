@@ -68,6 +68,7 @@ function SignUpPanel({ onClose, onLanding, onWantName, onSaved, saved }: { onClo
     const first = box.current?.querySelector<HTMLElement>('input, button:not(.su-x)') ?? box.current?.querySelector<HTMLElement>('button');
     first?.focus();
     const k = (e: KeyboardEvent) => {
+      if (document.querySelector('.apn')) return; // the StreetPass note on top handles its own keys
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(); return; }
       if (e.key !== 'Tab' || !box.current) return;
       const f = [...box.current.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), input:not(:disabled), [tabindex="0"]')];

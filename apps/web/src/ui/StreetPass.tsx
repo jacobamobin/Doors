@@ -30,20 +30,6 @@ export function PassFace({ p, size = 44 }: { p: Pass; size?: number }) {
   );
 }
 
-/** A pass from the "Try it" preview: tagged demo, not clickable (there is no such person). */
-function PreviewRow({ p }: { p: Pass }) {
-  return (
-    <div className="crow sp-row sp-preview">
-      <span className={`sp-face ${strengthClass(p.strength)}`}><Avatar name={p.name} photoUrl={p.photoUrl} size={34} /></span>
-      <div className="bd">
-        <div className="nm">{p.name}<span className="sp-tag demo">demo</span></div>
-        <div className="ev">{time(p.firstAt)} · preview on this device, not a real pass</div>
-      </div>
-      <span className={`sp-str ${strengthClass(p.strength)}`}>{p.strength}</span>
-    </div>
-  );
-}
-
 export function PassRow({ p, withDay = true }: { p: Pass; withDay?: boolean }) {
   return (
     <div className="crow sp-row" onClick={() => openPass(p)}>
@@ -111,13 +97,10 @@ export function StreetPassPanel() {
       {s.error && <p className="sp-note err">{s.error}</p>}
       {s.passes.some((p) => p.demo) && <p className="sp-note">Passes tagged <span className="sp-tag">sample</span> are demo data, not real records.</p>}
 
-      {s.previewPasses.length > 0 && <p className="sp-note">Passes tagged <span className="sp-tag demo">demo</span> come from Try it on this device. They are not real and are never saved.</p>}
-
       <div className="sect">Today{today.length ? ` · ${today.length}` : ''}</div>
-      {s.previewPasses.length > 0 && <div className="sp-list">{s.previewPasses.map((p) => <PreviewRow key={`p${p.personId}${p.firstAt}`} p={p} />)}</div>}
       {today.length ? (
         <div className="sp-list">{today.map((p) => <PassRow key={`r${p.personId}${p.firstAt}`} p={p} withDay={false} />)}</div>
-      ) : s.previewPasses.length ? null : <div className="sp-empty">{s.enabled ? 'No passes yet today.' : 'Nobody yet. Turn StreetPass on at an event.'}</div>}
+      ) : <div className="sp-empty">{s.enabled ? 'No passes yet today.' : 'Nobody yet. Turn StreetPass on at an event.'}</div>}
       {earlier.length > 0 && (
         <>
           <div className="sect">Earlier · {earlier.length}</div>

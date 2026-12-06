@@ -4,22 +4,16 @@
  * Doors mobile app. StreetPass (two phones, a pass forming between them, then the follow-up draft), your world
  * kept (map, doors, a draft) and the calendar (coming soon). Every scene is an example, labelled as such.
  *
- * StreetPass also has "Try it": a demo peer (a simulated second phone, state/passPeer.ts) walks into range, the
- * ring fills as the dwell builds, and a pass tagged demo appears here and, for this browser session only, in
- * the StreetPass panel. Nothing is sent to the server. On phone widths the previews are a swipeable carousel.
+ * StreetPass needs an account and the phone app, so the web never runs it for a visitor: its button only opens a
+ * small note saying so. On phone widths the previews are a swipeable carousel.
  */
 import './account-previews.css';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { useRooms } from '@/state/store';
-import { useStreetPass } from '@/state/streetpass';
-import { demoPeerTransport, dwellStep, startDwell, PASS_RANGE_M, type PassTransport } from '@/state/passPeer';
 import { portraitSrc } from '@/world/atlas';
 import { useImg } from './useImg';
 import { DoorMark } from './Companion';
-
-/** the preview's stand-in for the real 5-minute dwell, so the demo finishes while you watch */
-const PREVIEW_DWELL_MS = 2600;
-const DEMO_PEER = { id: 'preview:sam', name: 'Sam (demo)', photoUrl: null };
 
 /* ---------- the phone ---------- */
 
@@ -85,38 +79,30 @@ const MiniMap = ({ className = '' }: { className?: string }) => (
 
 /* ---------- 1. StreetPass ---------- */
 
-type Live = { metres: number; p: number; passed: boolean; at: number } | null;
-
-function PassPhone({ side, live, me }: { side: 'you' | 'sam'; live: Live; me: { src: string | null; name: string } }) {
+function PassPhone({ side, me }: { side: 'you' | 'sam'; me: { src: string | null; name: string } }) {
   const you = side === 'you';
   // each phone speaks to its owner: yours names Sam, Sam's names you
   const first = me.name && me.name !== 'You' ? me.name.split(/\s+/)[0] : 'Alex';
-  const other = you ? (live ? DEMO_PEER.name : 'Sam') : first;
-  const near = live ? Math.max(0, Math.min(1, (120 - live.metres) / 113)) : null;
-  const when = live?.passed ? 'just now' : '6:40 pm';
+  const other = you ? 'Sam' : first;
   return (
     <IPhone className={`aps-ph ${side}`}>
       <AppHead right={<span className="apx-on"><i />StreetPass on</span>} />
       <div className="aps-map">
         <MiniMap />
-        <span className="aps-radar" style={live ? { ['--p' as string]: live.p } : undefined}><i /><i /></span>
+        <span className="aps-radar"><i /><i /></span>
         <span className="aps-me">{you ? <Face name={me.name} src={me.src} me /> : <Face name="Sam" tone={1} me />}</span>
-        <span className="aps-them" style={near != null ? { ['--near' as string]: near } : undefined}>{you ? <Face name="Sam" tone={1} /> : <Face name={me.name} src={me.src} />}</span>
+        <span className="aps-them">{you ? <Face name="Sam" tone={1} /> : <Face name={me.name} src={me.src} />}</span>
       </div>
-      <div className="aps-line">
-        {live && !live.passed ? <><b className="tnum">{Math.round(live.metres)} m</b> · {live.metres <= PASS_RANGE_M ? 'in range' : 'nearby'}</> : <>Nearby · <b>StreetPass on</b></>}
-      </div>
+      <div className="aps-line">Nearby · <b>StreetPass on</b></div>
       <div className="aps-card">
         <span className="aps-card-ic"><PassIcon /></span>
-        {live
-          ? <span className="aps-card-t"><b>You and {other}</b> crossed paths here · {when}</span>
-          : <span className="aps-card-t"><b>You and {other}</b> were both at <b>HackAI Toronto</b> · {when}</span>}
+        <span className="aps-card-t"><b>You and {other}</b> were both at <b>HackAI Toronto</b> · 6:40 pm</span>
         <span className="aps-str">talked</span>
       </div>
       {you && (
         <div className="aps-draft">
           <span className="aps-draft-h">Draft to Sam</span>
-          <span className="aps-draft-t">{live ? 'Great to cross paths today. Want to grab a coffee next week?' : 'Great meeting you at HackAI Toronto. Want to grab a coffee next week?'}</span>
+          <span className="aps-draft-t">Great meeting you at HackAI Toronto. Want to grab a coffee next week?</span>
           <span className="aps-send">Send</span>
         </div>
       )}
@@ -124,41 +110,49 @@ function PassPhone({ side, live, me }: { side: 'you' | 'sam'; live: Live; me: { 
   );
 }
 
+/** "StreetPass needs an account": a small note over the panel, nothing more. It turns nothing on and sends nothing. */
+function NeedsAccount({ onClose }: { onClose: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const back = document.activeElement as HTMLElement | null;
+    box.current?.querySelector<HTMLElement>('.apn-ok')?.focus();
+    // Esc closes this note only, not the panel under it
+    const k = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); onClose(); }
+      if (e.key === 'Tab') { e.preventDefault(); const f = [...(box.current?.querySelectorAll<HTMLElement>('button') ?? [])]; const i = f.indexOf(document.activeElement as HTMLElement); f[(i + (e.shiftKey ? f.length - 1 : 1)) % f.length]?.focus(); }
+    };
+    window.addEventListener('keydown', k, true);
+    return () => { window.removeEventListener('keydown', k, true); back?.focus?.(); };
+  }, [onClose]);
+  return createPortal(
+    <div className="apn-veil" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="apn" role="alertdialog" aria-modal="true" aria-labelledby="apn-t" aria-describedby="apn-d" ref={box}>
+        <button type="button" className="apn-x" onClick={onClose} aria-label="Close"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>
+        <span className="apn-ic" aria-hidden><PassIcon /></span>
+        <h3 id="apn-t">StreetPass needs an account</h3>
+        <p id="apn-d">It runs in the Doors phone app, between two people who are signed in and have it turned on. It can’t be turned on from the web.</p>
+        <button type="button" className="btn primary apn-ok" onClick={onClose}>Got it</button>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 function StreetPassScene() {
   const me = useMyPhoto();
-  const add = useStreetPass((s) => s.addPreviewPass);
-  const [live, setLive] = useState<Live>(null);
-  const stop = useRef<(() => void) | null>(null);
-  useEffect(() => () => stop.current?.(), []);
-  const tryIt = (transport: PassTransport = demoPeerTransport(DEMO_PEER)) => {
-    stop.current?.();
-    let dwell = startDwell();
-    setLive({ metres: 120, p: 0, passed: false, at: performance.now() });
-    stop.current = transport.start((s) => {
-      dwell = dwellStep(dwell, s, PREVIEW_DWELL_MS);
-      setLive({ metres: s.metres, p: Math.min(1, dwell.inRangeMs / PREVIEW_DWELL_MS), passed: dwell.passed, at: s.at });
-      if (dwell.passed) {
-        stop.current?.(); stop.current = null;
-        const now = new Date().toISOString();
-        add({ personId: transport.peer.id, name: transport.peer.name, photoUrl: transport.peer.photoUrl, role: null, eventId: null, eventName: null, placeName: null, placeId: null, lat: null, lng: null, firstAt: now, lastAt: now, minutes: 5, count: 1, strength: 'talked', demo: true });
-      }
-    });
-  };
-  const state = !live ? 'loop' : live.passed ? 'passed' : 'live';
+  const [note, setNote] = useState(false);
   return (
-    <div className={`aps aps-${state}`}>
+    <div className="aps aps-loop">
       <div className="aps-pair">
         <span className="aps-wave" aria-hidden><i /><i /><i /></span>
-        <PassPhone side="sam" live={live} me={me} />
-        <PassPhone side="you" live={live} me={me} />
+        <PassPhone side="sam" me={me} />
+        <PassPhone side="you" me={me} />
       </div>
       <div className="aps-ctl">
-        <span className="ap-tag">{live ? 'Demo · sped up' : 'Example'}</span>
-        <button type="button" className="aps-try" onClick={() => tryIt()} disabled={state === 'live'}>
-          {state === 'live' ? `Demo peer ${live && live.metres <= PASS_RANGE_M ? 'in range' : 'walking over'}…` : state === 'passed' ? 'Try it again' : 'Try it'}
-        </button>
-        {state === 'passed' && <span className="aps-done">Demo pass added to your StreetPass panel for this session.</span>}
+        <span className="ap-tag">Example</span>
+        <button type="button" className="aps-try" onClick={() => setNote(true)} aria-haspopup="dialog">Turn on StreetPass</button>
       </div>
+      {note && <NeedsAccount onClose={() => setNote(false)} />}
     </div>
   );
 }
