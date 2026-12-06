@@ -1,23 +1,35 @@
-// Public profiles on LinkedIn, Instagram and TikTok through Bright Data's per-site scrapers (Web Scraper API, datasets v3).
+// Public profiles (and the recent posts each profile record carries) on LinkedIn, Instagram, X and TikTok through Bright Data's per-site scrapers (Web Scraper API, datasets v3).
 // Docs: https://docs.brightdata.com/products/scrapers/linkedin/send-first-request, .../instagram/send-first-request,
 // https://docs.brightdata.com/api-reference/scrapers/social-media-apis/tiktok-profiles-collect-by-url,
+// https://docs.brightdata.com/api-reference/scrapers/social-media-apis/twitter-profiles-collect-by-url (X profile + posts array),
+// Price (brightdata.com/pricing/web-scraper): $1.50 per 1,000 records pay as you go; one profile (with its posts) is one record.
 // https://docs.brightdata.com/products/scrapers/scrapers-library/async-requests.
 // POST /datasets/v3/scrape?dataset_id=...&format=json answers within a minute (200 + rows), or 202 + snapshot_id: then
 // /datasets/v3/progress/{id} until ready and /datasets/v3/snapshot/{id}?format=json. Public data only; nothing logs in as us.
 // The identity rule is the caller's: only profiles already tied to a person (person_links, from their own pages) are fetched.
 import type { Page } from './fetch';
 
-export type BrightPlatform = 'linkedin' | 'instagram' | 'tiktok';
+export type BrightPlatform = 'linkedin' | 'instagram' | 'tiktok' | 'x';
 const DATASET: Record<BrightPlatform, string> = {
   linkedin: 'gd_l1viktl72bvl7bjuj0', // LinkedIn people profiles, collect by URL
   instagram: 'gd_l1vikfch901nx3by4', // Instagram profiles, collect by URL
   tiktok: 'gd_l1villgoiiidt09ci', // TikTok profiles, collect by URL
+  x: 'gd_lwxmeb2u1cniijd7t4', // X (Twitter) profiles, collect by URL (includes recent posts)
 };
 const BASE = 'https://api.brightdata.com/datasets/v3';
 
-/** Requests this process may make in all (BRIGHTDATA_MAX_REQUESTS, default 300) and per session (BRIGHTDATA_SESSION_REQUESTS, default 8). */
-export const BRIGHT_MAX = Number(process.env.BRIGHTDATA_MAX_REQUESTS ?? 300);
-export const BRIGHT_PER_SESSION = Number(process.env.BRIGHTDATA_SESSION_REQUESTS ?? 8);
+/** Requests this process may make in all (BRIGHTDATA_MAX_REQUESTS, default 1500) and per live run (BRIGHTDATA_SESSION_REQUESTS, default 20). */
+export const BRIGHT_MAX = Number(process.env.BRIGHTDATA_MAX_REQUESTS ?? 1500);
+export const BRIGHT_PER_SESSION = Number(process.env.BRIGHTDATA_SESSION_REQUESTS ?? 20);
+/** Requests started per minute in this process, at most (BRIGHTDATA_PER_MINUTE, default 30): starts are spaced evenly. */
+export const BRIGHT_PER_MINUTE = Math.max(1, Number(process.env.BRIGHTDATA_PER_MINUTE ?? 30));
+let nextStart = 0;
+/** Waits for this process's next request start (60 s / BRIGHT_PER_MINUTE apart). */
+async function paced(): Promise<void> {
+  const gap = 60_000 / BRIGHT_PER_MINUTE, now = Date.now(), at = Math.max(now, nextStart);
+  nextStart = at + gap;
+  if (at > now) await new Promise((r) => setTimeout(r, at - now));
+}
 export const brightStats = { requests: 0, ok: 0, blocked: 0, failed: 0, timeouts: 0 };
 export const brightConfigured = () => !!process.env.BRIGHTDATA_API_KEY;
 export const brightCapReached = () => brightStats.requests >= BRIGHT_MAX;
@@ -30,6 +42,8 @@ export function brightPlatformOf(url: string): BrightPlatform | null {
   if (host === 'linkedin.com' && parts[0] === 'in' && parts[1]) return 'linkedin';
   if (host === 'instagram.com' && parts.length === 1 && !['p', 'reel', 'explore', 'accounts'].includes(parts[0])) return 'instagram';
   if (host === 'tiktok.com' && parts.length === 1 && parts[0].startsWith('@')) return 'tiktok';
+  if ((host === 'x.com' || host === 'twitter.com') && parts.length === 1 && /^[A-Za-z0-9_]{1,15}$/.test(parts[0])
+    && !['home', 'search', 'explore', 'i', 'intent', 'share', 'hashtag', 'login', 'signup', 'settings', 'messages', 'notifications'].includes(parts[0].toLowerCase())) return 'x';
   return null;
 }
 
@@ -52,6 +66,7 @@ export async function brightProfile(url: string, o: { timeoutMs?: number; fetchI
   const headers = { authorization: `Bearer ${key}`, 'content-type': 'application/json' };
   const left = () => Math.max(1000, deadline - Date.now());
   brightStats.requests++;
+  await paced();
   try {
     const res = await f(`${BASE}/scrape?dataset_id=${DATASET[platform]}&format=json&include_errors=true`, {
       method: 'POST', headers, body: JSON.stringify([{ url }]), signal: AbortSignal.timeout(left()) });
@@ -75,7 +90,7 @@ export async function brightProfile(url: string, o: { timeoutMs?: number; fetchI
       rows = await res.json();
     }
     const row = (Array.isArray(rows) ? rows[0] : rows) as Record<string, unknown> | undefined;
-    const why = !row ? 'no data returned' : row.error || row.error_code ? String(row.error ?? row.error_code).slice(0, 120) : row.is_private === true ? 'private account' : null;
+    const why = !row ? 'no data returned' : row.error || row.error_code ? String(row.error ?? row.error_code).slice(0, 120) : row.is_private === true || row.private_account === true ? 'private account' : null;
     if (why) { brightStats.blocked++; return { status: 'blocked', reason: why }; }
     brightStats.ok++;
     return { status: 'ok', row: row!, page: { url, html: '', markdown: brightMarkdown(platform, row!), title: brightTitle(platform, row!) } };
@@ -92,7 +107,7 @@ const arr = (v: unknown) => (Array.isArray(v) ? (v.filter((x) => x && typeof x =
 
 export function brightTitle(platform: BrightPlatform, r: Record<string, unknown>): string {
   const name = str(r.name) || str(r.full_name) || str(r.nickname) || str(r.profile_name) || str(r.account);
-  return `${name || 'Profile'} | ${platform === 'linkedin' ? 'LinkedIn' : platform === 'instagram' ? 'Instagram' : 'TikTok'}`;
+  return `${name || 'Profile'} | ${platform === 'linkedin' ? 'LinkedIn' : platform === 'instagram' ? 'Instagram' : platform === 'x' ? 'X' : 'TikTok'}`;
 }
 
 /** The profile as plain text for the stored copy (what the agents read and quote from). Only fields the scraper returned. Pure. */
@@ -112,16 +127,66 @@ export function brightMarkdown(platform: BrightPlatform, r: Record<string, unkno
     for (const [k, h] of [['projects', 'Projects'], ['honors_and_awards', 'Honors and awards'], ['organizations', 'Organizations'], ['certifications', 'Certifications']] as const) {
       const xs = arr(r[k]); if (xs.length) { out.push('', `## ${h}`); for (const x of xs.slice(0, 10)) out.push(`- ${[str(x.title), str(x.subtitle ?? x.publication ?? x.issuer), str(x.description)].filter(Boolean).join(', ')}`); }
     }
-    const posts = [...arr(r.posts), ...arr(r.activity)];
+    const posts = arr(r.posts); // their own posts (`activity` is what they reacted to)
     if (posts.length) { out.push('', '## Recent posts'); for (const p of posts.slice(0, 10)) out.push(`- ${str(p.title) || str(p.interaction)}${str(p.link) ? ` (${str(p.link)})` : ''}${str(p.img) ? ` [image: ${str(p.img)}]` : ''}`); }
   } else if (platform === 'instagram') {
     out.push(`# ${str(r.full_name) || str(r.account)} (@${str(r.account) || str(r.profile_name)})`);
     line('Bio', r.biography); line('Link', r.external_url); line('Followers', r.followers); line('Following', r.following); line('Posts', r.posts_count);
     const posts = arr(r.posts);
     if (posts.length) { out.push('', '## Recent posts'); for (const p of posts.slice(0, 12)) out.push(`- ${str(p.caption).slice(0, 300) || '(no caption)'}${str(p.url) ? ` (${str(p.url)})` : ''}${str(p.image_url) ? ` [image: ${str(p.image_url)}]` : ''}`); }
+  } else if (platform === 'x') {
+    out.push(`# ${str(r.profile_name)} (@${str(r.id) || str(r.x_id)})`);
+    line('Bio', r.biography); line('Link', r.external_link); line('Location', r.location); line('Followers', r.followers); line('Following', r.following); line('Posts', r.posts_count); line('Joined', r.date_joined);
   } else {
     out.push(`# ${str(r.nickname)} (@${str(r.account_id)})`);
     line('Bio', r.biography); line('Link', r.bio_link); line('Followers', r.followers); line('Following', r.following); line('Likes', r.likes); line('Videos', r.videos_count); line('Region', r.region);
   }
+  if (platform === 'x' || platform === 'tiktok') {
+    const posts = brightPosts(platform, r);
+    if (posts.length) { out.push('', '## Recent posts'); for (const p of posts.slice(0, 12)) out.push(`- ${(p.text ?? '').slice(0, 300) || '(no text)'} (${p.url})`); }
+  }
   return out.join('\n');
+}
+
+/** One post from a profile record, in the shape we store (event_posts). Only what the scraper returned. */
+export interface BrightPost { url: string; text: string | null; postedAt: string | null; mediaUrl: string | null; likes: number | null; comments: number | null; views: number | null; kind: 'post' | 'reel' | 'video' }
+const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : null);
+const date = (v: unknown) => { const s = str(v); if (!s) return null; const d = /^\d{9,13}$/.test(s) ? new Date(Number(s) * (s.length <= 10 ? 1000 : 1)) : new Date(s); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };
+const https = (v: unknown) => { const s = str(v); return /^https:\/\//.test(s) ? s : null; };
+
+/** The recent posts a profile record carries (the person's own posts only: LinkedIn `activity` is what they liked, so it is left out). Pure. */
+export function brightPosts(platform: BrightPlatform, r: Record<string, unknown>): BrightPost[] {
+  const out: BrightPost[] = [];
+  const push = (p: BrightPost | null) => { if (p && p.url && !out.some((x) => x.url === p.url)) out.push(p); };
+  if (platform === 'instagram') for (const p of arr(r.posts)) {
+    const url = https(p.url); if (!url) continue;
+    push({ url, text: str(p.caption) || null, postedAt: date(p.datetime ?? p.date_posted), mediaUrl: https(p.image_url ?? p.thumbnail ?? p.display_url),
+      likes: num(p.likes), comments: num(p.comments), views: num(p.video_view_count ?? p.views), kind: /reel|video|clip/i.test(str(p.content_type)) || /\/reel\//.test(url) ? 'reel' : 'post' });
+  }
+  else if (platform === 'x') for (const p of arr(r.posts)) {
+    const url = https(p.post_url ?? p.url); if (!url) continue;
+    push({ url, text: str(p.description ?? p.text) || null, postedAt: date(p.date_posted), mediaUrl: https(p.image ?? (Array.isArray(p.photos) ? p.photos[0] : null)), likes: num(p.likes), comments: num(p.replies), views: num(p.views), kind: 'post' });
+  }
+  else if (platform === 'linkedin') for (const p of arr(r.posts)) {
+    const url = https(p.link ?? p.url); if (!url) continue;
+    push({ url, text: str(p.title ?? p.text) || null, postedAt: date(p.created_at ?? p.date), mediaUrl: https(p.img ?? p.image), likes: num(p.likes), comments: num(p.comments), views: null, kind: 'post' });
+  }
+  else for (const p of [...arr(r.top_videos), ...arr(r.top_posts_data), ...arr(r.posts)]) {
+    const url = https(p.video_url ?? p.url ?? p.post_url); if (!url || !/tiktok\.com/.test(url)) continue;
+    push({ url, text: str(p.description ?? p.title) || null, postedAt: date(p.create_date ?? p.create_time ?? p.date_posted), mediaUrl: https(p.cover_image ?? p.cover ?? p.thumbnail),
+      likes: num(p.diggcount ?? p.likes), comments: num(p.commentcount ?? p.comments), views: num(p.playcount ?? p.views), kind: 'video' });
+  }
+  return out.slice(0, 24);
+}
+
+/** Profile fields worth showing (headline/bio, follower counts) from a record. Pure. */
+export function brightSummary(platform: BrightPlatform, r: Record<string, unknown>): Record<string, string | number | null> {
+  const cc = (r.current_company ?? {}) as Record<string, unknown>;
+  return {
+    name: str(r.name) || str(r.full_name) || str(r.profile_name) || str(r.nickname) || null,
+    headline: platform === 'linkedin' ? str(r.position) || null : null,
+    bio: (platform === 'linkedin' ? str(r.about) : str(r.biography)).slice(0, 600) || null,
+    company: platform === 'linkedin' ? str(cc.name ?? r.current_company_name) || null : null,
+    followers: num(r.followers), following: num(r.following), posts: num(r.posts_count ?? r.videos_count),
+  };
 }
