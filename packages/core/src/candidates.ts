@@ -21,6 +21,30 @@ export const emptyCandidate = (name: string): Candidate => ({
   id: 'empty', name, photoUrl: null, headline: 'None of these — start from just my name', devpost: null, github: null, sources: [], empty: true,
 });
 
+/** People we already hold whose name matches (one indexed query, no network), the most connected first. Never throws. */
+export async function heldCandidates(name: string): Promise<Candidate[]> {
+  const out: Candidate[] = [];
+  try {
+    const toks = tokens(name).slice(0, 4);
+    if (!toks.length) return out;
+    // Anyone we hold with a public profile or a tie (not only Devpost people).
+    const rows = await sql()`select p.id, p.name, p.devpost, p.github, p.photo_url, p.headline, p.source_url,
+        (select url from person_links l where l.person_id = p.id order by (l.platform in ('devpost', 'github', 'linkedin')) desc limit 1) as link,
+        (select count(*) from edges e where e.src_id = p.id or e.dst_id = p.id)::int as ties
+      from people p where not p.hidden and p.confidence >= 0.6 and lower(p.name) like any(${toks.map((t) => `%${t.replace(/[%_\\]/g, '')}%`)}::text[])
+        and (p.devpost is not null or p.github is not null or exists (select 1 from person_links l where l.person_id = p.id) or exists (select 1 from edges e where e.src_id = p.id))
+      order by ties desc limit 40`;
+    for (const r of rows) {
+      if (!nameMatches(name, r.name)) continue;
+      const src = r.devpost ? `https://devpost.com/${r.devpost}` : r.github ? `https://github.com/${r.github}` : (r.link as string | null) ?? (/^https?:/.test(String(r.source_url)) ? String(r.source_url) : null);
+      const id = r.devpost ? `devpost:${String(r.devpost).toLowerCase()}` : `person:${r.id}`;
+      if (out.some((c) => c.id === id)) continue;
+      out.push({ id, personId: r.id as string, name: r.name, photoUrl: r.photo_url, headline: r.headline, devpost: r.devpost, github: r.github, sources: src ? [src] : [] });
+    }
+  } catch { /* the table lookup is a bonus */ }
+  return out;
+}
+
 export async function resolveCandidates(
   name: string,
   deps: { search: typeof searchWeb; fetch: typeof fetchPage } = { search: searchWeb, fetch: fetchPage },
@@ -55,24 +79,7 @@ export async function resolveCandidatesTimed(
   }
 
   // People we have already read about (no network).
-  try {
-    const toks = tokens(name).slice(0, 4);
-    if (toks.length) {
-      // Anyone we hold with a public profile or a tie (not only Devpost people): the most connected first.
-      const rows = await sql()`select p.id, p.name, p.devpost, p.github, p.photo_url, p.headline, p.source_url,
-          (select url from person_links l where l.person_id = p.id order by (l.platform in ('devpost', 'github', 'linkedin')) desc limit 1) as link,
-          (select count(*) from edges e where e.src_id = p.id or e.dst_id = p.id)::int as ties
-        from people p where not p.hidden and p.confidence >= 0.6 and lower(p.name) like any(${toks.map((t) => `%${t.replace(/[%_\\]/g, '')}%`)}::text[])
-          and (p.devpost is not null or p.github is not null or exists (select 1 from person_links l where l.person_id = p.id) or exists (select 1 from edges e where e.src_id = p.id))
-        order by ties desc limit 40`;
-      for (const r of rows) {
-        if (!nameMatches(name, r.name)) continue;
-        const src = r.devpost ? `https://devpost.com/${r.devpost}` : r.github ? `https://github.com/${r.github}` : (r.link as string | null) ?? (/^https?:/.test(String(r.source_url)) ? String(r.source_url) : null);
-        add({ id: r.devpost ? `devpost:${String(r.devpost).toLowerCase()}` : `person:${r.id}`, personId: r.id as string, name: r.name, photoUrl: r.photo_url, headline: r.headline,
-          devpost: r.devpost, github: r.github, sources: src ? [src] : [] });
-      }
-    }
-  } catch { /* the table lookup is a bonus */ }
+  for (const c of await heldCandidates(name)) add(c);
 
   const devpostPath = async () => {
   // Devpost: profile URLs from search, plus "@username" handles that appear next to the name in snippets.
