@@ -511,7 +511,8 @@ function SourcesBeat({ t0, out, onOpen, onSkip }: { t0: number; out: boolean; on
   const still = useMemo(reduced, []);
   const [now, setNow] = useState(() => vnow());
   useEffect(() => { const id = setInterval(() => setNow(vnow()), 160); return () => clearInterval(id); }, []);
-  const pages = agents.filter((a) => (a.url || a.title) && (a.status === 'done' || a.status === 'cached'));
+  // the viewer's own pages only, as the rings below show them (not the event ring's)
+  const pages = agents.filter((a) => (a.url || a.title) && a.ring !== 'event' && (a.status === 'done' || a.status === 'cached'));
   const sites = new Set(pages.map(siteLabel)).size;
   const p = Math.min(1, (now - t0) / SOURCES_HOLD_MS);
   return (
