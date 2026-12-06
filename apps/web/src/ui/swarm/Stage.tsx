@@ -17,7 +17,7 @@ import { Counter } from '../Panels';
 import { cleanMsg } from '../format';
 import { COLLAPSE_MS, useLaunches, type Track } from './Swarm';
 import type { Swarm, SwarmAgent } from './data';
-import { FleetBoard, FleetMeters, fleetWorking, useFleet } from './Fleet';
+import { FleetBoard, FleetMeters, fleetWorking, fmtRate, useFleet } from './Fleet';
 import { SourceRings } from './SourceRings';
 import { useImg } from '../useImg';
 import { initials, portraitSrc } from '@/world/atlas';
@@ -33,7 +33,7 @@ export const outcome = (a: SwarmAgent) => {
   return bits.length ? bits.join(', ') : 'no new names';
 };
 /** the page's own name: the server's title, else its label without the verb */
-export const pageTitle = (a: SwarmAgent) => a.title ?? (cleanMsg(a.label).replace(/^(Reading|Read|Searching for)\s+/i, '').replace(/^[A-Za-z]+:\s*/, '') || a.label);
+export const pageTitle = (a: SwarmAgent) => a.shortTitle ?? a.title ?? (cleanMsg(a.label).replace(/^(Reading|Read|Searching for)\s+/i, '').replace(/^[A-Za-z]+:\s*/, '') || a.label);
 
 const fmtLeft = (ms: number) => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
@@ -104,12 +104,13 @@ export function SwarmDock({ swarm }: { swarm: Swarm }) {
   return (
     <>
       {live && typeof document !== 'undefined' && createPortal(
-        <button type="button" className="sw-dock ring" onClick={() => setOpen(true)} aria-label={`${label}: ${working} of ${total} agents working. Open the live agents`}>
+        <button type="button" className="sw-dock ring" onClick={() => setOpen(true)} aria-label={`${label}: ${working} of ${total} agents working${run?.modelCalls != null ? `, ${run.modelCalls} calls` : ''}. Open the live agents`}>
           <DockRing photo={you} name={me?.name ?? ''} slots={total} working={working} />
           <span className="swd-tx">
             <span className={`swd-live s-${state}`}>{label}</span>
             <span className="swd-main"><b className="tnum"><Counter value={working} /></b><span>of <b className="tnum">{total}</b> working</span></span>
           </span>
+          {run?.modelCalls != null && <span className="swd-calls"><b className="tnum"><Counter value={run.modelCalls} /></b><span>calls{run.callsPerSecond != null ? ` · ${fmtRate(run.callsPerSecond)}/s` : ''}</span></span>}
           {endsAt != null && endsAt > now && <span className="swd-left"><b className="tnum">{fmtLeft(endsAt - now)}</b><span>left</span></span>}
         </button>,
         document.body,
@@ -165,7 +166,7 @@ export function SwarmStage({ swarm, folding = false, onClose, onSkip, replay = f
           <b>{fleetWorking(fleet, swarm.run?.inUse) ? `${fleetWorking(fleet, swarm.run?.inUse)} agents working for you` : `${fleet.width} agents searched and read for you`}</b>
           {fleet.mock && <span className="flt-mock">mock data</span>}
         </div>
-        <FleetMeters fleet={fleet} now={wall} inUse={swarm.run?.inUse} />
+        <FleetMeters fleet={fleet} now={wall} inUse={swarm.run?.inUse} run={swarm.run} />
         {onSkip && <button type="button" className="btn sm sws-btn" onClick={onSkip}>Skip ahead</button>}
         {onClose && <button type="button" className="sws-x" onClick={onClose} aria-label="Close the swarm"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>}
       </header>
@@ -185,7 +186,7 @@ export function SwarmStage({ swarm, folding = false, onClose, onSkip, replay = f
         {onClose && <button type="button" className="sws-x" onClick={onClose} aria-label="Close the swarm"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></button>}
       </header>
       <div className="sws-body rings">
-        <SourceRings agents={agents} tracks={tracks} now={at} />
+        <SourceRings agents={agents} tracks={tracks} now={at} profiles={swarm.profiles} />
       </div>
     </section>,
     document.body,

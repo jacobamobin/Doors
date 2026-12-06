@@ -45,12 +45,19 @@ export interface SwarmAgent {
   steps?: { tool: string; arg: string; ms: number | null; ok: boolean; note: string | null }[];
   promptTokens?: number | null;
   completionTokens?: number | null;
+  /** core's site key for the page (devpost, github, linkedin, instagram, tiktok, x, youtube, luma, personal, web) and its title without the site suffix */
+  site?: string | null;
+  shortTitle?: string | null;
 }
+/** One of the picked person's own profiles with core's true status for it (core Swarm.profiles). */
+export interface SwarmProfile { platform: string; url: string | null; domain: string | null; status: 'read' | 'recalled' | 'blocked' | 'reading' | 'not linked' | 'not attached' | 'unread'; note: string | null }
 export interface Swarm {
   agents: SwarmAgent[];
-  totals: { agents: number; running: number; done: number; failed: number; people: number | null; events: number | null; projects?: number | null; cached?: number; sources: number };
+  totals: { agents: number; running: number; done: number; failed: number; people: number | null; events: number | null; projects?: number | null; cached?: number; sources: number; bySite?: Record<string, number> | null };
   settled: boolean;
   from: 'server' | 'stream';
+  /** the picked person's own profiles, from the server (absent on the stream's view) */
+  profiles?: SwarmProfile[] | null;
   /** bumps when verified ties change what the briefing can say */
   revision?: number | null;
   /** the live run: how many lanes it has now, tokens spent, when it ends */
@@ -62,6 +69,9 @@ export interface Swarm {
     planned?: boolean | null; callsInFlight?: number | null;
     /** the most lanes the run had at once */
     peak?: number | null;
+    /** core's cumulative counters for this run (absent until core sends them; never computed here): model calls,
+     * tool calls by tool, agent steps, and model calls per second now */
+    modelCalls?: number | null; toolCalls?: Record<string, number> | null; steps?: number | null; callsPerSecond?: number | null;
   } | null;
 }
 
@@ -87,6 +97,11 @@ export function sourceOf(url: string | null, agent = ''): string {
   if (/eventbrite/.test(s)) return 'Eventbrite';
   return host ? host.split('.').slice(-2, -1)[0].replace(/^\w/, (c) => c.toUpperCase()) : 'Web';
 }
+
+/** core's site keys as tile names */
+const SITE_NAMES: Record<string, string> = { devpost: 'Devpost', github: 'GitHub', linkedin: 'LinkedIn', instagram: 'Instagram', tiktok: 'TikTok', x: 'X', youtube: 'YouTube', luma: 'Luma', personal: 'Your site' };
+/** The tile a row belongs to: core's own site key when it sends one (web pages fall back to their host's name). */
+export const siteLabel = (a: Pick<SwarmAgent, 'site' | 'source'>): string => (a.site && SITE_NAMES[a.site]) || a.source;
 
 /** "Reading Luma: lu.ma/abc" -> "lu.ma/abc"; "Reading project: my-app" -> "my-app" */
 const keyOf = (label: string) => label.replace(/^[^:]*:\s*/, '').trim().toLowerCase().replace(/^https?:\/\/(www\.)?/, '');
@@ -135,7 +150,10 @@ function runOf(r: Record<string, unknown>, t: Record<string, unknown>, agents: S
   const maxWidth = num(o.maxWidth), inUse = num(o.slotsInUse) ?? num(o.inUse);
   const model = sstr(o.model), gpuLabel = sstr(o.gpuLabel), active = typeof o.active === 'boolean' ? o.active : null;
   const planned = o.planned === true ? true : null, callsInFlight = num(o.gpuCallsInFlight), peak = num(o.peak);
-  return width == null && tok == null && endsAt == null && maxWidth == null ? null : { width, tokens: tok, endsAt, startedAt, maxWidth, inUse, model, gpuLabel, active, planned, callsInFlight, peak };
+  const modelCalls = num(o.modelCalls), steps = num(o.steps), callsPerSecond = num(o.callsPerSecond);
+  const toolCalls = o.toolCalls && typeof o.toolCalls === 'object' ? Object.fromEntries(Object.entries(o.toolCalls as Record<string, unknown>).filter(([, v]) => num(v) != null)) as Record<string, number> : null;
+  return width == null && tok == null && endsAt == null && maxWidth == null && modelCalls == null ? null
+    : { width, tokens: tok, endsAt, startedAt, maxWidth, inUse, model, gpuLabel, active, planned, callsInFlight, peak, modelCalls, toolCalls, steps, callsPerSecond };
 }
 
 function normalize(raw: unknown): Swarm | null {
@@ -180,6 +198,8 @@ function normalize(raw: unknown): Swarm | null {
       model: sstr(g?.model) ?? sstr(o.model),
       tokens: num(o.tokens) ?? (pt != null || ct != null ? (pt ?? 0) + (ct ?? 0) : null),
       ...(g ? { goal: sstr(g.goal) ?? sstr(o.goal), steps: steps ?? [], promptTokens: pt, completionTokens: ct } : {}),
+      site: sstr(o.site),
+      shortTitle: sstr(o.shortTitle),
     }];
   });
   const t = (r.totals && typeof r.totals === 'object' ? r.totals : {}) as Record<string, unknown>;
@@ -196,8 +216,14 @@ function normalize(raw: unknown): Swarm | null {
       projects: num(t.projects),
       cached: num(t.cached) ?? count('cached'),
       sources: num(t.sources) ?? new Set(agents.map((a) => a.source)).size,
+      bySite: t.bySite && typeof t.bySite === 'object' ? Object.fromEntries(Object.entries(t.bySite as Record<string, unknown>).filter(([, v]) => num(v) != null)) as Record<string, number> : null,
     },
     settled: r.settled === true,
+    profiles: Array.isArray(r.profiles) ? (r.profiles as unknown[]).flatMap((x) => {
+      const o = x && typeof x === 'object' ? (x as Record<string, unknown>) : null;
+      const platform = o ? sstr(o.platform) : null;
+      return o && platform && typeof o.status === 'string' ? [{ platform: platform.toLowerCase(), url: sstr(o.url), domain: sstr(o.domain), status: o.status as SwarmProfile['status'], note: sstr(o.note) }] : [];
+    }) : null,
     from: 'server',
     revision: num(r.revision),
     run: runOf(r, t, agents),
@@ -312,7 +338,7 @@ export function useSwarm(): Swarm | null {
       // the stream's rows, but the server's run and the larger of each total (a count never steps back)
       const m = markRecalled(derived, server);
       const most = (a: number | null | undefined, b: number | null | undefined) => (a == null ? b ?? null : b == null ? a : Math.max(a, b));
-      return { ...m, run: server.run ?? m.run, revision: server.revision ?? m.revision,
+      return { ...m, run: server.run ?? m.run, revision: server.revision ?? m.revision, profiles: server.profiles ?? null,
         totals: { ...m.totals, people: most(m.totals.people, server.totals.people), events: most(m.totals.events, server.totals.events), projects: most(m.totals.projects, server.totals.projects) } };
     }
     return server ? joinPages(server, derived) : derived;

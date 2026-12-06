@@ -152,6 +152,45 @@
 .hw-live-tag { display: inline-flex; align-items: center; gap: 6px; color: var(--accent-ink); font-weight: 650; text-transform: uppercase; font-size: 11px; letter-spacing: 0.08em; }
 .hw-live-tag i { width: 7px; height: 7px; border-radius: 99px; background: var(--accent); animation: hw-blink 1.4s ease-in-out infinite; }
 
+/* the fuller build: each figure assembles over about 3.5 s (so a pause on a slide is rewarded), then its loops run.
+   Next works at once; these only delay what is drawn. */
+@keyframes hw-fade { from { opacity: 0; } }
+@keyframes hw-rise { from { opacity: 0; translate: 0 12px; } }
+@keyframes hw-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+/* 1 */
+.hw-slide.on .hw-ca { animation: hw-fade 1s var(--ease-out) 0.1s both; }
+.hw-slide.on .hw-node, .hw-slide.on .hw-lock, .hw-slide.on .hw-cap:not(.sm) { animation: hw-rise 0.6s var(--spring-pop) 0.8s both; }
+.hw-slide.on .hw-glow { animation: hw-fade 0.6s var(--ease-out) 0.9s both, hw-breathe 2.6s ease-in-out 1.5s infinite; }
+.hw-slide.on .hw-page { animation: hw-flow 3.1s var(--ease-io) calc(var(--d) + 1.3s) infinite; }
+.hw-slide.on .hw-link { animation: hw-fade 0.5s var(--ease-out) 2.3s both, hw-dash 1.2s linear 2.3s infinite; }
+.hw-slide.on .hw-fact { animation: hw-pop 0.7s var(--spring-pop) 2.6s both; }
+.hw-slide.on .hw-fact > g { animation: hw-rise 0.5s var(--spring-pop) 3.2s both; }
+.hw-slide.on .hw-fact > g + g { animation-delay: 3.5s; }
+/* 2 */
+.hw-slide.on .hw-gpu { animation: hw-rise 0.6s var(--ease-out) 0.1s both; }
+.hw-slide.on .hw-gpu + .hw-gpu { animation-delay: 0.35s; }
+.hw-slide.on .hw-cells li { animation: hw-wake 0.5s var(--ease-out) var(--w) both, hw-work 3.2s ease-in-out calc(var(--d) + var(--w) + 0.6s) infinite; }
+.hw-slide.on .hw-chips span { animation: hw-rise 0.5s var(--spring-pop) 2.7s both; }
+.hw-slide.on .hw-chips span:nth-child(2) { animation-delay: 3s; }
+.hw-slide.on .hw-chips span:nth-child(3) { animation-delay: 3.3s; }
+/* 3 */
+.hw-slide.on .hw-hub, .hw-slide.on .hw-hub-t, .hw-slide.on .hw-hub-s { animation: hw-fade 0.5s var(--ease-out) 0.2s both; }
+.hw-slide.on .hw-hub-ring { animation: hw-fade 0.5s var(--ease-out) 0.2s both, hw-breathe 2.4s ease-in-out 0.7s infinite; }
+.hw-slide.on .hw-spoke { animation: hw-fade 0.4s var(--ease-out) calc(0.5s + var(--i) * 0.35s) both, hw-dash 0.9s linear calc(0.5s + var(--i) * 0.35s) infinite reverse; }
+.hw-slide.on .hw-tool { animation: hw-rise 0.5s var(--spring-pop) calc(0.6s + var(--i) * 0.35s) both; }
+.hw-slide.on .hw-tool rect { animation: hw-toolon 2.8s ease-in-out calc(var(--d) + 2s) infinite; }
+.hw-slide.on .hw-agent { animation: hw-fade 0.4s var(--ease-out) calc(1.4s + var(--i) * 0.1s) both; }
+.hw-slide.on .hw-q, .hw-slide.on .hw-q-rows { animation: hw-fade 0.5s var(--ease-out) 2.3s both; }
+.hw-slide.on .hw-q-rows { animation: hw-fade 0.5s var(--ease-out) 2.3s both, hw-conv 2.6s linear 2.3s infinite; }
+.hw-slide.on .hw-out { animation: hw-fade 0.4s var(--ease-out) 2.8s both, hw-dash 0.8s linear 2.8s infinite; }
+.hw-slide.on .hw-stamp { animation: hw-rise 0.5s var(--spring-pop) 3s both; }
+.hw-slide.on .hw-stamp-ok { animation: hw-check 2.6s ease-in-out 3.2s infinite both; }
+.hw-slide.on .hw-cap.sm { animation: hw-fade 0.5s var(--ease-out) 3.3s both; }
+/* 4 */
+.hw-slide.on .hw-bar i { animation: hw-grow 1.2s var(--ease-out) calc(0.3s + (var(--d) - 0.15s) * 4) both; }
+.hw-slide.on .hw-val { animation: hw-pop 0.5s var(--ease-out) calc(1.3s + (var(--d) - 0.15s) * 4) both; }
+.hw-slide.on .hw-note { animation: hw-fade 0.6s var(--ease-out) 3.1s both; }
+
 /* phones */
 @media (max-width: 640px) {
   .hw-top { height: 56px; padding: 0 18px; }

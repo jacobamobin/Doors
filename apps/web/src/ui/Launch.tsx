@@ -1,7 +1,10 @@
 'use client';
 /**
  * The launch sequence: after a pick, a full-screen white view of the run starting, with a minimum duration
- * (LAUNCH_MIN_MS) so it can be read, then the reveal. It is the agent cloud forming (the same cloud as the fleet
+ * (LAUNCH_MIN_MS) so it can be read and talked over, in four phases with a caption each (PHASES: agents
+ * dispatching around your photo, your profiles resolving one by one, site tiles and page counts climbing, people
+ * found), then a hold on the ring-style sources view (SOURCES_HOLD_MS, "Open my map" ends it early), then the
+ * reveal. It is the agent cloud forming (the same cloud as the fleet
  * view), from this session's real data: you in the middle, the run's open slots as a soft halo around you, its
  * lanes clustered by the person or site they are on, pages recalled from memory in their site's cluster in a calm
  * memory colour (never as working), your own four profiles with what the rows say about each, the sites read as
@@ -11,34 +14,45 @@
  * calls-in-flight counts) and swell when a finding is saved. The fully lit state holds LAUNCH_LIT_MS before the
  * reveal so it can be read.
  *
- * Ready before the minimum: the build is held (store.holdReady) until the minimum, then revealed.
- * Not ready by LAUNCH_MAX_MS: the sequence hands over to the fleet view, which stays until the build is ready.
+ * Ready early: the build is held (store.holdReady) through the sequence and the sources hold, then revealed.
+ * Not ready by then: the sources view stays until the build is ready. On a phone there is no sources hold: the
+ * sequence itself stays until ready.
+ * Your photo is carried across each step (the cloud's centre to the sources view's centre to your spot on the map).
  * Reveal: the map is uncovered (its entrance plays) with an orange ripple from you as the doors appear.
- * Esc or Skip jumps to the reveal.
+ * Esc or Skip jumps to the reveal at every step.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRooms } from '@/state/store';
 import { world } from '@/world/instance';
 import { Counter } from './Panels';
 import { DoorMark } from './Companion';
-import { useLatestSwarm, type SwarmAgent } from './swarm/data';
-import { useFleet } from './swarm/Fleet';
+import { siteLabel, useLatestSwarm, type SwarmAgent, type SwarmProfile } from './swarm/data';
+import { fmtRate, useFleet } from './swarm/Fleet';
 import { pageTitle } from './swarm/Stage';
+import { SourceRings } from './swarm/SourceRings';
+import { useLaunches } from './swarm/Swarm';
 import { paced } from './launchPace';
 import { useImg } from './useImg';
 import { portraitSrc } from '@/world/atlas';
 import { AgentCloud, iconSrc, type CloudNode } from './swarm/Cloud';
 import { laneNode, photoIndex, rowNode } from './swarm/cloud-nodes';
-import { ownProfiles, PROFILE_WORDS, type Profile } from './profiles';
+import { ownProfiles, profilesFromServer, PROFILE_WORDS, type Profile } from './profiles';
 
 /** launch sequence minimum duration */
-export const LAUNCH_MIN_MS = 6000;
-/** the fully lit state is held this long before the reveal */
+export const LAUNCH_MIN_MS = 12_000;
+/** when each phase starts (ms into the sequence): agents dispatching, your profiles, sites and pages, people found */
+export const PHASES = [0, 2500, 5500, 8500] as const;
+/** your profiles resolve one by one, this far apart */
+const PROFILE_STEP_MS = 450;
+/** the fully lit state is held this long before the sources view */
 export const LAUNCH_LIT_MS = 1000;
-/** pages and counters stream in until this point (then the fully lit state holds) */
+/** pages and counters stream in from the third phase until this point (then the fully lit state holds) */
+const STREAM_FROM = PHASES[2];
 const STREAM_MS = LAUNCH_MIN_MS - LAUNCH_LIT_MS;
-/** after this the launch sequence hands over to the fleet view until the build is ready */
-export const LAUNCH_MAX_MS = 8000;
+/** the sequence moves on to the sources view by this point at the latest, even if a late burst is still landing */
+export const LAUNCH_MAX_MS = 14_000;
+/** the hold on the ring-style sources view before the map ("Open my map" ends it early) */
+export const SOURCES_HOLD_MS = 6000;
 /** the slot grid before the run reports its own size (core's run.maxWidth) */
 const DEFAULT_SLOTS = 128;
 const FADE_MS = 650;
@@ -49,13 +63,57 @@ const reduced = () => typeof window !== 'undefined' && !!window.matchMedia?.('(p
 const fmtTokens = (v: number) => (v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e4 ? `${Math.round(v / 1e3)}k` : v.toLocaleString('en-CA'));
 const plural = (v: number, one: string, many = one + 's') => `${v.toLocaleString('en-CA')} ${v === 1 ? one : many}`;
 
-type Stage = 'seq' | 'hold' | 'reveal';
+type Stage = 'seq' | 'beat' | 'reveal';
 
 /** set by the sequence each frame: when its fully lit state began */
 let litSince: number | null = null;
-/** set by the sequence: the run had already ended when the sequence opened (its minimum is then shorter) */
+/** set by the sequence: the run had already ended when the sequence opened (its heading then gives the totals) */
 let runOver = false;
-const OVER_MIN_MS = 2500;
+const phone = () => typeof window !== 'undefined' && window.innerWidth <= 700;
+
+/**
+ * The centre photo hands over: a copy of your photo flies from where it is now (the launch cloud's centre, or
+ * the sources view's) to where it lives next (the sources view's centre, or your spot on the map), so it never
+ * jumps while one screen fades into the next.
+ */
+const centreOf = (sel: string): { x: number; y: number; r: number } | null => {
+  const b = document.querySelector(sel)?.getBoundingClientRect();
+  if (!b || !b.width) return null;
+  if (sel.includes('ln-cloud')) return { x: b.left + b.width / 2, y: b.top + b.height / 2, r: Math.max(22, Math.min(48, Math.min(b.width, b.height) * 0.085)) };
+  // the sources view: an 800-unit square drawn to fit, your photo at its centre (radius 58)
+  return { x: b.left + b.width / 2, y: b.top + b.height / 2, r: (58 * Math.min(b.width, b.height)) / 800 };
+};
+const flyPhoto = (from: string, to: string | 'map') => {
+  if (reduced()) return;
+  const a = centreOf(from);
+  if (!a) return;
+  const s = useRooms.getState();
+  const g = s.graph;
+  const url = portraitSrc(s.picked?.photoUrl ?? (g ? g.people[g.meId]?.photoUrl : null) ?? null, 192);
+  if (!url) return;
+  let b: { x: number; y: number; r: number } | null = null;
+  if (to !== 'map') b = centreOf(to);
+  else {
+    let at: { x: number; y: number } | null = null;
+    try { at = g ? world()?.screenOf({ kind: 'person', id: g.meId }) ?? null : null; } catch { /* no map */ }
+    // the camera may still be flying home: the same fallback spot as the ripple's
+    b = at && at.x > 0 && at.y > 0 && at.x < innerWidth && at.y < innerHeight ? { x: at.x, y: at.y, r: 16 } : { x: (innerWidth + 440) / 2, y: innerHeight / 2, r: 16 };
+  }
+  if (!b) return;
+  const el = document.createElement('div');
+  el.className = 'ln-fly';
+  el.setAttribute('aria-hidden', 'true');
+  el.style.backgroundImage = `url("${url}")`;
+  el.style.width = el.style.height = `${a.r * 2}px`;
+  document.body.appendChild(el);
+  const at = (p: { x: number; y: number; r: number }) => `translate(${p.x - a.r}px, ${p.y - a.r}px) scale(${p.r / a.r})`;
+  const anim = el.animate(
+    [{ transform: at(a), opacity: 1 }, { transform: at(b), opacity: 1, offset: 0.8 }, { transform: at(b), opacity: 0 }],
+    { duration: 1000, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
+  );
+  anim.onfinish = () => el.remove();
+  setTimeout(() => el.remove(), 1600);
+};
 
 const cover = (on: boolean) => { try { world()?.setCovered(on); } catch { /* the map may not be up */ } };
 
@@ -64,6 +122,8 @@ export function Launch() {
   const prev = useRef(phase);
   const [t0, setT0] = useState<number | null>(null);
   const [stage, setStage] = useState<Stage | null>(null);
+  // the sources view's hold: on from the end of the sequence, fading out at the reveal
+  const [beat, setBeat] = useState<{ t0: number; out: boolean } | null>(null);
   const [ripple, setRipple] = useState<{ x: number; y: number; key: number } | null>(null);
   // the white sequence itself: on from the pick, fading out when it hands over or reveals
   const [seq, setSeq] = useState<'on' | 'out' | null>(null);
@@ -71,6 +131,9 @@ export function Launch() {
   const skipped = useRef(false);
   const skip = () => { skipped.current = true; useRooms.getState().skip(); };
   const fadeOut = () => { setSeq((v) => (v === 'on' ? 'out' : v)); setTimeout(() => setSeq((v) => (v === 'out' ? null : v)), FADE_MS + 60); };
+  const fadeBeat = () => { setBeat((b) => (b && !b.out ? { ...b, out: true } : b)); setTimeout(() => setBeat((b) => (b?.out ? null : b)), FADE_MS + 60); };
+  // "Open my map": ends the hold at once (and, if the build is not ready yet, opens what is there)
+  const openMap = () => { skipped.current = true; useRooms.getState().holdReady(false); if (useRooms.getState().phase === 'building') useRooms.getState().skip(); };
 
   // a fresh pick starts it (a reopened session goes straight to the app)
   useEffect(() => {
@@ -82,6 +145,7 @@ export function Launch() {
       runOver = false;
       setStage('seq');
       setSeq('on');
+      setBeat(null);
       skipped.current = false;
       useRooms.getState().holdReady(true);
       document.documentElement.classList.add('launching');
@@ -90,8 +154,10 @@ export function Launch() {
   }, [phase]);
 
   const reveal = () => {
+    flyPhoto(document.querySelector('.lnb svg.sr') ? '.lnb svg.sr' : '.ln-cloud', 'map');
     setStage('reveal');
     fadeOut();
+    fadeBeat();
     useRooms.getState().holdReady(false);
     cover(false);
     if (!reduced()) {
@@ -106,32 +172,39 @@ export function Launch() {
     setTimeout(() => { setStage(null); setT0(null); setRipple(null); }, 1800);
   };
 
-  // the clock: minimum, hand-over and reveal
+  // the clock: minimum, the sources hold and the reveal
   useEffect(() => {
     if (!stage || stage === 'reveal' || t0 == null) return;
     const id = setInterval(() => {
       const n = performance.now();
       const el = n - t0;
       const s = useRooms.getState();
-      const min = runOver ? OVER_MIN_MS : LAUNCH_MIN_MS;
-      if (stage === 'seq' && el >= min && s.launchHold) s.holdReady(false);
-      // the fully lit state is read for LAUNCH_LIT_MS first (a late burst of pages pushes it back, up to the hand-over)
+      if (s.phase === 'ready' && skipped.current) { reveal(); return; }
+      // the fully lit state is read for LAUNCH_LIT_MS first (a late burst of pages pushes it back, up to LAUNCH_MAX_MS)
       const read = litSince != null && n - litSince >= LAUNCH_LIT_MS;
-      if (s.phase === 'ready' && (stage === 'hold' || skipped.current || (el >= min && (read || runOver || el >= LAUNCH_MAX_MS)))) { reveal(); return; }
-      // on a phone the sequence itself is the compact fleet view: it stays, with its progress line, until ready
-      if (stage === 'seq' && el >= LAUNCH_MAX_MS && window.innerWidth > 700) {
-        setStage('hold');
-        fadeOut();
-        document.documentElement.classList.remove('launching');
+      const seqDone = el >= LAUNCH_MIN_MS && (read || el >= LAUNCH_MAX_MS);
+      if (stage === 'seq' && seqDone) {
+        // on a phone the sequence itself is the compact view: it stays, with its progress line, until ready
+        if (phone()) { if (s.launchHold) s.holdReady(false); if (s.phase === 'ready') reveal(); return; }
+        setStage('beat');
+        setBeat({ t0: n, out: false });
+        // once the sources view is drawn, your photo flies from the cloud's centre to its centre
+        requestAnimationFrame(() => requestAnimationFrame(() => flyPhoto('.ln-cloud', '.lnb svg.sr')));
+        setTimeout(fadeOut, 120);
+        return;
+      }
+      if (stage === 'beat' && beat && n - beat.t0 >= SOURCES_HOLD_MS) {
+        if (s.launchHold) s.holdReady(false);
+        if (s.phase === 'ready') reveal();
       }
     }, 200);
     return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stage, t0]);
+  }, [stage, t0, beat?.t0]);
 
   // Esc skips to the reveal
   useEffect(() => {
-    if (stage !== 'seq' && stage !== 'hold') return;
+    if (stage !== 'seq' && stage !== 'beat') return;
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); skip(); } };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
@@ -140,7 +213,7 @@ export function Launch() {
   // leaving the app mid-sequence (a fresh start) clears it
   useEffect(() => {
     if (phase !== 'enter' || !stage) return;
-    setStage(null); setT0(null); setSeq(null);
+    setStage(null); setT0(null); setSeq(null); setBeat(null);
     document.documentElement.classList.remove('launching');
     useRooms.getState().holdReady(false);
   }, [phase, stage]);
@@ -148,6 +221,7 @@ export function Launch() {
   return (
     <>
       {seq && t0 != null && <Sequence t0={t0} out={seq === 'out'} onSkip={skip} />}
+      {beat && <SourcesBeat t0={beat.t0} out={beat.out} onOpen={openMap} onSkip={skip} />}
       {ripple && <Ripple key={ripple.key} x={ripple.x} y={ripple.y} />}
     </>
   );
@@ -174,7 +248,7 @@ function Ripple({ x, y }: { x: number; y: number }) {
 
 
 /** the site's own icon, for the well-known sources by their main host */
-const ICON_HOST: Record<string, string> = { Devpost: 'devpost.com', GitHub: 'github.com', LinkedIn: 'linkedin.com', Luma: 'lu.ma', Instagram: 'instagram.com', Eventbrite: 'eventbrite.com' };
+const ICON_HOST: Record<string, string> = { Devpost: 'devpost.com', GitHub: 'github.com', LinkedIn: 'linkedin.com', Luma: 'lu.ma', Instagram: 'instagram.com', Eventbrite: 'eventbrite.com', TikTok: 'tiktok.com', X: 'x.com', YouTube: 'youtube.com' };
 
 interface Site { site: string; host: string; pages: number; mem: number; reading: number; titles: string[] }
 
@@ -196,23 +270,26 @@ function Tile({ s, now, i }: { s: Site; now: number; i: number }) {
 }
 
 /** Your own four profiles and what the run's rows say about each (never read unless a row says so). */
-export function ProfileRow({ rows, className = '' }: { rows: SwarmAgent[]; className?: string }) {
+export function ProfileRow({ rows, profiles, shown = Infinity, className = '' }: { rows: SwarmAgent[]; profiles?: SwarmProfileList; shown?: number; className?: string }) {
   const picked = useRooms((s) => s.picked);
   const graph = useRooms((s) => s.graph);
   const me = graph ? graph.people[graph.meId] : null;
-  const list = ownProfiles(rows, { Devpost: picked?.devpost ?? me?.devpost, GitHub: picked?.github ?? me?.github, Instagram: me?.instagram });
+  // core's own statuses are the source of truth once /swarm sends them; else what the rows say
+  const list = profiles?.length ? profilesFromServer(profiles) : ownProfiles(rows, { Devpost: picked?.devpost ?? me?.devpost, GitHub: picked?.github ?? me?.github, Instagram: me?.instagram });
   return (
     <div className={`ln-prof ${className}`} aria-label="Your profiles">
-      {list.map((p) => <ProfileChip key={p.site} p={p} />)}
+      {list.map((p, i) => <ProfileChip key={p.site} p={p} wait={i >= shown} />)}
     </div>
   );
 }
-function ProfileChip({ p }: { p: Profile }) {
+type SwarmProfileList = SwarmProfile[] | null;
+/** wait: not reached yet in the sequence's profile phase (shown without a status, never a guessed one) */
+function ProfileChip({ p, wait }: { p: Profile; wait: boolean }) {
   const icon = useImg(iconSrc(p.host));
   return (
-    <span className={`lp lp-${p.state}`} title={p.url ?? undefined}>
+    <span className={`lp ${wait ? 'lp-wait' : `lp-${p.state}`}`} title={p.url ?? undefined}>
       <span className="lp-ic">{icon ? <img src={icon} alt="" /> : <i>{p.site.charAt(0)}</i>}</span>
-      <span className="lp-tx"><b>{p.site}</b><span>{PROFILE_WORDS[p.state]}</span></span>
+      <span className="lp-tx"><b>{p.site}</b><span>{wait ? '\u00a0' : PROFILE_WORDS[p.state]}</span></span>
     </span>
   );
 }
@@ -245,15 +322,18 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
     joined.current = run?.active === false && started != null && !run?.planned ? 'over'
       : (started != null && Date.now() - started > 4000) || (pickedAt != null && t0 - pickedAt > 4000) ? 'mid' : 'start';
   }
-  const late = joined.current === 'mid' || joined.current === 'over';
   runOver = joined.current === 'over';
-  // the session's pages appear one by one across the minimum (recalled ones marked memory)
-  const { at, litAt } = paced(t0, all.map((a) => a.id), now, STREAM_MS);
-  const shown = still || late ? all : all.filter((a) => (at.get(a.id) ?? Infinity) <= now);
-  const lit = still || late || now >= litAt;
+  // the phases: agents dispatching, your profiles one by one, sites and pages, people found. Whatever is already
+  // in (a run joined mid-way) is paced through the same phases, so each step can be talked over.
+  const phase = still ? 3 : PHASES.filter((p) => el >= p).length - 1;
+  const profilesShown = still ? Infinity : el < PHASES[1] ? 0 : 1 + Math.floor((el - PHASES[1]) / PROFILE_STEP_MS);
+  // the session's pages appear one by one from the third phase (recalled ones marked memory)
+  const { at, litAt } = paced(t0 + STREAM_FROM, all.map((a) => a.id), now, STREAM_MS - STREAM_FROM);
+  const shown = still ? all : all.filter((a) => (at.get(a.id) ?? Infinity) <= now);
+  const lit = still || now >= litAt;
   if (lit && litSince == null) litSince = now;
   if (!lit) litSince = null;
-  const p = lit ? 1 : Math.min(1, el / STREAM_MS);
+  const p = lit ? 1 : Math.max(0, Math.min(1, (el - STREAM_FROM) / (STREAM_MS - STREAM_FROM)));
   const ease = 1 - Math.pow(1 - p, 2);
   const width = run?.width || fleet?.width || null;
   const t = swarm?.totals;
@@ -304,7 +384,7 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
   // ── sources: one tile per site ──
   const sites = useMemo<Site[]>(() => {
     const by = new Map<string, SwarmAgent[]>();
-    for (const a of shown) (by.get(a.source) ?? by.set(a.source, []).get(a.source)!).push(a);
+    for (const a of shown) { const k = siteLabel(a); (by.get(k) ?? by.set(k, []).get(k)!).push(a); }
     return [...by].map(([site, as]) => {
       const hosts = new Map<string, number>();
       for (const a of as) if (a.host) hosts.set(a.host, (hosts.get(a.host) ?? 0) + 1);
@@ -322,14 +402,16 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
   // ── people found, as their photos appear in the session's graph ──
   const firstFace = useRef<number | null>(null);
   const withPhotos = graph ? Object.values(graph.people).filter((q) => q.id !== graph.meId && q.photoUrl) : [];
-  if (withPhotos.length && firstFace.current == null) firstFace.current = now;
+  if (withPhotos.length && firstFace.current == null && (still || el >= PHASES[3])) firstFace.current = now;
   const faceN = still ? withPhotos.length : firstFace.current == null ? 0 : Math.min(withPhotos.length, 1 + Math.floor((now - firstFace.current) / 220));
   const faces = withPhotos.slice(0, Math.min(14, faceN));
   const you = picked?.photoUrl ?? (graph ? graph.people[graph.meId]?.photoUrl ?? null : null);
   const memN = nodes.filter((n) => n.state === 'mem').length;
 
+  // one number for the agents dispatched, in the heading and the first caption alike
+  const agentsN = live > 0 ? (width != null ? Math.max(width, live) : live) : width;
   const heading = runOver ? <><span className="tnum">{run?.peak ?? (lanes.length || run?.maxWidth || total)}</span> agents read <span className="tnum">{pages}</span> {pages === 1 ? 'page' : 'pages'}</>
-    : live > 0 ? <>Dispatching <span className="tnum">{width != null ? Math.max(width, live) : live}</span> agents</>
+    : live > 0 ? <>Dispatching <span className="tnum">{agentsN}</span> agents</>
     : width != null ? <>Dispatching <span className="tnum">{width}</span> agents</>
     : run?.maxWidth != null ? <>Starting up to <span className="tnum">{run.maxWidth}</span> agents</>
     : stored > 0 ? <>Recalling <span className="tnum">{stored}</span> {stored === 1 ? 'page' : 'pages'} from memory</>
@@ -345,10 +427,21 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
         <div className="ln-head">
           <span className="ln-kicker"><span className="sw-pdot live" />{where ? `Live on ${where}` : 'Live'}{fleet?.mock && <span className="flt-mock">mock data</span>}</span>
           <h1>{heading}</h1>
+          {run?.modelCalls != null && (
+            <div className="ln-calls" aria-label={`${run.modelCalls} model calls this run`}>
+              <b className="tnum"><Counter value={run.modelCalls} /></b><span>calls</span>
+              {run.callsPerSecond != null && <small className="tnum">{fmtRate(run.callsPerSecond)} per second</small>}
+            </div>
+          )}
           <p>{runOver ? 'Read' : 'Reading'} the public web for {first}{stored > 0 ? `, with ${plural(stored, 'page')} already in memory` : ''}.</p>
+          <ol className="ln-steps" aria-label="Steps">
+            {[agentsN != null ? `Dispatching ${agentsN} agents` : 'Dispatching agents', 'Reading your profiles', 'Following who you built with', 'Checking every quote'].map((c, i) => (
+              <li key={i} className={i === phase ? 'on' : i < phase ? 'done' : ''} aria-current={i === phase ? 'step' : undefined}><i />{c}</li>
+            ))}
+          </ol>
           {el >= LAUNCH_MAX_MS && <p className="ln-hold">Your doors open as soon as the first results are in.</p>}
         </div>
-        <ProfileRow rows={swarm?.agents ?? []} />
+        <ProfileRow rows={swarm?.agents ?? []} profiles={swarm?.profiles} shown={profilesShown} />
         <div className="ln-stage">
           <div className="ln-tiles l">{sites.filter((_, i) => i % 2 === 0).map((s) => <Tile key={s.site} s={s} now={now} i={sites.indexOf(s)} />)}</div>
           <div className="ln-core">
@@ -371,11 +464,48 @@ function Sequence({ t0, out, onSkip }: { t0: number; out: boolean; onSkip: () =>
           <div className="ln-run">
             {where && <span>Running on <b>{where}</b></span>}
             {model && <span>Model <b>{model}</b></span>}
-            {live > 0 && <span><b className="tnum">{live}</b> of <b className="tnum">{Math.max(width ?? total, live)}</b> slots in use</span>}
+            {run?.width != null && run?.maxWidth != null && run.width > 0 && <span><b className="tnum">{run.width}</b> agents on <b className="tnum">{run.maxWidth}</b> slots</span>}
             {tokens != null && tokens > 0 && <span><b className="tnum">{fmtTokens(tokens)}</b> tokens this run</span>}
           </div>
           <p>Pages are read and enriched by an open model on Canadian GPUs.</p>
         </footer>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The sources view as its own beat between the sequence and the map: your photo stays centred while the rings
+ * fill with what was read, for SOURCES_HOLD_MS; "Open my map" ends it early.
+ */
+function SourcesBeat({ t0, out, onOpen, onSkip }: { t0: number; out: boolean; onOpen: () => void; onSkip: () => void }) {
+  const swarm = useLatestSwarm();
+  const agents = useMemo(() => swarm?.agents ?? [], [swarm?.agents]);
+  const tracks = useLaunches(agents, true);
+  const still = useMemo(reduced, []);
+  const [now, setNow] = useState(() => performance.now());
+  useEffect(() => { const id = setInterval(() => setNow(performance.now()), 160); return () => clearInterval(id); }, []);
+  const ready = useRooms((s) => s.phase === 'ready');
+  const pages = agents.filter((a) => (a.url || a.title) && (a.status === 'done' || a.status === 'cached'));
+  const sites = new Set(pages.map(siteLabel)).size;
+  const p = Math.min(1, (now - t0) / SOURCES_HOLD_MS);
+  return (
+    <div className={`ln lnb ${out ? 'out' : ''} ${still ? 'still' : ''}`} role="status" aria-label="What your agents read">
+      <header className="ln-top">
+        <div className="ld-brand"><DoorMark size={18} />Doors</div>
+        <button type="button" className="ln-skip" onClick={onSkip}>Skip <kbd>Esc</kbd></button>
+      </header>
+      <div className="lnb-body">
+        <div className="ln-head">
+          <h1>What your agents read</h1>
+          <p><span className="tnum">{pages.length.toLocaleString('en-CA')}</span> {pages.length === 1 ? 'page' : 'pages'} from <span className="tnum">{sites}</span> {sites === 1 ? 'site' : 'sites'}, each fact kept with the page it came from.</p>
+        </div>
+        <div className="lnb-rings"><SourceRings agents={agents} tracks={tracks} now={still ? Infinity : now} profiles={swarm?.profiles} /></div>
+        <div className="lnb-go">
+          <button type="button" className="lnb-open" onClick={onOpen}>Open my map<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden><path d="M3 7h8m-3-3 3 3-3 3" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg></button>
+          {p < 1 ? <span className="lnb-bar" aria-hidden><i style={{ transform: `scaleX(${p})` }} /></span>
+            : !ready && <span className="lnb-wait">Your doors open as soon as the first results are in.</span>}
+        </div>
       </div>
     </div>
   );
