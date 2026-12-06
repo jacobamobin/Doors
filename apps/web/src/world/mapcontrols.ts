@@ -26,7 +26,10 @@ const surface = { background: 'rgba(255,255,255,0.96)', boxShadow: '0 1px 2px rg
 /** a touch screen: every control is at least 40 px to the finger */
 const coarse = () => typeof window !== 'undefined' && typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 
-export function mountMapControls(host: HTMLElement, on: { mode(m: ViewMode): void; north(): void; home(): void; turn?(rad: number): void }): MapControlsUi {
+/** the headset table: `available` says whether to show the button, `enter` runs inside the click */
+export interface XrEntry { available(): Promise<boolean>; enter(): void }
+
+export function mountMapControls(host: HTMLElement, on: { mode(m: ViewMode): void; north(): void; home(): void; turn?(rad: number): void; xr?: XrEntry }): MapControlsUi {
   const box = document.createElement('div');
   Object.assign(box.style, { position: 'absolute', right: '16px', bottom: '34px', transition: 'opacity 0.25s, bottom 0.3s', display: 'flex', alignItems: 'center', gap: '8px', zIndex: '5', pointerEvents: 'auto' } as Partial<CSSStyleDeclaration>);
   box.setAttribute('role', 'toolbar');
@@ -94,6 +97,20 @@ export function mountMapControls(host: HTMLElement, on: { mode(m: ViewMode): voi
   pill.append(b2, b3);
   box.append(home, compass, pill);
   host.appendChild(box);
+
+  // "View in space": only where a headset session can start (Apple Vision Pro Safari), or ?xr=emu
+  if (on.xr) {
+    const xr = on.xr;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.title = 'See the map as a model on a table, in your headset';
+    b.innerHTML = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M8 1.8 13.6 5v6L8 14.2 2.4 11V5z"/><path d="M2.6 5.1 8 8.2l5.4-3.1M8 8.2v5.8"/></svg><span>View in space</span>';
+    Object.assign(b.style, { height: coarse() ? '40px' : '34px', padding: '0 12px 0 10px', borderRadius: '999px', border: 'none', display: 'none', alignItems: 'center', gap: '6px', cursor: 'pointer', font, color: INK, ...surface } as Partial<CSSStyleDeclaration>);
+    // straight from the click: Safari starts an immersive session only inside the gesture
+    b.addEventListener('click', () => xr.enter());
+    box.prepend(b);
+    void xr.available().then((ok) => { if (ok && b.isConnected) b.style.display = 'flex'; }).catch(() => {});
+  }
 
   // a quiet hint over the controls until the map has been turned once (then never again)
   const SEEN = 'doors.turned';
