@@ -20,7 +20,7 @@ import type { Swarm, SwarmAgent } from './data';
 import { FleetBoard, FleetMeters, fleetWorking, fmtRate, useFleet } from './Fleet';
 import { SourceRings } from './SourceRings';
 import { useImg } from '../useImg';
-import { initials, portraitSrc } from '@/world/atlas';
+import { portraitSrc } from '@/world/atlas';
 
 const reduced = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const plural = (v: number, one: string, many = one + 's') => `${v} ${v === 1 ? one : many}`;
@@ -40,23 +40,29 @@ const fmtLeft = (ms: number) => { const s = Math.max(0, Math.round(ms / 1000)); 
 /** the dock says "Finishing" only this close to the run's deadline (or once the server says it is ending) */
 const FINISHING_MS = 15_000;
 
-/** The launch picture in small: your photo, the run's slots as a ring of ticks, the working ones lit. */
-function DockRing({ photo, name, slots, working }: { photo: string | null; name: string; slots: number; working: number }) {
+/** a plain head-and-shoulders, for when there is no photo (or it has not loaded) */
+const Silhouette = () => <svg viewBox="0 0 32 32" aria-hidden><rect width="32" height="32" fill="#e6e1da" /><circle cx="16" cy="13" r="5.6" fill="#b9b4ae" /><ellipse cx="16" cy="29" rx="10.5" ry="8.5" fill="#b9b4ae" /></svg>;
+
+/**
+ * The launch picture in small: the run's slots as a ring of ticks (the working ones lit) around your photo.
+ * The photo is a plain round <img> over the SVG, not an SVG <image> with a clip path: WebKit can leave the
+ * clipped image unpainted, and nothing inside the SVG relies on CSS for its fill.
+ */
+function DockRing({ photo, slots, working }: { photo: string | null; slots: number; working: number }) {
   const src = useImg(portraitSrc(photo, 96));
   const n = Math.max(1, Math.min(128, slots));
   const lit = Math.min(n, working);
   return (
-    <svg className="swd-ring" viewBox="0 0 56 56" aria-hidden>
-      {Array.from({ length: n }, (_, i) => {
-        const a = -Math.PI / 2 + (2 * Math.PI * i) / n;
-        const on = i < lit;
-        return <line key={i} x1={28 + Math.cos(a) * 21} y1={28 + Math.sin(a) * 21} x2={28 + Math.cos(a) * 26} y2={28 + Math.sin(a) * 26} className={on ? 'on' : ''} style={on ? { animationDelay: `${-((i * 97) % 1200)}ms` } : undefined} />;
-      })}
-      <clipPath id="swdyou"><circle cx="28" cy="28" r="16" /></clipPath>
-      <circle cx="28" cy="28" r="17.5" className="swd-rim" />
-      {src ? <image href={src} x="12" y="12" width="32" height="32" clipPath="url(#swdyou)" preserveAspectRatio="xMidYMid slice" />
-        : <text x="28" y="32.5" textAnchor="middle" className="swd-ini">{initials(name || 'You')}</text>}
-    </svg>
+    <span className="swd-ring" aria-hidden>
+      <svg viewBox="0 0 56 56" width="36" height="36">
+        {Array.from({ length: n }, (_, i) => {
+          const a = -Math.PI / 2 + (2 * Math.PI * i) / n;
+          const on = i < lit;
+          return <line key={i} x1={28 + Math.cos(a) * 21} y1={28 + Math.sin(a) * 21} x2={28 + Math.cos(a) * 26} y2={28 + Math.sin(a) * 26} stroke="rgba(212,85,42,0.16)" className={on ? 'on' : ''} style={on ? { animationDelay: `${-((i * 97) % 1600)}ms` } : undefined} />;
+        })}
+      </svg>
+      <span className="swd-you">{src ? <img src={src} alt="" draggable={false} /> : <Silhouette />}</span>
+    </span>
   );
 }
 
@@ -105,13 +111,13 @@ export function SwarmDock({ swarm }: { swarm: Swarm }) {
     <>
       {live && typeof document !== 'undefined' && createPortal(
         <button type="button" className="sw-dock ring" onClick={() => setOpen(true)} aria-label={`${label}: ${working} of ${total} agents working${run?.modelCalls != null ? `, ${run.modelCalls} calls` : ''}. Open the live agents`}>
-          <DockRing photo={you} name={me?.name ?? ''} slots={total} working={working} />
-          <span className="swd-tx">
-            <span className={`swd-live s-${state}`}>{label}</span>
-            <span className="swd-main"><b className="tnum"><Counter value={working} /></b><span>of <b className="tnum">{total}</b> working</span></span>
-          </span>
-          {run?.modelCalls != null && <span className="swd-calls"><b className="tnum"><Counter value={run.modelCalls} /></b><span>calls{run.callsPerSecond != null ? ` · ${fmtRate(run.callsPerSecond)}/s` : ''}</span></span>}
-          {endsAt != null && endsAt > now && <span className="swd-left"><b className="tnum">{fmtLeft(endsAt - now)}</b><span>left</span></span>}
+          <DockRing photo={you} slots={total} working={working} />
+          <span className={`swd-live s-${state}`}>{label}</span>
+          {working > 0
+            ? <span className="swd-n"><b><Counter value={working} /></b> of {total} working</span>
+            : state !== 'start' && <span className="swd-n calm"><b>{total}</b> agents</span>}
+          {run?.modelCalls != null && <span className="swd-k calls"><b><Counter value={run.modelCalls} /></b> calls{run.callsPerSecond ? ` · ${fmtRate(run.callsPerSecond)}/s` : ''}</span>}
+          {endsAt != null && endsAt > now && <span className="swd-k"><b>{fmtLeft(endsAt - now)}</b> left</span>}
         </button>,
         document.body,
       )}

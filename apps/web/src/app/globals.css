@@ -2429,30 +2429,29 @@ html.landing.ld-focus .world { --ld-z: 1.1; }
   .ln-steps { margin-top: 10px; font-size: 13px; }
   .ln-steps li:not(.on) { display: none; }
   .ln-calls b { font-size: 24px; }
+}
 
-/* map dock: the launch picture in small (your photo, a ring of slot ticks lit while working, time left) */
-.sw-dock.ring { gap: 12px; padding: 6px 18px 6px 6px; font-size: 12px; color: var(--muted); }
-.swd-ring { width: 50px; height: 50px; flex: none; overflow: visible; }
+/* map dock: the launch picture in small (your photo in a ring of slot ticks, lit while working), then one line:
+   state word, agents working, calls, time left. Every rule sits at the top level (an unclosed @media block
+   above once scoped all of this to phones, which left the SVG unsized and its rim filled black). */
+.sw-dock.ring { height: 48px; box-sizing: border-box; gap: 0; padding: 0 16px 0 6px; font-size: 12.5px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.swd-ring { position: relative; flex: none; width: 36px; height: 36px; margin-right: 10px; }
+.swd-ring svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .swd-ring line { stroke: rgba(var(--acc), 0.16); stroke-width: 1.6; stroke-linecap: round; }
-.swd-ring line.on { stroke: var(--accent); animation: swdtick 1.2s ease-in-out infinite; }
-.swd-ring .swd-rim { fill: var(--wash, #f4f1ec); stroke: #fff; stroke-width: 1.5; }
-.swd-ring .swd-ini { font-size: 12px; font-weight: 650; fill: var(--ink); }
-@keyframes swdtick { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
-.swd-tx { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.sw-dock.ring .swd-live { font-size: 10px; }
-.sw-dock.ring .swd-main > b { font-size: 20px; }
-.swd-left { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; padding-left: 12px; border-left: 1px solid var(--hair); line-height: 1.1; }
-.swd-left b { font-size: 15px; font-weight: 600; color: var(--ink); }
-.swd-left span { font-size: 10.5px; color: var(--faint); }
+.swd-ring line.on { stroke: var(--accent); animation: swdtick 1.6s ease-in-out infinite; }
+@keyframes swdtick { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+.swd-you { position: absolute; inset: 6px; border-radius: 50%; overflow: hidden; background: #ece8e2; box-shadow: 0 0 0 1.5px #fff; }
+.swd-you img, .swd-you svg { display: block; width: 100%; height: 100%; object-fit: cover; }
+.sw-dock.ring .swd-live { font-size: 10px; letter-spacing: 0.06em; margin-right: 10px; }
+.sw-dock.ring .swd-live.s-gap, .sw-dock.ring .swd-live.s-start { color: var(--faint); }
+.swd-n { color: var(--muted); }
+.swd-n b { font-weight: 650; color: var(--accent); }
+.swd-n.calm b { color: var(--ink); font-weight: 600; }
+.swd-k { padding-left: 10px; margin-left: 10px; border-left: 1px solid var(--hair); line-height: 16px; }
+.swd-k b { font-weight: 600; color: var(--ink); }
 @media (prefers-reduced-motion: reduce) { .swd-ring line.on { animation: none; } }
 @media (max-width: 640px) {
-  .sw-dock.ring { gap: 9px; padding: 5px 12px 5px 5px; }
-  .swd-ring { width: 40px; height: 40px; }
-  .sw-dock.ring .swd-main > b { font-size: 17px; }
-  .swd-left b { font-size: 13px; }
+  .sw-dock.ring { height: 44px; padding: 0 12px 0 5px; font-size: 12px; }
+  .swd-ring { width: 34px; height: 34px; margin-right: 8px; }
+  .swd-k.calls { display: none; }
 }
-/* the dock's model-call count (only when core sends run.modelCalls) */
-.swd-calls { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; padding-left: 12px; border-left: 1px solid var(--hair); line-height: 1.1; }
-.swd-calls b { font-size: 15px; font-weight: 600; color: var(--accent); }
-.swd-calls span { font-size: 10.5px; color: var(--faint); white-space: nowrap; }
-@media (max-width: 640px) { .swd-calls b { font-size: 13px; } }
