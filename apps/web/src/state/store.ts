@@ -102,6 +102,12 @@ let streamFor: string | null = null;
 let refetchPending = false;
 let lastRefetch = -10;
 let lastAgentAt = 0;
+/**
+ * Agent events arrive one by one (thousands when a session's stream replays from the start); each new array
+ * re-runs every list and counter that reads it. They are held here and land in the store at most every 250 ms.
+ */
+let agentBuf: AgentEvent[] = [];
+let agentFlush: ReturnType<typeof setTimeout> | null = null;
 /** null until the stream reports build status (the fixture never does) */
 let buildDone: boolean | null = null;
 /** the server said the shallow build (depth 0-1) is done; deeper work may continue behind it */
@@ -182,10 +188,18 @@ export const useRooms = create<RoomsState>((set, get) => {
     if (streamFor === id) return;
     stopStream?.();
     streamFor = id;
+    agentBuf = [];
+    if (agentFlush) { clearTimeout(agentFlush); agentFlush = null; }
     stopStream = a.stream(id, 0, {
       agent: (e) => {
         lastAgentAt = clock.now;
-        set({ agentEvents: [...get().agentEvents, e] });
+        agentBuf.push(e);
+        agentFlush ??= setTimeout(() => {
+          agentFlush = null;
+          const add = agentBuf;
+          agentBuf = [];
+          if (add.length) set({ agentEvents: get().agentEvents.concat(add) });
+        }, 250);
       },
       // a new item is a revision: after ready, fetch the graph again (at most every 3 s). Before ready
       // the stream's own graph event brings it, so the whole graph is not polled while the world's

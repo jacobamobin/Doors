@@ -5,6 +5,7 @@ import { useRooms } from '@/state/store';
 import { clock } from '@/state/clock';
 import { isDemo } from '@/state/api';
 import { hostOf } from './Avatar';
+import { parseUrl } from './url';
 import { loadImage } from './images';
 import { cleanMsg, plural } from './format';
 import { laneLine } from './profiles';
@@ -225,8 +226,7 @@ export function SourcesPanel() {
     // their site section, with a count
     const all = [...seen.values()].reverse();
     const keyOf = (s: (typeof all)[number]) => {
-      let seg = '';
-      try { seg = new URL(s.url).pathname.split('/')[1] ?? ''; } catch { /* keep '' */ }
+      const seg = parseUrl(s.url)?.pathname.split('/')[1] ?? '';
       return s.events.size === 1 ? 'e:' + [...s.events][0] : `h:${hostOf(s.url)}/${seg}`;
     };
     const groups = new Map<string, typeof all>();
