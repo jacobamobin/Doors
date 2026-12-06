@@ -27,7 +27,7 @@ import { CityTiles } from './citytiles';
 import { CameraRig, FLAT_TILT } from './camera';
 import { arcSlot, dry, eventSpots, GTA, ringSlot, placeLatLng, setCityView, type Spot } from './layout';
 import { STAN_HQ, toLatLng, toLocal, distanceM, type LatLng } from './projection';
-import { clearRenderer, setCovered, setRenderer, startLoop } from './loop';
+import { clearRenderer, setCovered, setPaused, setRenderer, startLoop } from './loop';
 import { clearWorld, setWorld, type WorldApi } from './instance';
 import { NetworkLayout } from './network';
 import { CityLayer } from './city';
@@ -145,7 +145,24 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     sun.shadow.needsUpdate = true;
     renderer.setPixelRatio(lowRatio());
     renderer.setSize(host.clientWidth, host.clientHeight, false);
+    stripGlow();
   };
+  /**
+   * Without the bloom pass there is no emissive target: a material that still writes one compiles a
+   * fragment stage with no outputs, its pipeline fails and takes the whole frame's command buffer
+   * with it (a blank map). On the low tier every glow output is dropped, including from things made
+   * later (rooms, faces, ties): swept again about once a second.
+   */
+  let glowSweptAt = 0;
+  function stripGlow() {
+    glowSweptAt = performance.now();
+    scene.traverse((o) => {
+      const ms = (o as THREE.Mesh).material;
+      for (const m of (Array.isArray(ms) ? ms : ms ? [ms] : []) as (THREE.Material & { mrtNode?: unknown })[]) {
+        if (m.mrtNode) { m.mrtNode = null; m.needsUpdate = true; }
+      }
+    });
+  }
   /**
    * Bloom on the high tier: only what glows (door beams and caps, lit windows, the routes' beads)
    * goes through it, read from an emissive target, so the paper-white city never smears.
@@ -267,11 +284,16 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
   const cityLayer = new CityLayer(scene, dom.labels);
   /** the GTA under the city view: lake, freeways, town names */
   const gta = new GtaMap(scene, dom.labels, EXTENT * 0.95);
+  void gta.prefetch().catch(() => {});
   cityLayer.onOpen = (e) => { useCity.getState().openEvent(e); api.flyToCity(e.id, undefined, e); };
   cityLayer.onHover = (k) => useCity.getState().hover(k);
   let cityDirty = true;
   /** the city view is on (see setView) */
   let cityView = false;
+  /** the person page's ties (see WorldApi.highlightPerson) */
+  let personFocus: { id: string; toViewer: 'orange' | 'grey'; others: 'orange' | 'grey' } | null = null;
+  /** screen px covered by UI on each side (WorldApi.setInsets); null until the UI says */
+  let uiInsets: { left: number; right: number; top: number; bottom: number } | null = null;
   /** 2D (straight down) or 3D (pitched): the user's choice, kept for the session */
   let viewMode: ViewMode = (() => { try { return sessionStorage.getItem('doors.viewMode') === '2d' ? '2d' : '3d'; } catch { return '3d'; } })();
   rig.flat = viewMode === '2d';
@@ -335,7 +357,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       // a beacon is a solid column of the accent, lightening a little toward its top
       m.opacityNode = mix(float(1).sub(y).pow(1.35).mul(upcoming ? 0.95 : 0.72), mix(float(0.92), float(0.6), y), solid).mul(opacity);
       // the door's light blooms (see `glow`): strongest at its foot, fading up the beam
-      m.mrtNode = mrt({ emissive: vec4((upcoming ? color('#ffffff') : color(ACCENT)).mul(float(1).sub(y).pow(2).mul(opacity).mul(0.55)), 1) });
+      if (fx === 'high') m.mrtNode = mrt({ emissive: vec4((upcoming ? color('#ffffff') : color(ACCENT)).mul(float(1).sub(y).pow(2).mul(opacity).mul(0.55)), 1) });
       const beam = new THREE.Mesh(pillarGeo, m);
       beam.scale.set(7, 1, 7);
       beam.renderOrder = 3;
@@ -769,9 +791,14 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     }
     const hl = s.highlight;
     if (hl) for (const n of hl.nodes) focus.add(n.id);
+    // the person page: that person, you, and the people they built with stand forward
+    const pf = personFocus && g.people[personFocus.id] ? personFocus : null;
+    const pfRef: NodeRef | null = pf ? { kind: 'person', id: pf.id } : null;
+    const pfEdges = pfRef ? connectionsOf(g, pfRef).filter((e) => otherEnd(e, pfRef).kind === 'person') : [];
+    if (pfRef) { focus.add(pfRef.id); focus.add(g.meId); for (const e of pfEdges) focus.add(otherEnd(e, pfRef).id); }
     // an answer about nodes this map does not hold (say a sample pass) must not grey out the whole map
     const hlHere = !!hl && hl.nodes.some((n) => n.id === g.meId || !!g.people[n.id] || !!g.events[n.id] || !!g.places[n.id]);
-    const dimming = !!sel || hlHere;
+    const dimming = !!sel || hlHere || !!pfRef;
 
     // events and places
     const upcomingCut = Date.now();
@@ -964,6 +991,28 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
         });
       }
     }
+    if (pfRef && pf) {
+      // ties to you (direct, else through the people you both know) in one colour, the rest in another
+      const me: NodeRef = { kind: 'person', id: g.meId };
+      const toMe = pfEdges.filter((e) => otherEnd(e, pfRef).id === g.meId);
+      const mutual = toMe.length ? [] : pfEdges.map((e) => otherEnd(e, pfRef)).filter((o) => connectionsOf(g, o).some((e) => otherEnd(e, o).id === g.meId)).slice(0, 3);
+      const viaMe = new Set(mutual.map((o) => o.id));
+      const tie = (a: NodeRef, b: NodeRef, tone: 'accent' | 'grey', e: { evidence: string; sourceUrl: string; kind: string }) =>
+        specs.push({ key: `pf:${a.id}>${b.id}:${tone}`, from: () => posOf(a), to: () => posOf(b), ends: [a, b], tone, strength: tone === 'accent' ? 'confirmed' : 'weak', evidence: e.evidence, sourceUrl: e.sourceUrl });
+      const toneOf = (t: 'orange' | 'grey') => (t === 'orange' ? 'accent' : 'grey') as 'accent' | 'grey';
+      for (const e of toMe.slice(0, 1)) tie(pfRef, me, toneOf(pf.toViewer), e);
+      for (const o of mutual) {
+        const a = pfEdges.find((e) => otherEnd(e, pfRef).id === o.id)!, b = connectionsOf(g, o).find((e) => otherEnd(e, o).id === g.meId)!;
+        tie(pfRef, o, toneOf(pf.toViewer), a); tie(o, me, toneOf(pf.toViewer), b);
+      }
+      const seenO = new Set<string>();
+      for (const e of pfEdges) {
+        const o = otherEnd(e, pfRef);
+        if (o.id === g.meId || viaMe.has(o.id) || seenO.has(o.id) || seenO.size >= 30) continue;
+        seenO.add(o.id);
+        tie(pfRef, o, toneOf(pf.others), e);
+      }
+    }
     if (hl) {
       hl.edges.forEach((e) => specs.push({ key: `hl:${refKey(e.src)}>${refKey(e.dst)}:${e.confirmed ? 'c' : e.kind === 'role_at' ? 'd' : 'p'}`, from: () => posOf(e.src), to: () => posOf(e.dst), ends: [e.src, e.dst], strength: e.confirmed ? 'confirmed' : e.kind === 'role_at' ? 'dashed' : 'path', evidence: e.evidence, sourceUrl: e.sourceUrl }));
     }
@@ -1123,6 +1172,11 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     const building = ph === 'building';
     const cs = useCity.getState();
     // the companion panel stands on the left whenever it is up: frame the map in what is left of it
+    if (uiInsets) {
+      // the UI says what it covers: frame in what is left, with a little air
+      const u = uiInsets;
+      return { l: u.left + 24, t: Math.max(u.top + 24, 60), r: Math.max(u.right + 24, right), b: u.bottom + 40 };
+    }
     const live = !!document.querySelector('.companion:not(.off)');
     const left = building ? 330 : cs.calendar ? (cs.open ? 750 : companionReserve()) : Math.max(rooms().selected || cs.open ? 360 : 32, live ? companionReserve() : 0);
     return { l: left, t: 150, r: Math.max(building ? 350 : 32, right), b: 200 };
@@ -1757,7 +1811,8 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       if (show && performance.now() - dockAt > 400) {
         dockAt = performance.now();
         const dock = document.querySelector('.sw-dock')?.getBoundingClientRect();
-        mapUi.setBottom(dock && dock.height > 0 ? window.innerHeight - dock.top + 10 : 34);
+        mapUi.setBottom(Math.max(dock && dock.height > 0 ? window.innerHeight - dock.top + 10 : 34, uiInsets ? uiInsets.bottom + 12 : 0));
+        mapUi.setRight(uiInsets ? uiInsets.right + 16 : 16);
       }
     }
     rig.controls.maxDistance = cityView ? 300000 : Math.max(7000, Math.min(300000, rig.current().distance + 1));
@@ -1958,7 +2013,11 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     arcs.update(clock.now, project);
     flow.write(arcs.flows);
     if (netOn) drawHulls();
-    if (glow) glow.render(); else renderer.render(scene, camera);
+    if (glow) glow.render();
+    else {
+      if (performance.now() - glowSweptAt > 1000) stripGlow();
+      renderer.render(scene, camera);
+    }
   }
 
   const api: WorldApi = {
@@ -1967,7 +2026,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       startLoop();
       setWorld(api);
       const w = window as unknown as { __rooms?: Record<string, unknown> };
-      w.__rooms = { ...(w.__rooms ?? {}), world: api, backend, store: useRooms, camera: rig, cityLayer, renderer, camLog, scene, skyline, cityTiles, fps: fpsReport, dots, flow, arcs };
+      w.__rooms = { ...(w.__rooms ?? {}), world: api, backend, store: useRooms, camera: rig, cityLayer, renderer, camLog, scene, skyline, cityTiles, fps: fpsReport, dots, flow, arcs, lowFx };
     },
     flyTo(n) {
       // a node and what it connects to, framed with you: never a blind close-up
@@ -1985,6 +2044,15 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
     },
     setViewMode,
     get viewMode() { return viewMode; },
+    setInsets(ins) {
+      uiInsets = ins ? { left: Math.max(0, ins.left ?? 0), right: Math.max(0, ins.right ?? 0), top: Math.max(0, ins.top ?? 0), bottom: Math.max(0, ins.bottom ?? 0) } : null;
+      dockAt = 0;
+    },
+    setPaused(p) { setPaused(p); },
+    highlightPerson(id, o) {
+      personFocus = id ? { id, toViewer: o?.toViewer ?? 'orange', others: o?.others ?? 'grey' } : null;
+      layoutDirty = true;
+    },
     addPeople(ids) {
       // found again (a live run's arrivals): fly in from the panel and settle with a ripple
       let k = 0;
@@ -2078,6 +2146,7 @@ export async function createWorld(dom: WorldDom): Promise<WorldApi> {
       clearWorld(api);
     },
   };
+  if (fx === 'low') stripGlow(); // the faces and ties were made after the first sweep
   // establishing shot: the city waits, high and still, behind the entry screen
   camNote('establishing shot');
   rig.set({ target: new THREE.Vector3(0, 0, 0), distance: 3100, tilt: 0.62, heading: 0.5 });

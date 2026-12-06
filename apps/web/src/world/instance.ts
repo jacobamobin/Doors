@@ -13,6 +13,19 @@ export interface WorldApi {
   /** The map straight down ('2d') or pitched ('3d'); animated, kept for the session. The map draws its own 2D/3D pill too. */
   setViewMode(mode: '2d' | '3d'): void;
   readonly viewMode: '2d' | '3d';
+  /**
+   * Screen px the UI covers on each side (a side panel on desktop, the bottom sheet on a phone). Fly-tos
+   * frame their subject in what is left, and the map's own controls stand clear of it. null: the
+   * world's own guess (the companion panel on the left).
+   */
+  setInsets(insets: { left?: number; right?: number; top?: number; bottom?: number } | null): void;
+  /** Stop drawing (true) and start again (false), e.g. under the landing story. Never plays the entrance. */
+  setPaused(paused: boolean): void;
+  /**
+   * The person page: ties from that person to you (direct, else through people you both know) in
+   * `toViewer`, ties to the people they built with in `others`; everyone else steps back. null clears.
+   */
+  highlightPerson(id: string | null, colours?: { toViewer?: 'orange' | 'grey'; others?: 'orange' | 'grey' }): void;
   /** Frame a city event's venue (with you), leaving `rightPx` free for a card. */
   /** `ev`: the listing, for a venue the city layer has no bead for (one of your own events is a room) */
   flyToCity(id: string, rightPx?: number, ev?: { lat: number | null; lng: number | null; url?: string } | null): void;
