@@ -28,8 +28,20 @@ const FACE_ME = 0.05;
 const MAX_PEOPLE = 90;
 const MIN_SCALE = 0.5, MAX_SCALE = 2.6;
 
-interface Pickable { kind: 'face' | 'button'; id: string; obj: THREE.Object3D; r: number }
-interface Face { p: XrPerson; sprite: THREE.Sprite; base: number; stem: THREE.Line | null }
+interface Pickable { kind: 'face' | 'button' | 'more'; id: string; obj: THREE.Object3D; r: number }
+interface Face { p: XrPerson; sprite: THREE.Sprite; base: number; y: number; group: Group }
+/** people at one place on the table: they fan out round it so every face shows */
+interface Group { id: string; ax: number; az: number; members: Face[]; more: THREE.Sprite | null; moreN: number }
+/** honeycomb slots, unit spacing: the centre, then each ring of 6r */
+const HEX: [number, number][] = [[0, 0]];
+for (let r = 1; r <= 4; r++) for (let i = 0; i < 6 * r; i++) {
+  const c = Math.floor(i / r), t = (i % r) / r;
+  const a0 = (c * Math.PI) / 3 - Math.PI / 2, a1 = ((c + 1) * Math.PI) / 3 - Math.PI / 2;
+  HEX.push([(Math.cos(a0) * (1 - t) + Math.cos(a1) * t) * r, (Math.sin(a0) * (1 - t) + Math.sin(a1) * t) * r]);
+}
+const ringsFor = (n: number) => (n <= 1 ? 0 : n <= 7 ? 1 : n <= 19 ? 2 : n <= 37 ? 3 : 4);
+/** a group shows two rings (19 faces) until its "+N" opens it to four */
+const FAN_SHOWN = 19;
 interface Tie { a: string; b: string; mesh: THREE.Mesh; mat: THREE.MeshBasicNodeMaterial; main: boolean; base: number; col: string }
 
 /** a still copy of everything drawn on the table, with its selection and gestures */
@@ -45,6 +57,17 @@ export class Table {
   private plate = new THREE.Group();
   private buttons: THREE.Sprite[] = [];
   private faces = new Map<string, Face>();
+  private groups: Group[] = [];
+  /** the group opened by its "+N" (four rings) */
+  private openGroup: string | null = null;
+  /** leaders from each fanned face down to its group's place on the table */
+  private leaders: THREE.LineSegments | null = null;
+  /** the view the fans were last laid out for: they face whoever looks at the table */
+  private viewAz = NaN;
+  private viewSin = NaN;
+  private viewD = NaN;
+  private laidOpen: string | null = null;
+  private pinRects: { x: number; z: number; y: number; w: number; h: number }[] = [];
   private pins = new Map<string, THREE.Vector3>();
   private ties: Tie[] = [];
   private pickables: Pickable[] = [];
@@ -75,7 +98,6 @@ export class Table {
     this.buildCity();
     this.buildPins(s);
     this.buildFaces(s);
-    this.buildTies();
     this.buildButtons();
   }
 
@@ -177,52 +199,156 @@ export class Table {
       label.position.set(at.x, h + 0.022, at.z);
       label.center.set(0.5, 0);
       this.turn.add(label);
+      this.pinRects.push({ x: at.x, z: at.z, y: h, w: label.scale.x, h: label.scale.y + 0.022 });
     }
   }
 
   /* ---------- people ---------- */
   private buildFaces(s: number) {
     const R = this.snap.radius;
-    const list = [...this.snap.people]
-      .sort((a, b) => Number(b.id === this.snap.meId) - Number(a.id === this.snap.meId) || Number(b.inAnswer) - Number(a.inAnswer) || b.tier - a.tier)
-      .slice(0, MAX_PEOPLE);
-    // people at one spot stack up in a little column (a table is too small for the map's spacing)
-    const cells = new Map<string, XrPerson[]>();
+    const me = this.snap.meId;
+    const pri = (p: XrPerson) => (p.id === me ? 0 : 10) + (p.inAnswer ? 0 : 5) + (3 - Math.min(3, p.tier));
+    const list = [...this.snap.people].sort((a, b) => pri(a) - pri(b) || (a.id < b.id ? -1 : 1)).slice(0, MAX_PEOPLE);
+    // people whose faces would touch on the table form one group (you always stand apart); a bigger
+    // group then takes in the smaller ones inside its fan, so a crowd fans as one
+    const groups: Group[] = [];
     for (const p of list) {
-      let x = p.x, z = p.z;
-      const d = Math.hypot(x, z);
+      let x = p.x * s, z = p.z * s;
+      const d = Math.hypot(x, z), lim = TABLE_R * 0.95;
       // someone past the table's edge stands on the rim, toward where they are
-      if (d > R * 0.95) { x *= (R * 0.95) / d; z *= (R * 0.95) / d; }
-      const key = `${Math.round(x / 60)},${Math.round(z / 60)}`;
-      const c = cells.get(key) ?? [];
-      c.push({ ...p, x, z });
-      cells.set(key, c);
+      if (d > lim) { x *= lim / d; z *= lim / d; }
+      const isMe = p.id === me;
+      const size = isMe ? FACE_ME : FACE * (p.inAnswer ? 1.15 : p.tier >= 2 ? 1 : 0.82);
+      const y = isMe ? 0.07 : 0.05;
+      const sprite = new THREE.Sprite(this.faceMaterial(p));
+      sprite.scale.setScalar(size);
+      sprite.position.set(x, y, z);
+      this.turn.add(sprite);
+      let g = isMe ? null : groups.find((q) => q.id !== me && Math.hypot(q.ax - x, q.az - z) < FACE * 1.2);
+      if (!g) { g = { id: p.id, ax: x, az: z, members: [], more: null, moreN: 0 }; groups.push(g); }
+      const f: Face = { p, sprite, base: size, y, group: g };
+      g.members.push(f);
+      this.faces.set(p.id, f);
+      this.pickables.push({ kind: 'face', id: p.id, obj: sprite, r: size * 0.6 });
     }
-    const stemMat = new THREE.LineBasicNodeMaterial({ color: '#8d877f', transparent: true, opacity: 0.6 });
-    this.disposables.push(stemMat);
-    for (const c of cells.values()) {
-      c.forEach((p, k) => {
-        const me = p.id === this.snap.meId;
-        const size = me ? FACE_ME : FACE * (p.inAnswer ? 1.15 : p.tier >= 2 ? 1 : 0.82);
-        const col = Math.floor(k / 4), row = k % 4;
-        const a = col * 2.1;
-        const ox = col ? Math.cos(a) * FACE * 1.1 * Math.ceil(col / 6) : 0, oz = col ? Math.sin(a) * FACE * 1.1 * Math.ceil(col / 6) : 0;
-        const y = (me ? 0.07 : 0.05) + row * (FACE * 1.08);
-        const sprite = new THREE.Sprite(this.faceMaterial(p));
-        sprite.position.set(p.x * s + ox, y, p.z * s + oz);
-        sprite.scale.setScalar(size);
-        this.turn.add(sprite);
-        let stem: THREE.Line | null = null;
-        if (row === 0) {
-          const g = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(sprite.position.x, 0, sprite.position.z), new THREE.Vector3(sprite.position.x, y - size / 2, sprite.position.z)]);
-          stem = new THREE.Line(g, stemMat);
-          this.disposables.push(g);
-          this.turn.add(stem);
+    const order = [...groups].sort((a, b) => b.members.length - a.members.length);
+    const gone = new Set<Group>();
+    for (const c of order) {
+      if (gone.has(c) || c.id === me || c.members.length < 2) continue;
+      for (const o of order) {
+        if (o === c || gone.has(o) || o.id === me || o.members.length > c.members.length) continue;
+        const reach = ringsFor(Math.min(c.members.length + o.members.length, FAN_SHOWN)) * FACE * 1.3 + FACE * 0.6;
+        if (Math.hypot(o.ax - c.ax, o.az - c.az) < reach) { for (const f of o.members) { f.group = c; c.members.push(f); } gone.add(o); }
+      }
+      c.members.sort((a, b) => pri(a.p) - pri(b.p));
+    }
+    this.groups = groups.filter((g) => !gone.has(g));
+    const lm = new THREE.LineBasicNodeMaterial({ color: '#8d877f', transparent: true, opacity: 0.55 });
+    this.leaders = new THREE.LineSegments(new THREE.BufferGeometry(), lm);
+    this.disposables.push(lm, this.leaders.geometry);
+    this.turn.add(this.leaders);
+  }
+
+  /**
+   * Lay the groups out for whoever is looking: each group's faces take honeycomb slots round its place
+   * in the plane facing the viewer (deeper rows spaced out so they do not hide each other when seen
+   * from above), skipping any slot that would touch a face already placed (you first) or a door's
+   * label. What does not fit is "+N", under the group. Called when the view has moved enough.
+   */
+  update(eye: THREE.Vector3) {
+    this.turn.updateWorldMatrix(true, false);
+    const local = this.turn.worldToLocal(eye.clone());
+    const az = Math.atan2(local.x, local.z);
+    const el = Math.atan2(local.y, Math.hypot(local.x, local.z));
+    const da = Math.abs(Math.atan2(Math.sin(az - this.viewAz), Math.cos(az - this.viewAz)));
+    if (!(Number.isNaN(this.viewAz) || da > 0.05 || Math.abs(el - this.viewSin) > 0.04 || Math.abs(local.length() - this.viewD) > this.viewD * 0.15 || this.laidOpen !== this.openGroup)) return;
+    this.viewAz = az; this.viewSin = el; this.viewD = local.length(); this.laidOpen = this.openGroup;
+    this.layout(local);
+  }
+  private layout(eye: THREE.Vector3) {
+    // the viewer's picture, as a pinhole camera at the eye looking at the table's centre: u across,
+    // v down, both per unit of depth; a face's radius there is its size over its depth
+    const F = new THREE.Vector3(0, 0.05, 0).sub(eye).normalize();
+    const Rv = new THREE.Vector3().crossVectors(F, new THREE.Vector3(0, 1, 0)).normalize();
+    const Uv = new THREE.Vector3().crossVectors(Rv, F);
+    const d = new THREE.Vector3();
+    const proj = (x: number, y: number, z: number): [number, number, number] => {
+      d.set(x - eye.x, y - eye.y, z - eye.z);
+      const depth = Math.max(1e-4, d.dot(F));
+      return [d.dot(Rv) / depth, -d.dot(Uv) / depth, depth];
+    };
+    const occ: [number, number, number][] = [];
+    const rects: [number, number, number, number][] = [];
+    for (const r of this.pinRects) {
+      const [u, v, dep] = proj(r.x, r.y + r.h, r.z);
+      const [, vb] = proj(r.x, r.y, r.z);
+      rects.push([u - r.w / 2 / dep, v, r.w / dep, Math.max(0, vb - v)]);
+    }
+    const GAP = 0.0015;
+    const free = (u: number, v: number, r: number) =>
+      !occ.some(([ou, ov, or]) => Math.hypot(ou - u, ov - v) < or + r + GAP) &&
+      !rects.some(([x, y, w, h]) => u + r > x && u - r < x + w && v + r > y && v - r < y + h);
+    const me = this.snap.meId;
+    const sorted = [...this.groups].sort((a, b) => Number(b.id === me) - Number(a.id === me) || Number(b.members.some((f) => f.p.inAnswer)) - Number(a.members.some((f) => f.p.inAnswer)) || b.members.length - a.members.length);
+    const seg: number[] = [];
+    const sp = FACE * 1.12;
+    for (const g of sorted) {
+      const open = this.openGroup === g.id;
+      const slots = 1 + 3 * (open ? 4 : 2) * ((open ? 4 : 2) + 1);
+      // toward the viewer from this group (T) and to their right (R), on the table; rows nearer the
+      // viewer are spaced out by how steeply they look down here, so they read as rows in the picture
+      let tx = eye.x - g.ax, tz = eye.z - g.az;
+      const hd = Math.hypot(tx, tz) || 1;
+      tx /= hd; tz /= hd;
+      const rx = tz, rz = -tx;
+      const sinEl = Math.min(1, Math.max(0.3, (eye.y - 0.05) / Math.hypot(hd, eye.y - 0.05)));
+      let placed = 0, lowV = -Infinity, lowF: Face | null = null;
+      for (const f of g.members) {
+        let at: [number, number, number] | null = null;
+        let pos: [number, number, number] | null = null;
+        for (let j = 0; j < slots && !at; j++) {
+          const x = g.ax + rx * HEX[j][0] * sp + tx * ((HEX[j][1] * sp) / sinEl), z = g.az + rz * HEX[j][0] * sp + tz * ((HEX[j][1] * sp) / sinEl);
+          // never off the table
+          if (Math.hypot(x, z) > TABLE_R * 0.99) continue;
+          const [u, v, dep] = proj(x, f.y, z);
+          const r = f.base / 2 / dep;
+          if (free(u, v, r)) { at = [u, v, r]; pos = [x, f.y, z]; }
         }
-        this.faces.set(p.id, { p, sprite, base: size, stem });
-        this.pickables.push({ kind: 'face', id: p.id, obj: sprite, r: size * 0.6 });
-      });
+        f.sprite.visible = !!at;
+        if (!at || !pos) continue;
+        placed++;
+        occ.push(at);
+        f.sprite.position.set(pos[0], pos[1], pos[2]);
+        if (at[1] > lowV) { lowV = at[1]; lowF = f; }
+        // a stem from the group's place on the table up to the face (a leader, when fanned out)
+        seg.push(g.ax, 0.002, g.az, pos[0], f.y - f.base / 2, pos[2]);
+      }
+      const more = g.members.length - placed;
+      if (g.more) g.more.visible = false;
+      if ((more > 0 || open) && lowF) {
+        const text = more > 0 ? `+${more} more` : 'Fold';
+        if (!g.more || g.moreN !== more) {
+          if (g.more) { this.turn.remove(g.more); this.pickables = this.pickables.filter((p) => p.obj !== g.more); }
+          g.more = this.textSprite([text], { bold: true, pill: true });
+          g.more.center.set(0.5, 1);
+          g.moreN = more;
+          this.turn.add(g.more);
+          this.pickables.push({ kind: 'more', id: g.id, obj: g.more, r: 0.02 });
+        }
+        g.more.visible = true;
+        // just under the group's lowest face in the picture: nearer the viewer on the table
+        const p = lowF.sprite.position, dz = (lowF.base / 2 + 0.004) / sinEl;
+        g.more.position.set(p.x + tx * dz, lowF.y, p.z + tz * dz);
+        const [u, v, dep] = proj(g.more.position.x, lowF.y, g.more.position.z);
+        const w = g.more.scale.x / dep, h = g.more.scale.y / dep;
+        rects.push([u - w / 2, v, w, h]);
+      }
     }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(seg, 3));
+    if (this.leaders) { this.leaders.geometry.dispose(); this.leaders.geometry = geo; }
+    this.rebuildTies();
+    if (this.selected) this.placeCard();
   }
   /** a round photo with its tier ring; initials until the photo loads */
   private faceMaterial(p: XrPerson): THREE.SpriteNodeMaterial {
@@ -281,9 +407,17 @@ export class Table {
 
   /* ---------- ties ---------- */
   private endOf(id: string): THREE.Vector3 | null {
-    const f = this.faces.get(id);
+    let f = this.faces.get(id);
+    // someone folded into their group's "+N" ties to the group's first face
+    if (f && !f.sprite.visible) f = f.group.members.find((m) => m.sprite.visible);
     if (f) return f.sprite.position.clone().setY(f.sprite.position.y - f.base * 0.5);
     return this.pins.get(id)?.clone() ?? null;
+  }
+  private rebuildTies() {
+    for (const t of this.ties) { this.turn.remove(t.mesh); t.mesh.geometry.dispose(); t.mat.dispose(); }
+    this.ties = [];
+    this.buildTies();
+    if (this.selected) this.light(this.selected);
   }
   private buildTies() {
     const col = { accent: ACCENT, soft: SOFT, grey: GREY } as const;
@@ -299,7 +433,6 @@ export class Table {
       const mat = new THREE.MeshBasicNodeMaterial({ color: col[t.tone], transparent: true, opacity: t.tone === 'grey' ? 0.75 : 0.95, depthWrite: false });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.renderOrder = 1;
-      this.disposables.push(geo, mat);
       this.turn.add(mesh);
       this.ties.push({ a: t.a, b: t.b, mesh, mat, main: t.main, base: mat.opacity, col: col[t.tone] });
     }
@@ -321,7 +454,11 @@ export class Table {
   select(id: string | null) {
     if (id === this.selected) id = null;
     this.selected = id;
-    if (this.card) { this.card.parent?.remove(this.card); (this.card.material as THREE.Material).dispose(); this.card = null; }
+    this.light(id);
+    this.placeCard();
+    this.onSelect(id);
+  }
+  private light(id: string | null) {
     for (const t of this.ties) {
       const on = !id || t.a === id || t.b === id;
       t.mat.opacity = id ? (on ? 1 : 0.12) : t.base;
@@ -332,6 +469,10 @@ export class Table {
       f.sprite.scale.setScalar(f.base * (f.p.id === id ? 1.35 : 1));
       (f.sprite.material as THREE.SpriteNodeMaterial).opacity = lit ? 1 : 0.35;
     }
+  }
+  private placeCard() {
+    if (this.card) { this.card.parent?.remove(this.card); (this.card.material as THREE.Material).dispose(); this.card = null; }
+    const id = this.selected;
     if (id) {
       const f = this.faces.get(id);
       if (f) {
@@ -343,9 +484,22 @@ export class Table {
         this.card = card;
       }
     }
-    this.onSelect(id);
   }
   get current() { return this.selected; }
+  /** for automated checks: each shown face and "+N" as drawn by this camera (centre and radius in px) */
+  drawn(camera: THREE.Camera, w: number, h: number) {
+    const v = new THREE.Vector3(), e = new THREE.Vector3();
+    const out: { id: string; x: number; y: number; r: number }[] = [];
+    const at = (o: THREE.Object3D, rad: number, id: string) => {
+      o.getWorldPosition(v);
+      const d = v.distanceTo(camera.position);
+      e.copy(v).project(camera);
+      const fov = (camera as THREE.PerspectiveCamera).fov ?? 60;
+      out.push({ id, x: (e.x * 0.5 + 0.5) * w, y: (-e.y * 0.5 + 0.5) * h, r: (rad * this.scaleK / (2 * d * Math.tan((fov * Math.PI) / 360))) * h });
+    };
+    for (const f of this.faces.values()) if (f.sprite.visible) at(f.sprite, f.sprite.scale.x / 2, f.p.id);
+    return out;
+  }
   get stats() { return { people: this.snap.people.length, faces: this.faces.size, pins: this.pins.size, ties: this.ties.length, snapPins: this.snap.pins.length, snapTies: this.snap.ties.length }; }
 
   /** what a ray (in the room's space) hits first: a face or a button, else null */
@@ -353,6 +507,7 @@ export class Table {
     let best: Pickable | null = null, bestT = Infinity;
     const w = new THREE.Vector3();
     for (const p of this.pickables) {
+      if (!p.obj.visible) continue;
       p.obj.getWorldPosition(w);
       const t = w.clone().sub(origin).dot(dir);
       if (t <= 0) continue;
@@ -367,8 +522,15 @@ export class Table {
     const hit = this.pick(origin, dir);
     if (!hit) { if (this.selected) this.select(null); return; }
     if (hit.kind === 'face') this.select(hit.id);
+    // "+N" opens its group to four rings (or folds it again); the next update lays it out
+    else if (hit.kind === 'more') this.openGroup = this.openGroup === hit.id ? null : hit.id;
     else if (hit.id === 'exit') this.onExit();
     else this.setScale(this.scaleK * (hit.id === 'more' ? 1.25 : 0.8));
+  }
+  openFor(id: string) {
+    // '*': the biggest group
+    const g = id === '*' ? [...this.groups].sort((a, b) => b.members.length - a.members.length)[0] : this.faces.get(id)?.group;
+    if (g) this.openGroup = this.openGroup === g.id ? null : g.id;
   }
   rotateBy(rad: number) { this.turn.rotation.y += rad; }
   setScale(k: number) {
@@ -442,6 +604,7 @@ export class Table {
   }
 
   dispose() {
+    for (const t of this.ties) { t.mesh.geometry.dispose(); t.mat.dispose(); }
     for (const d of this.disposables) d.dispose();
     for (const t of this.textures) t.dispose();
     if (this.card) (this.card.material as THREE.Material).dispose();
@@ -459,6 +622,7 @@ export async function runImmersive(session: XRSession, hooks: XrHooks, done: () 
   await renderer.init();
   const table = new Table(hooks.snapshot(), floor ? 0 : -EYE);
   const camera = new THREE.PerspectiveCamera(60, 1, 0.02, 40);
+  const eyeV = new THREE.Vector3();
   table.onExit = () => { void session.end(); };
   table.onSelect = (id) => hooks.select?.(id);
 
@@ -517,6 +681,8 @@ export async function runImmersive(session: XRSession, hooks: XrHooks, done: () 
         if (a.last && b.last) table.setScale(scale0 * (a.last.distanceTo(b.last) / spread0));
       }
     }
+    // the fans face the viewer: from the headset's own camera
+    table.update(renderer.xr.getCamera().getWorldPosition(eyeV));
     renderer.render(table.scene, camera);
   });
   session.addEventListener('end', () => {
@@ -614,6 +780,15 @@ export async function runEmulated(hooks: XrHooks, done: () => void) {
     exit: end,
     get selected() { return table.current; },
     get stats() { return table.stats; },
+    /** shown faces as drawn, and how many pairs overlap */
+    faces: () => {
+      const d = table.drawn(camera, wrap.clientWidth, wrap.clientHeight);
+      let over = 0;
+      for (let i = 0; i < d.length; i++) for (let j = i + 1; j < d.length; j++) if (Math.hypot(d[i].x - d[j].x, d[i].y - d[j].y) < d[i].r + d[j].r - 1) over++;
+      return { shown: d.length, overlaps: over };
+    },
+    /** open (or fold) a group by one of its people */
+    open: (id: string) => table.openFor(id),
   };
-  renderer.setAnimationLoop(() => renderer.render(table.scene, camera));
+  renderer.setAnimationLoop(() => { table.update(camera.position); renderer.render(table.scene, camera); });
 }
