@@ -10,6 +10,8 @@ import { ACCENT } from './buildings';
 
 export interface PersonSprite {
   id: string;
+  /** the face on top of the stack this one is in (city map), for ties drawn once per stack */
+  head?: string;
   tile: number;
   // spring state
   x: number; y: number; z: number;
