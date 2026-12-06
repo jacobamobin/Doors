@@ -15,7 +15,7 @@ import { buildCity } from '../buildings';
 import { groundMask } from '../area';
 import { initials, portraitSrc, tint } from '../atlas';
 import { toLocal } from '../projection';
-import type { XrHooks, XrPerson, XrSnapshot } from './types';
+import type { XrHooks, XrPerson, XrSnapshot, XrTie } from './types';
 
 const TABLE_R = 0.66; // m: the model's radius on the table
 const TABLE_H = 0.9; // m: the table top above the floor
@@ -748,7 +748,14 @@ export class Table {
     const tieMat = new Map<string, THREE.MeshStandardMaterial>();
     const pinAt = (id: string) => { const p = this.pins.get(id); return p ? p.clone().applyMatrix4(this.turn.matrixWorld).applyMatrix4(inv) : null; };
     const endAt = (id: string) => { const f = faceAt.get(id); return f ? f.at.clone().setY(f.at.y - f.size * 0.5) : pinAt(id); };
-    for (const t of this.snap.ties) {
+    // the map's own ties, then a tie from you to everyone else on the table the map has not already tied to you
+    const ties: XrTie[] = [...this.snap.ties];
+    const tied = new Set(ties.flatMap((t) => (t.a === this.snap.meId ? [t.b] : t.b === this.snap.meId ? [t.a] : [])));
+    for (const p of this.snap.people) {
+      if (p.id === this.snap.meId || tied.has(p.id) || !faceAt.has(p.id) || p.tier < 1) continue;
+      ties.push({ a: this.snap.meId, b: p.id, tone: p.tier >= 2 || p.inAnswer ? 'soft' : 'grey', main: p.inAnswer });
+    }
+    for (const t of ties) {
       const a = endAt(t.a), b = endAt(t.b);
       if (!a || !b || a.distanceTo(b) < 0.004) continue;
       const span = a.distanceTo(b);
