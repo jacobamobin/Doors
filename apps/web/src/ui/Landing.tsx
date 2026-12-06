@@ -89,8 +89,9 @@ function HeroField() {
     // the route starts at the start button and stays right of or below the type, so it never crosses the headline
     const side = pos.filter((f) => (!R ? f.x > cx : small ? f.y > R.b - 10 : (k % 2 ? f.y > R.b - 10 && f.x > cx - 120 : f.x > R.r - 10) && f.r >= 18)).sort((a, b) => a.y - b.y);
     if (side.length >= 3) {
-      const a = side[(k * 2) % side.length], b = side[(k * 2 + 1) % side.length];
-      const door = side[(k * 2 + 2) % side.length];
+      const at = (i: number) => side[(((Math.trunc(i) || 0) % side.length) + side.length) % side.length];
+      const a = at(k * 2), b = at(k * 2 + 1);
+      const door = at(k * 2 + 2);
       const dp = { x: door.x + (door.x > cx ? 1 : -1) * (door.r + 34), y: door.y - door.r * 0.2 };
       const fade = 1 - clamp((u - 0.84) / 0.16);
       arc(ctx, origin, a, ease(clamp(u / 0.22)), fade, 0.2, { x: cx, y: cy }, 2.2);
