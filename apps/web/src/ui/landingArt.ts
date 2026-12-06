@@ -52,14 +52,11 @@ export function person(ctx: CanvasRenderingContext2D, x: number, y: number, r: n
   ctx.restore();
 }
 
-/** A door beacon: an orange doorway with a glow, the end of every route. */
+/** A door beacon: an orange doorway on a white tile, the end of every route. */
 export function beacon(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, glow: number) {
   if (glow <= 0) return;
   ctx.save();
   ctx.globalAlpha = Math.min(1, glow * 1.4);
-  const g = ctx.createRadialGradient(x, y, 0, x, y, s * 3.2);
-  g.addColorStop(0, `rgba(${ORANGE},${0.3 * glow})`); g.addColorStop(1, `rgba(${ORANGE},0)`);
-  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, s * 3.2, 0, TAU); ctx.fill();
   ctx.shadowColor = 'rgba(20,20,30,0.14)'; ctx.shadowBlur = 10; ctx.shadowOffsetY = 3;
   ctx.fillStyle = '#fff';
   ctx.beginPath(); ctx.roundRect(x - s * 0.62, y - s, s * 1.24, s * 2, s * 0.18); ctx.fill();
@@ -419,12 +416,6 @@ export function drawStory(ctx: CanvasRenderingContext2D, { p, t, w, h, pages, st
 
   // ---- you, last so it sits on top ----
   const youR = R0 * z * lerp(1, 0.85, m);
-  if (a1 > 0) {
-    // the glow of pages arriving
-    const gl = ctx.createRadialGradient(you.x, you.y, 0, you.x, you.y, youR * 2.6);
-    gl.addColorStop(0, `rgba(${ORANGE},${0.22 * a1 * (0.7 + 0.3 * Math.sin(t / 500))})`); gl.addColorStop(1, `rgba(${ORANGE},0)`);
-    ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(you.x, you.y, youR * 2.6, 0, TAU); ctx.fill();
-  }
   person(ctx, you.x, you.y, youR, 1, 'me');
   pill(ctx, 'You', you.x, you.y + youR + (small ? 16 : 20), small ? 11 : 13, 1, 'orange');
   // the counter under you: Doors' real count of pages read, ticking up with the scroll

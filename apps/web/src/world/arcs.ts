@@ -98,6 +98,7 @@ export class Arcs {
   private layer: SVGGElement;
   private cutMask: SVGMaskElement;
   private cuts: SVGCircleElement[] = [];
+  private boxCuts: SVGRectElement[] = [];
   private edgeRects: SVGRectElement[] = [];
   private edgeWH = '';
   /** Lay the feathered edge out for a viewport of w x h px. */
@@ -129,7 +130,18 @@ export class Arcs {
   calm = true;
 
   /** Where the faces are this frame (screen px): ties pass under them. */
-  cut(list: { x: number; y: number; r: number }[]) {
+  cut(list: { x: number; y: number; r: number }[], boxes: { x: number; y: number; w: number; h: number }[] = []) {
+    // pills ("+N" chips) are cut as rounded boxes
+    while (this.boxCuts.length < boxes.length) { const c = document.createElementNS(NS, 'rect'); c.setAttribute('fill', '#000'); this.cutMask.appendChild(c); this.boxCuts.push(c); }
+    for (let i = 0; i < this.boxCuts.length; i++) {
+      const c = this.boxCuts[i], f = boxes[i];
+      const w = f ? f.w.toFixed(1) : '0';
+      if (c.getAttribute('width') !== w) { c.setAttribute('width', w); c.setAttribute('height', f ? f.h.toFixed(1) : '0'); c.setAttribute('rx', f ? (f.h / 2).toFixed(1) : '0'); }
+      if (!f) continue;
+      const x = f.x.toFixed(1), y = f.y.toFixed(1);
+      if (c.getAttribute('x') !== x) c.setAttribute('x', x);
+      if (c.getAttribute('y') !== y) c.setAttribute('y', y);
+    }
     while (this.cuts.length < list.length) { const c = document.createElementNS(NS, 'circle'); c.setAttribute('fill', '#000'); this.cutMask.appendChild(c); this.cuts.push(c); }
     for (let i = 0; i < this.cuts.length; i++) {
       const c = this.cuts[i], f = list[i];

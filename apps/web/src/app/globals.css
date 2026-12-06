@@ -2048,6 +2048,8 @@ html.landing.ld-focus .world { --ld-z: 1.1; }
   .ld-input { height: 62px; font-size: 18px; padding: 0 100px 0 22px; }
   .ld-go { width: 46px; height: 46px; top: 8px; right: 8px; }
   .ld-loc { right: 58px; top: 13px; }
+  /* the step dots would sit on the right-hand tiles at phone width */
+  .ld-steps { display: none; }
   .ld.entering .ld-box { width: 62px; }
   .ld-story { height: 300vh; }
   .ld-beat { left: 20px; right: 20px; width: auto; top: 76px; translate: none; height: 120px; }
@@ -2691,3 +2693,25 @@ html.presenter-hold .pr-hint.held i { animation-play-state: running !important; 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
+
+/* ---------- demo polish: no mid-word cuts in the door list ---------- */
+.door-tile .dt-title { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+.door-tile .dt-top { align-items: flex-start; }
+.dt-why.one { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
+
+/* ---------- LinkedIn message preview (LinkedIn's messaging window: white, #0A66C2 accents) ---------- */
+.s-li { font-family: -apple-system, system-ui, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", var(--font-sans); color: rgba(0,0,0,0.9); }
+.s-li .top { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid #e8e8e8; font-size: var(--t-sm); font-weight: 600; }
+.s-li .li-mark { flex: none; }
+.s-li .li-to { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid #e8e8e8; min-width: 0; }
+.s-li .li-to > div { min-width: 0; }
+.s-li .li-to b { display: block; font-size: var(--t-md); font-weight: 600; }
+.s-li .li-to span { display: block; font-size: var(--t-sm); color: rgba(0,0,0,0.6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.s-li .li-th { display: flex; align-items: flex-start; gap: 8px; padding: 12px 12px 10px; min-height: 96px; }
+.s-li .li-msg { min-width: 0; flex: 1; }
+.s-li .li-who { display: flex; align-items: baseline; gap: 6px; font-size: var(--t-sm); }
+.s-li .li-who b { font-weight: 600; }
+.s-li .li-who span { color: rgba(0,0,0,0.6); font-size: var(--t-xs); }
+.s-li .li-tx { margin-top: 2px; font-size: var(--t-md); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.s-li .li-inp { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 10px 10px; padding: 6px 6px 6px 12px; border-radius: 8px; background: #f4f2ee; color: rgba(0,0,0,0.6); font-size: var(--t-sm); }
+.s-li .li-send { padding: 4px 14px; border-radius: 16px; background: #0A66C2; color: #fff; font-weight: 600; }

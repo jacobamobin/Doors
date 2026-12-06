@@ -28,6 +28,7 @@ function linksOf(r: R): NonNullable<Person['links']> {
   if (r.devpost) out.push({ platform: 'devpost', url: `https://devpost.com/${r.devpost}` });
   if (r.github) out.push({ platform: 'github', url: `https://github.com/${r.github}` });
   if (r.linkedin) out.push({ platform: 'linkedin', url: `https://www.linkedin.com/in/${r.linkedin}/` });
+  else if (typeof r.linkedin_url === 'string' && /^https?:\/\//.test(r.linkedin_url)) out.push({ platform: 'linkedin', url: r.linkedin_url });
   const x = handleOf(r.x), ig = handleOf(r.instagram);
   if (x) out.push({ platform: 'x', url: `https://x.com/${x}` });
   if (ig) out.push({ platform: 'instagram', url: `https://www.instagram.com/${ig}/` });
@@ -304,7 +305,9 @@ async function loadGraphNow(sessionId: string): Promise<Graph> {
   const A = [...personIds, ...evWithLosers];
   // Round trip 2: people, events, places and edges in parallel, one query per table.
   const [people, events, places, rows] = await Promise.all([
-    db`select * from people where id = any(${personIds.length ? personIds : none}::uuid[])`,
+    // a LinkedIn profile held only in person_links (people.linkedin unset) still reaches the person's links
+    db`select p.*, (select l.url from person_links l where l.person_id = p.id and l.platform = 'linkedin' and l.url ~* 'linkedin\\.com/in/' limit 1) as linkedin_url
+        from people p where p.id = any(${personIds.length ? personIds : none}::uuid[])`,
     db`select * from events where id = any(${eventIds.length ? eventIds : none}::uuid[])`,
     db`select * from places where not hidden and merged_into is null and (id = any(${placeItems.length ? placeItems : none}::uuid[])
         or id in (select coalesce(pl.merged_into, pl.id) from places pl where pl.id in (select place_id from events where id = any(${eventIds.length ? eventIds : none}::uuid[]))))`,

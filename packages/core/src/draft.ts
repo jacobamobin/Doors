@@ -4,9 +4,12 @@ import { torontoDate } from './cityq';
 import { frontier } from './llm';
 import type { Graph, NodeRef, Person } from './types';
 
-export type Channel = 'imessage' | 'instagram' | 'x' | 'gmail';
+export type Channel = 'imessage' | 'linkedin' | 'instagram' | 'x' | 'gmail';
+
+const linkedinOf = (p: Person) => p.links?.find((l) => l.platform === 'linkedin')?.url ?? null;
 
 export function pickChannel(p: Person, mode: 'in' | 'hired'): Channel {
+  if (mode === 'hired' && linkedinOf(p)) return 'linkedin';
   if (mode === 'hired' && p.email) return 'gmail';
   if (p.x) return 'x';
   if (p.instagram) return 'instagram';
@@ -194,7 +197,7 @@ const fit = (cap: number, ...variants: string[]) => variants.find((v) => v.lengt
 function template(a: DraftArgs, r: Roles): { subject: string | null; body: string; blurb: string } {
   const { facts, sf, rf, about, af, door } = r;
   const ch = a.channel;
-  const cap = ch === 'imessage' ? 160 : ch === 'x' ? 140 : ch === 'instagram' ? 200 : 4000;
+  const cap = ch === 'imessage' ? 160 : ch === 'x' ? 140 : ch === 'instagram' ? 200 : ch === 'linkedin' ? 300 : 4000;
   const ask = askLine(r, false);
   const how = about ? clause(facts.toAbout) : '';
   const howShort = about ? clause(facts.toAbout, false) : '';
@@ -212,6 +215,8 @@ function template(a: DraftArgs, r: Roles): { subject: string | null; body: strin
     const askShort = cap1(ask).replace(/^Could you introduce me to/, 'Could you intro me to');
     if (ch === 'imessage') body = fit(cap, `Hey ${rf}, it's ${sf}. ${cap1(ask)} ${b2(howShort)} ${b3(mineShort)}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf}. ${cap1(ask)} ${both}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf}. ${askShort} ${both}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf}. ${cap1(ask)} ${b2(howShort)}`.trim(), `Hey ${rf}, it's ${sf}. ${cap1(ask)}`);
     else if (ch === 'x') body = fit(cap, `${rf}, ${sf} here. ${cap1(ask)} ${b2(howShort)}`.trim(), `${rf}, ${sf} here. ${cap1(ask)}`);
+    // LinkedIn: a short professional note (a connection note holds 300 characters)
+    else if (ch === 'linkedin') body = fit(cap, `Hi ${rf}, I hope you're well. ${cap1(ask)} ${b2(howShort)} ${b3(mineShort)} Thank you!`.replace(/\s+/g, ' ').trim(), `Hi ${rf}, I hope you're well. ${cap1(ask)} ${b2(howShort)} Thank you!`.replace(/\s+/g, ' ').trim(), `Hi ${rf}, ${cap1(ask)} Thank you!`);
     else if (ch === 'instagram') body = fit(cap, `Hey ${rf}, it's ${sf} 🙂 ${cap1(ask)} ${howShort ? `You and ${af} ${howShort}, and ` : ''}${mineShort ? `you and I ${mineShort}, so you're the right person to ask.` : howShort ? "so you're the right person to ask." : ''}`.replace(/,? and (?=you and I)/, ', and ').trim(), `Hey ${rf}, it's ${sf} 🙂 ${cap1(ask)} ${howShort ? `You and ${af} ${howShort}, so you're the right person to ask.` : ''}`.trim(), `Hey ${rf}, it's ${sf} 🙂 ${cap1(ask)}`);
     else {
       subject = `Intro to ${about.name}${door ? ` (${door})` : ''}?`;
@@ -228,6 +233,7 @@ function template(a: DraftArgs, r: Roles): { subject: string | null; body: strin
     const whyShort = whyLine(r, true);
     if (ch === 'imessage') body = fit(cap, `Hey ${rf}, it's ${sf}. ${core} ${door ? why : ''} ${tail}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf}. ${core} ${door ? why : ''}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf}. ${core} ${door ? whyShort : ''} ${tail}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf}. ${core} ${door ? whyShort : ''}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf}. ${core}`);
     else if (ch === 'x') body = fit(cap, `${rf}, ${sf} here. ${core} ${tail}`.replace(/\s+/g, ' ').trim(), `${rf}, ${sf} here. ${core}`, `${rf}, ${sf} here. ${door ? cap1(ask) : 'How are you?'}`);
+    else if (ch === 'linkedin') body = fit(cap, `Hi ${rf}, I hope you're well. ${core} ${door ? why : ''} ${tail} Thank you!`.replace(/\s+/g, ' ').trim(), `Hi ${rf}, I hope you're well. ${core} ${door ? whyShort : ''} Thank you!`.replace(/\s+/g, ' ').trim(), `Hi ${rf}, ${core} Thank you!`);
     else if (ch === 'instagram') body = fit(cap, `Hey ${rf}, it's ${sf} 🙂 ${core} ${door ? why : ''} ${tail}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf} 🙂 ${core} ${door ? why : ''}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf} 🙂 ${core} ${tail}`.replace(/\s+/g, ' ').trim(), `Hey ${rf}, it's ${sf} 🙂 ${core}`);
     else {
       subject = door ? `${door}: a quick question` : r.purpose?.kind === 'team' ? `Team up${r.purpose.event ? ` for ${r.purpose.event}` : ''}?` : r.purpose?.kind === 'meet' ? `Hello from ${sf}` : 'Catching up';
@@ -324,9 +330,10 @@ function acquaintanceCompanyDraft(a: DraftArgs, r: Roles): Draft {
   const shared = ev ? (now ? `I'm at ${ev} right now.` : `We were both at ${ev}.`) : '';
   const ask = `I'm interested in working at ${door}. Could you tell me how the team hires, or who I should talk to?`;
   const ch = a.channel;
-  const cap = ch === 'imessage' ? 160 : ch === 'x' ? 140 : ch === 'instagram' ? 200 : 4000;
+  const cap = ch === 'imessage' ? 160 : ch === 'x' ? 140 : ch === 'instagram' ? 200 : ch === 'linkedin' ? 300 : 4000;
   let body: string, subject: string | null = null;
   if (ch === 'gmail') { subject = `Working at ${door}?`; body = [`Hi ${rf},`, '', [`It's ${sf}.`, shared, ask].filter(Boolean).join(' '), '', 'Thanks,', sf].join('\n'); }
+  else if (ch === 'linkedin') body = fit(cap, `Hi ${rf}, I hope you're well. ${shared} ${ask} Thank you!`.replace(/\s+/g, ' '), `Hi ${rf}, ${ask} Thank you!`);
   else body = fit(cap, `Hey ${rf}, it's ${sf}. ${shared} ${ask}`.replace(/\s+/g, ' '), `Hey ${rf}, it's ${sf}. ${shared} ${ask}`.replace(/\s+/g, ' '), `Hey ${rf}, it's ${sf}. ${ask}`, `Hey ${rf}, it's ${sf}. Could you tell me how ${door} hires?`);
   return { channel: ch, subject, body, blurb: [`${a.me.name} is interested in working at ${door}.`, ev ? (now ? `${sf} is at ${ev} now.` : `${sf} and ${rf} were both at ${ev}.`) : ''].filter(Boolean).join(' ') };
 }

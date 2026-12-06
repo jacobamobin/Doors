@@ -74,7 +74,7 @@ describe('writeGrounded', () => {
     expect(r.draft.body).not.toMatch(/were both at/);
   });
   test('the code draft is grounded for every ask and channel', () => {
-    for (const channel of ['x', 'imessage', 'instagram', 'gmail'] as const) {
+    for (const channel of ['x', 'imessage', 'linkedin', 'instagram', 'gmail'] as const) {
       expect(checkDraft(codeDraft(research({ channel })), research({ channel }))).toEqual([]);
       const catchup = research({ channel, ask: { kind: 'catchup', topic: null }, topic: null });
       expect(checkDraft(codeDraft(catchup), catchup)).toEqual([]);
