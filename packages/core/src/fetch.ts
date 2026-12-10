@@ -60,6 +60,8 @@ export interface FetcherDeps {
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   firecrawlKey?: string;
+  /** Base URL of a Firecrawl Local server (`firecrawl-local serve`), e.g. http://localhost:3002. */
+  firecrawlLocalUrl?: string;
 }
 const WEEK = 7 * 24 * 3600 * 1000;
 const UA = 'RoomsBot/0.1 (hackathon project; public pages only)';
@@ -132,6 +134,32 @@ export function createFetcher(deps: FetcherDeps = {}) {
     return { url, html: j.data?.html ?? '', markdown: j.data?.markdown ?? '', title: j.data?.metadata?.title ?? '' };
   }
 
+  /**
+   * Firecrawl Local: the same v2 scrape API, run on this machine (renders JavaScript pages in the local Chrome).
+   * It costs no credits, so the swarm may use it too. Returns null when it isn't configured or can't read the page.
+   */
+  async function firecrawlLocal(url: string): Promise<Page | null> {
+    const base = deps.firecrawlLocalUrl ?? process.env.FIRECRAWL_LOCAL_URL;
+    if (!base) return null;
+    try {
+      if (!deps.fetchImpl) await assertPublicUrl(url);
+      await pace(new URL(url).host);
+      const res = await fetchImpl(`${base.replace(/\/+$/, '')}/v2/scrape`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ url, formats: ['markdown', 'html'] }),
+        signal: AbortSignal.timeout(45_000),
+      });
+      if (!res.ok) return null;
+      const j = (await res.json()) as { data?: { html?: string; markdown?: string; metadata?: { title?: string } } };
+      const markdown = j.data?.markdown ?? '';
+      if (!markdown.trim()) return null;
+      return { url, html: j.data?.html ?? '', markdown, title: j.data?.metadata?.title ?? '' };
+    } catch {
+      return null;
+    }
+  }
+
   async function load(url: string, opts: { render?: boolean; now?: number; direct?: boolean }): Promise<Page> {
     const now = opts.now ?? clock();
     const hit = await cache.get(url, WEEK, now);
@@ -147,7 +175,9 @@ export function createFetcher(deps: FetcherDeps = {}) {
         if (!(e instanceof HttpError && (e.status === 403 || e.status === 401 || e.status === 451))) throw e;
       }
     }
-    // direct: free fetches only (the agent swarm never spends Firecrawl credits).
+    // Next, Firecrawl Local on this machine (free), then Firecrawl Cloud.
+    if (!page) page = await firecrawlLocal(url);
+    // direct: free fetches only (the agent swarm never spends Firecrawl Cloud credits).
     if (!page && opts.direct) throw new Error(`no direct read of ${url}`);
     if (!page) page = await firecrawl(url);
     await cache.put(page, now);
